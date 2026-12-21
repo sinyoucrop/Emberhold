@@ -56,10 +56,23 @@ def dot(s, c, p, r, b=0):
 @lru_cache(None)
 def font(size, bold):
     """按字号与字重缓存字体，依次尝试可显示中文的系统字体。"""
-    base = Path(os.getenv("WINDIR", "C:/Windows")) / "Fonts"
-    for face in (("msyhbd.ttc" if bold else "msyh.ttc"), "simhei.ttf", "simsun.ttc"):
-        if (base / face).exists():
-            return pg.font.Font(base / face, size)
+    win = Path(os.getenv("WINDIR", "C:/Windows")) / "Fonts"
+    mac = Path("/System/Library/Fonts")
+    candidates = (
+        win / ("msyhbd.ttc" if bold else "msyh.ttc"),
+        win / "simhei.ttf",
+        win / "simsun.ttc",
+        mac / "PingFang.ttc",
+        mac / ("STHeiti Medium.ttc" if bold else "Hiragino Sans GB.ttc"),
+        mac / "STHeiti Medium.ttc",
+        mac / "Hiragino Sans GB.ttc",
+    )
+    for path in candidates:
+        if path.exists():
+            face = pg.font.Font(path, size)
+            if path.parent == mac and bold and path.name != "STHeiti Medium.ttc":
+                face.set_bold(True)
+            return face
     return pg.font.SysFont("microsoftyahei,notosanscjk,wenquanyizenhei,pingfangsc", size, bold)
 
 
