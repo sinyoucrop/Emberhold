@@ -1,0 +1,173 @@
+"""无窗口回归测试。在项目根目录运行 python -m unittest discover -s tests。"""
+
+import json
+import os
+import random
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ["SDL_VIDEODRIVER"] = "dummy"
+os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
+import pygame as pg
+
+from emberhold.agent import plan
+from emberhold.art import center
+from emberhold.config import BUILDABLE, CORE, GATES, HP, ROCKS, START, TOWERS
+from emberhold.game import Game
+from emberhold.reports import Battle, save
+from emberhold.rules import build_error, connected, validate
+from emberhold.simulation import Field
+from scripts.balance import LAYOUTS
+
+
+class Tests(unittest.TestCase):
+    """覆盖地图、智能体、战斗、交互和战报存储。"""
+
+    def test_terrain(self):
+        """检查单点封路、禁止建造的地形、重复占用和资金不足。"""
+        self.assertTrue(connected({(15, 7)}))
+        self.assertFalse(connected({(15, 7), (15, 9)}))
+        for p in ROCKS | set(GATES) | {CORE}:
+            self.assertTrue(build_error({}, 100, p, 0))
+        self.assertTrue(build_error({}, 34, (1, 1), 0))
+        self.assertTrue(build_error({(1, 1): 0}, 34, (1, 1), 3))
+
+    def test_adaptation(self):
+        """只改变一座塔的行坐标，检查电脑是否换门，并验证相同输入可复现。"""
+        for y, gate in [(6, 2), (12, 0)]:
+            d = plan({(4, y): 1}, 0, HP)
+            self.assertEqual(d.team[0][1][0], GATES[gate])
+            self.assertEqual((d.forecast, d.alternative), (9, 0))
+            self.assertEqual(d.team, plan({(4, y): 1}, 0, HP).team)
+
+    def test_firing(self):
+        """验证首拍开火、重甲停步、幽影解锁、超预算和生命下限。"""
+        path = Field({}).routes()[0]
+        team = ((0, path),)
+        r = Field({(1, 1): 2}).simulate(team, True)
+        self.assertEqual((len(r.frames), r.damage), (1, 0))
+        r = Field({}).simulate(((1, path),), True)
+        self.assertEqual(r.frames[0].after[0][0], r.frames[1].after[0][0])
+        self.assertEqual(r.damage, 7)
+        with self.assertRaises(ValueError):
+            validate({}, 0, ((2, path),))
+        with self.assertRaises(ValueError):
+            validate({}, 0, team * 4)
+        self.assertEqual(Field({}).simulate(((2, path),), True, 2).damage, 2)
+
+    def test_report(self):
+        """只写临时目录，核对中文兵种名、波次和预演伤害能完整读回。"""
+        decision = plan({}, 0, HP)
+        result = Field({}).simulate(decision.team, True, HP)
+        battle = Battle({}, HP, START, decision, result, ({}, START))
+        with tempfile.TemporaryDirectory() as folder:
+            output = save([battle], Path(folder))
+            first = json.loads(output.read_text(encoding="utf8"))[0]
+            self.assertEqual(first["wave"], 1)
+            self.assertEqual(first["orders"][0]["unit"], "斥候")
+            self.assertEqual(first["forecast"], first["actual"])
+
+    def test_invalid_routes(self):
+        """空路径、斜走以及经过已占用格的路线都必须被拒绝。"""
+        path = Field({}).routes()[0]
+        with self.assertRaises(ValueError):
+            validate({}, 0, ((0, ()),))
+        with self.assertRaises(ValueError):
+            validate({}, 0, ((0, (GATES[0], CORE)),))
+        with self.assertRaises(ValueError):
+            validate({path[1]: 3}, 0, ((0, path),))
+
+    def test_matches(self):
+        """模拟二十局，从布防到终局检查重试、回放和战报写入次数。"""
+        pg.font.init()
+        self.addCleanup(pg.font.quit)
+        rng = random.Random(42)
+        specs = list(LAYOUTS.values())
+        # 九套固定布防之外再用固定种子生成十一局，失败时可原样复测。
+        for _ in range(11):
+            cells = rng.sample(sorted(BUILDABLE), 9)
+            specs.append([(rng.randrange(3), *p) for p in cells])
+        games = waves = won = 0
+        elapsed = []
+        with patch("emberhold.game.save") as save:
+            for spec in specs:
+                g = Game()
+                g.draw()
+                g.mouse = center((4, 6))
+                g.click(1)
+                self.assertEqual(g.cash, 72)
+                g.key(pg.K_5)
+                g.click(1)
+                self.assertEqual(g.cash, 100)
+                g.key(pg.K_z)
+                g.key(pg.K_z)
+                self.assertEqual(g.cash, START)
+                g.key(pg.K_F1)
+                g.draw()
+                g.key(pg.K_ESCAPE)
+                queue = spec.copy()
+                while not g.end:
+                    start = (g.hp, g.cash, dict(g.board))
+                    while queue and g.cash >= TOWERS[queue[0][0]].cost:
+                        g.tool, x, y = queue.pop(0)
+                        g.edit((x, y))
+                    g.key(pg.K_SPACE)
+                    self.assertTrue(g.pending)
+                    g.launch()
+                    if not g.index:
+                        g.action("skip")
+                        g.action("retry")
+                        self.assertEqual((g.hp, g.cash, g.board), start)
+                        queue = spec.copy()
+                        while queue and g.cash >= TOWERS[queue[0][0]].cost:
+                            g.tool, x, y = queue.pop(0)
+                            g.edit((x, y))
+                        g.key(pg.K_SPACE)
+                        g.launch()
+                    b = g.battle
+                    d = b.decision
+                    validate(g.board, g.index, d.team)
+                    elapsed.append(d.ms)
+                    self.assertLessEqual(d.count, 400)
+                    self.assertEqual(d.forecast, b.result.damage)
+                    self.assertGreaterEqual(d.forecast, d.alternative)
+                    g.key(pg.K_RIGHT)
+                    g.draw()
+                    g.key(pg.K_LEFT)
+                    g.draw()
+                    g.action("pause")
+                    g.action("speed")
+                    g.update(100)
+                    g.draw()
+                    g.action("compare")
+                    g.draw()
+                    # 回放和切换路线都不得重复结算金币、生命值或波次。
+                    locked = (g.hp, g.cash, len(g.history))
+                    g.action("replay")
+                    for j in range(len(b.result.frames)):
+                        g.frame = j + 0.57
+                        g.animate()
+                    g.action("skip")
+                    self.assertEqual(locked, (g.hp, g.cash, len(g.history)))
+                    if not g.end:
+                        g.action("return")
+                    waves += 1
+                self.assertEqual(save.call_count, games + 1)
+                won += int(g.hp > 0)
+                games += 1
+                g.action("prev")
+                g.draw()
+                g.action("next")
+                g.draw()
+                g.action("reset")
+                self.assertEqual((g.hp, g.cash), (HP, START))
+        self.assertTrue(0 < won < games)
+        print(
+            f"{games} matches / {waves} waves, wins {won}, plan mean {sum(elapsed) / waves:.1f} ms, max {max(elapsed)} ms"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

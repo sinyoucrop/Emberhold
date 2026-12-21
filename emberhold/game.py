@@ -1,0 +1,793 @@
+"""游戏状态与交互。准备、战斗播放、战报三种阶段共用同一套输入分发。"""
+
+import math
+import time
+
+import pygame as pg
+
+from .agent import describe, gates, plan
+from .art import (
+    COLORS,
+    CYAN,
+    EDGE,
+    ENEMY,
+    GOLD,
+    INK,
+    MUTED,
+    ORANGE,
+    PANEL,
+    RED,
+    TEAL,
+    H,
+    S,
+    W,
+    X,
+    Y,
+    background,
+    center,
+    core,
+    dot,
+    emblem,
+    enemy,
+    gem,
+    glow,
+    ln,
+    poly,
+    portal,
+    rect,
+    tower,
+    txt,
+)
+from .config import (
+    BUDGET,
+    BUILDABLE,
+    CORE,
+    GATE_NAMES,
+    GATES,
+    GROUND,
+    HP,
+    INCOME,
+    ROCKS,
+    START,
+    TOWERS,
+    UNITS,
+    dist,
+)
+from .reports import Battle, save
+from .rules import build_error, price
+from .simulation import Field
+
+
+class Game:
+    """维护一局对战。history 保存已经结算的波次，index 指向正在浏览的波次。"""
+
+    def __init__(self):
+        """只创建一次逻辑画布与静态地图，重开时复用图形资源。"""
+        self.s = pg.Surface((W, H))
+        self.bg = background()
+        self.mouse = (-1, -1)
+        self.buttons = []
+        self.speed = 1
+        self.reset()
+
+    def reset(self):
+        """清空资源和对局历史，默认进入布防并选中狙击塔。"""
+        self.board = {}
+        self.cash = START
+        self.hp = HP
+        self.history = []
+        self.undo = []
+        self.mode = "prep"
+        self.index = 0
+        self.tool = 1
+        self.modal = ""
+        self.message = ""
+        self.alternate = False
+        self.frame = 0
+        self.paused = False
+        self.failed = False
+        self.pending = False
+
+    def toast(self, m):
+        """短时提示使用单调时钟，不影响任何战斗计时。"""
+        self.message = m
+        self.until = time.monotonic() + 2.6
+
+    @property
+    def prep(self):
+        """是否允许编辑防线。"""
+        return self.mode == "prep"
+
+    @property
+    def end(self):
+        """炉心耗尽或最后一波已结算时结束对局。"""
+        return self.hp <= 0 or len(self.history) >= len(BUDGET)
+
+    @property
+    def battle(self):
+        """获取当前播放或查看的历史波次。"""
+        return self.history[self.index]
+
+    @property
+    def shown(self):
+        """布防时读取实时棋盘，回放时读取当时锁定的棋盘。"""
+        return self.board if self.prep else self.battle.board
+
+    @property
+    def w(self):
+        """返回界面对应的零基波次，避免回看旧战报时读到下一波预算。"""
+        return len(self.history) if self.prep else self.index
+
+    @property
+    def cell(self):
+        """从画布坐标反算格坐标。调用方负责检查是否位于地图内。"""
+        x, y = self.mouse
+        return ((x - X) // S, (y - Y) // S)
+
+    def edit(self, p):
+        """执行一次建造或出售。先校验位置、资金与通路，再原子地更新余额和建筑。"""
+        if not self.prep or self.pending:
+            return
+        if self.tool == 4:
+            if p not in self.board:
+                return self.toast("请选择要出售的建筑")
+            value = TOWERS[self.board[p]].cost * 3 // 5
+        elif self.tool is not None:
+            error = build_error(self.board, self.cash, p, self.tool)
+            if error:
+                return self.toast(error)
+        else:
+            return self.toast("请先选择右侧建筑，或按 1–4")
+        # 仅在操作合法后保存副本。撤销恢复整个棋盘和余额，不按出售比例退款。
+        self.undo.append((dict(self.board), self.cash))
+        if self.tool == 4:
+            self.cash += value
+            self.toast(f"已出售 {TOWERS[self.board.pop(p)].name}，返还 {value} 金币")
+        else:
+            self.board[p] = self.tool
+            self.cash -= TOWERS[self.tool].cost
+            self.message = ""
+
+    def launch(self):
+        """锁定防线，让智能体选兵和选路，再记录一份可回放的正式结算。"""
+        w = len(self.history)
+        d = plan(self.board, w, self.hp)
+        result = Field(self.board).simulate(d.team, True, self.hp)
+        if result.damage != d.forecast:
+            raise RuntimeError("Simulation mismatch")
+        # 最早的快照对应本波最初的布防。玩家没有编辑时，仍需复制字典以隔离后续操作。
+        opening = self.undo[0] if self.undo else (dict(self.board), self.cash)
+        self.history.append(Battle(dict(self.board), self.hp, self.cash, d, result, opening))
+        self.index = w
+        # 这里是唯一扣血与发钱的位置。跳过、倍速和回看只能移动播放指针。
+        self.hp -= result.damage
+        if not self.end:
+            self.cash += INCOME
+        self.undo.clear()
+        self.pending = False
+        self.message = ""
+        self.start_play()
+        if self.end:
+            try:
+                save(self.history)
+            except OSError:
+                self.failed = True
+
+    def start_play(self):
+        """重置播放指针。正式战斗与历史回放共用这个入口。"""
+        self.frame = 0.0
+        self.paused = False
+        self.mode = "play"
+        self.alternate = False
+
+    def report(self, i):
+        """切换到指定波次的战报，默认显示真实进攻路线。"""
+        self.index = i
+        self.mode = "report"
+        self.alternate = False
+
+    def update(self, dt):
+        """按实际帧间隔推进动画，一倍速时每个逻辑拍播放 0.385 秒。"""
+        if self.mode == "play" and not self.modal and not self.paused:
+            self.frame += dt * self.speed / 0.385
+            if self.frame >= len(self.battle.result.frames):
+                self.report(self.index)
+
+    def action(self, a):
+        """统一处理按钮与键盘事件。工具编号、界面操作名共用一个入口。"""
+        if self.pending:
+            return
+        if a == "quitmodal":
+            self.modal = ""
+        elif a == "reset":
+            self.reset()
+        elif self.modal:
+            return
+        elif a == "help":
+            self.modal = "help"
+        elif a == "new":
+            self.modal = "new"
+        elif a == "start" and self.prep:
+            self.pending = True
+        elif a == "undo" and self.prep and self.undo:
+            self.board, self.cash = self.undo.pop()
+            self.message = ""
+        elif isinstance(a, int) and self.prep:
+            self.tool = a
+            self.message = ""
+        elif a == "history" and self.history:
+            self.report(len(self.history) - 1)
+        elif a == "return":
+            if self.end:
+                self.report(len(self.history) - 1)
+            else:
+                self.mode = "prep"
+                self.tool = 1
+                self.message = ""
+        elif a == "prev":
+            self.report(max(0, self.index - 1))
+        elif a == "next":
+            self.report(min(len(self.history) - 1, self.index + 1))
+        elif a == "compare":
+            self.alternate = not self.alternate
+        elif a == "retry" and self.index == len(self.history) - 1:
+            # 只允许重试最近一波，避免旧快照和新历史混用。
+            b = self.history.pop()
+            self.board, self.cash = b.opening
+            self.hp = b.hp
+            self.undo.clear()
+            self.failed = False
+            self.tool = 1
+            self.mode = "prep"
+            self.toast(
+                f"第 {len(self.history) + 1} 波已还原    上次从{gates(b.decision.team)}进攻，损失 {b.result.damage} 点生命"
+            )
+        elif a == "replay":
+            self.start_play()
+        elif a == "pause":
+            self.paused = not self.paused
+        elif a == "speed":
+            self.speed = {1: 2, 2: 4, 4: 1}[self.speed]
+        elif a == "skip":
+            self.report(self.index)
+        elif a in ("left", "right"):
+            self.paused = True
+            self.frame = (
+                max(
+                    0,
+                    min(
+                        len(self.battle.result.frames) - 1,
+                        int(self.frame) + (1 if a == "right" else -1),
+                    ),
+                )
+                + 0.32
+            )
+
+    def click(self, button):
+        """先响应上层按钮，再处理棋盘点选；右键取消工具或关闭弹窗。"""
+        if self.pending:
+            return
+        if button == 3:
+            if self.modal:
+                self.modal = ""
+            elif self.prep:
+                self.tool = None
+        if button != 1:
+            return
+        for r, k in reversed(self.buttons):
+            if r.collidepoint(self.mouse):
+                self.action(k)
+                return
+        if not self.modal and self.cell in GROUND | ROCKS:
+            self.edit(self.cell)
+
+    def key(self, k):
+        """同一按键按当前阶段分派，避免回放时误触发下一波。"""
+        if self.modal:
+            if k in (pg.K_ESCAPE, pg.K_F1):
+                self.modal = ""
+            return
+        if k == pg.K_F1:
+            self.action("help")
+        if k == pg.K_ESCAPE:
+            if self.prep:
+                self.tool = None
+            elif self.mode == "play":
+                self.paused = True
+            elif not self.end:
+                self.action("return")
+        if self.prep:
+            if pg.K_1 <= k <= pg.K_5:
+                self.action(k - pg.K_1)
+            if k == pg.K_z:
+                self.action("undo")
+            if k in (pg.K_SPACE, pg.K_RETURN):
+                self.action("start")
+        elif self.mode == "play":
+            if k == pg.K_SPACE:
+                self.action("pause")
+            if k == pg.K_RIGHT:
+                self.action("right")
+            if k == pg.K_LEFT:
+                self.action("left")
+        elif k == pg.K_SPACE and not self.end:
+            self.action("return")
+
+    def btn(self, x, y, w, h, title, key, style="normal", n=16, enabled=True):
+        """绘制按钮并登记可点击区域；禁用项不参与命中测试。"""
+        r = pg.Rect(x, y, w, h)
+        hover = r.collidepoint(self.mouse) and enabled
+        if enabled:
+            self.buttons.append((r, key))
+        if style == "main":
+            fill, c = ("#8df4d9" if hover else TEAL), "#0c2828"
+        elif style == "gold":
+            fill, c = ("#ffdc99" if hover else GOLD), "#36271b"
+        else:
+            fill, c = ("#2b4054" if hover else "#202f40"), INK
+        if not enabled:
+            fill, c = "#192433", "#52677a"
+        rect(self.s, fill, r, 9)
+        if style == "normal":
+            rect(self.s, "#476477" if hover else EDGE, r, 9, 1)
+        txt(self.s, title, *r.center, n, c, True, "center", w - 10)
+
+    def header(self):
+        """根据当前视图选择波次、金钱与生命值，回放期间不显示未来数据。"""
+        s = self.s
+        rect(s, "#111c28", (0, 0, W, 72))
+        ln(s, EDGE, (0, 71), (W, 71))
+        emblem(s, 48, 35, 27)
+        txt(s, "余烬要塞", 88, 25, 24, INK, True)
+        txt(s, "E M B E R H O L D", 90, 52, 12, GOLD, True)
+        for x in (263, 487, 695):
+            ln(s, EDGE, (x, 17), (x, 56))
+        hp = self.hp
+        if self.mode == "play":
+            frames = self.battle.result.frames
+            t = int(self.frame)
+            # 顶栏按当前播放进度显示历史生命，不能提前泄露后续几拍的伤害。
+            hp = self.battle.hp - (
+                frames[t].damage if self.frame - t > 0.91 else frames[t - 1].damage if t else 0
+            )
+        elif not self.prep:
+            hp = self.battle.hp - self.battle.result.damage
+        txt(s, "炉心", 289, 26, 16, MUTED, True)
+        txt(s, f"{hp} / {HP}", 457, 26, 21, RED if hp <= 10 else TEAL, True, "right")
+        for i in range(15):
+            rect(
+                s, (RED if hp <= 10 else TEAL) if i * 2 < hp else EDGE, (290 + i * 11, 47, 9, 6), 2
+            )
+        gem(s, 521, 36)
+        txt(s, "金币", 540, 36, 16, MUTED, True)
+        txt(s, self.cash if self.prep else self.battle.cash, 662, 35, 26, GOLD, True, "right")
+        txt(s, "波次", 723, 36, 16, MUTED, True)
+        txt(s, f"0{self.w + 1} / 06", 785, 35, 23, INK, True)
+        self.btn(967, 16, 100, 40, "玩法  F1", "help", n=15)
+        self.btn(1079, 16, 97, 40, "重新开始", "new", n=15)
+
+    def routes(self, team, color):
+        """去除多名单位共用的重复路线，用方向箭头显示每条完整计划。"""
+        s = self.s
+        for path in sorted(set(p for k, p in team)):
+            points = [center(p) for p in path]
+            pg.draw.lines(s, "#11222b", False, points, 7)
+            pg.draw.lines(s, color, False, points, 3)
+            for j, ((x, y), (z, t)) in enumerate(zip(points, points[1:])):
+                if j % 2:
+                    continue
+                a, b = (z - x) // S, (t - y) // S
+                x += a * 21
+                y += b * 21
+                poly(
+                    s,
+                    color,
+                    [
+                        (x + a * 7, y + b * 7),
+                        (x - a * 4 + b * 6, y - b * 4 + a * 6),
+                        (x - a * 4 - b * 6, y - b * 4 - a * 6),
+                    ],
+                )
+        for i, g in enumerate(GATES):
+            portal(s, *center(g), i)
+        core(s, *center(CORE))
+
+    def grid(self):
+        """叠加射程预览、建筑、回放与底部提示，不修改实际棋盘。"""
+        s = self.s
+        p = self.cell
+        board = self.shown
+        tip = ""
+        if self.mode == "report":
+            d = self.battle.decision
+            self.routes(d.rival if self.alternate else d.team, CYAN if self.alternate else ORANGE)
+        if p in GROUND | ROCKS and not self.modal:
+            a, b = center(p)
+            k = board.get(p, self.tool if self.prep else None)
+            valid = p in BUILDABLE and p not in board
+            if k is not None and k < 3 and (valid or p in board):
+                r = TOWERS[k].radius
+                cover = pg.Surface((S - 1, S - 1), pg.SRCALPHA)
+                rect(cover, (*pg.Color(COLORS[k])[:3], 41), (0, 0, S - 1, S - 1), 4)
+                rect(cover, (*pg.Color(COLORS[k])[:3], 62), (0, 0, S - 1, S - 1), 4, 1)
+                for q in GROUND:
+                    if dist(p, q) <= r:
+                        u, v = center(q)
+                        s.blit(cover, (u - 19, v - 19))
+            if p in board:
+                name, price_, r, hit, delay = TOWERS[k]
+                tip = f"{name}    售价 {price_ * 3 // 5}" if self.prep else name
+                if self.mode == "report":
+                    shots = [
+                        shot
+                        for frame in self.battle.result.frames
+                        for shot in frame.shots
+                        if shot[0] == p
+                    ]
+                    tip += f"    实战开火 {len(shots)} 次    击杀 {sum(q[-1] for q in shots)}"
+                elif k != 3:
+                    tip += f"    射程 {r}    单次伤害 {hit}    每 {delay} 拍开火"
+            elif p in GATES:
+                tip = GATE_NAMES[GATES.index(p)] + "    敌军入口，不可建造"
+            elif p == CORE:
+                tip = "炉心    守住六波，生命值不能归零"
+            elif p in ROCKS:
+                tip = "岩石    阻挡通行，不阻挡射击"
+            elif self.prep and k is not None and k < 4:
+                tip = f"{TOWERS[k].name}    花费 {TOWERS[k].cost} 金币    左键放置    右键取消"
+                tower(s, a, b, k, 15)
+            outline = TEAL if valid or p in board else RED
+            rect(s, outline, (a - 19, b - 19, 39, 39), 5, 2)
+        for q, k in board.items():
+            tower(s, *center(q), k)
+        if self.mode == "play":
+            self.animate()
+        if self.message and time.monotonic() < self.until and self.prep:
+            tip = self.message
+            txt(s, tip, 374, 784, 16, GOLD, True, "center")
+        elif tip:
+            txt(s, f"({p[0]}, {p[1]})", 30, 784, 15, TEAL, True)
+            txt(s, tip, 130, 784, 15, INK, False, "left", 578)
+        else:
+            for x, c, m in [
+                (35, ORANGE, "敌军入口"),
+                (174, TEAL, "炉心"),
+                (280, "#8596a6", "岩石"),
+                (388, CYAN, "悬停查看射程与详情"),
+            ]:
+                dot(s, c, (x, 784), 5)
+                txt(s, m, x + 13, 784, 15, MUTED)
+
+    def animate(self):
+        """根据整数拍取快照，再用小数部分绘制开火、移动、击杀和扣血。"""
+        s = self.s
+        b = self.battle
+        t = int(self.frame)
+        f = self.frame - t
+        before, shots, after, events, lost = b.result.frames[t]
+        # 多名敌军可能重叠，用身后的渐短线段指示前进方向。
+        for i, k, p, _ in before:
+            path = b.decision.team[i][1]
+            j = path.index(p)
+            for n in range(1, min(4, j) + 1):
+                a, c = center(path[j - n])
+                u, v = center(path[j - n + 1])
+                ln(
+                    s,
+                    ENEMY[k],
+                    ((a + u) // 2, (c + v) // 2),
+                    ((a + u) // 2 + (u - a) // 4, (c + v) // 2 + (v - c) // 4),
+                    5 - n,
+                )
+        positions = {i: center(p) for i, k, p, hp in before}
+        for pos, i, hit, dead in shots:
+            x, y = positions[i]
+            if f < 0.39:
+                c = COLORS[b.board[pos]]
+                ln(s, c, center(pos), (x, y), 4)
+                ln(s, INK, center(pos), (x, y), 1)
+                glow(s, x, y, 22, c, 175)
+            if dead and f < 0.72:
+                dot(s, GOLD, (x, y), int(5 + 19 * f), 2)
+                for n in range(6):
+                    dot(s, ORANGE, (x + math.cos(n) * f * 35, y + math.sin(n) * f * 35), 2)
+        # 前 24% 时间表现塔开火，其余时间沿实际路径插值，幽影也要经过中间一格。
+        stacks = {}
+        for i, k, p, hp in before:
+            if f > 0.24:
+                if i not in after and not any(j == i for j, v in events):
+                    continue
+                path = b.decision.team[i][1]
+                idx = path.index(p)
+                end = len(path) - 1 - (after[i][2] if i in after else 0)
+                m = idx + (end - idx) * min(1, (f - 0.24) / 0.67)
+                j = min(int(m), end)
+                x, y = center(path[j])
+                if j < end:
+                    u, v = center(path[j + 1])
+                    x += (u - x) * (m - j)
+                    y += (v - y) * (m - j)
+                if i in after:
+                    hp = after[i][1]
+            else:
+                x, y = center(p)
+            stacks.setdefault((round(x), round(y)), []).append((k, hp))
+        # 同一像素位置只显示血量最低者，并用角标标出该处总人数。
+        for (x, y), units in stacks.items():
+            k, hp = min(units, key=lambda u: u[1])
+            enemy(s, x, y, k, 17)
+            if len(units) > 1:
+                dot(s, "#111b29", (x + 12, y + 8), 9)
+                txt(s, len(units), x + 12, y + 8, 12, INK, True, "center")
+            rect(s, "#0a121b", (x - 14, y - 18, 28, 4), 1)
+            rect(s, ENEMY[k], (x - 14, y - 18, max(1, int(28 * hp / UNITS[k].health)), 4), 1)
+        if events and f > 0.74:
+            x, y = center(CORE)
+            glow(s, x, y, 48, RED, 210)
+            txt(s, "−" + str(sum(v for _, v in events)), x - 5, y - 30, 21, RED, True, "right")
+
+    def prep_panel(self):
+        """显示建筑卡片、出售按钮和本波已解锁的兵种，不提前展示进攻计划。"""
+        s = self.s
+        rect(s, PANEL, (744, 86, 432, 462), 16)
+        txt(s, "布防工坊", 766, 120, 22, INK, True)
+        self.btn(1064, 102, 92, 35, "撤销  Z", "undo", n=14, enabled=bool(self.undo))
+        for k, (name, cost, r, hit, delay) in enumerate(TOWERS):
+            y = 155 + k * 78
+            box = pg.Rect(762, y, 396, 68)
+            self.buttons.append((box, k))
+            active = k == self.tool
+            hover = box.collidepoint(self.mouse)
+            c = COLORS[k]
+            rect(s, "#243c4b" if active else "#233545" if hover else "#1a2939", box, 11)
+            rect(s, c if active else "#41576a" if hover else EDGE, box, 11, 2 if active else 1)
+            tower(s, 795, y + 34, k, 25)
+            txt(s, name, 833, y + 21, 18, c, True)
+            txt(s, f"[ {k + 1} ]", 913, y + 21, 13, MUTED)
+            info = (
+                f"射程 {r}    伤害 {hit}    每 {delay} 拍开火"
+                if k != 3
+                else "阻挡通行，引导敌军绕行"
+            )
+            txt(s, info, 833, y + 47, 14, MUTED)
+            gem(s, 1091, y + 22)
+            txt(s, cost, 1139, y + 21, 18, GOLD if self.cash >= cost else RED, True, "right")
+        self.btn(
+            762,
+            472,
+            186,
+            54,
+            "出售  [5]   返还 60% ",
+            4,
+            "gold" if self.tool == 4 else "normal",
+            15,
+        )
+        self.btn(958, 472, 200, 54, "查看往期战报", "history", n=15, enabled=bool(self.history))
+        rect(s, PANEL, (744, 562, 432, 142), 16)
+        txt(s, "敌军情报", 765, 589, 18, INK, True)
+        txt(s, f"兵力预算   {BUDGET[self.w]}", 1155, 589, 16, ORANGE, True, "right")
+        for i, (name, _, _, damage) in enumerate(UNITS):
+            x = 782 + 127 * i
+            locked = i == 2 and self.w < 2
+            enemy(s, x, 629, i, 16)
+            txt(s, name, x + 23, 628, 16, MUTED if locked else INK, True)
+            txt(s, "第 3 波解锁" if locked else f"突破 −{damage} 生命", x - 13, 661, 13, MUTED)
+        self.btn(
+            744,
+            718,
+            432,
+            66,
+            "智能体正在推演…" if self.pending else f"开始第 {self.w + 1} 波      [ 空格 ]",
+            "start",
+            "main",
+            20,
+        )
+
+    def action_panel(self):
+        """播放时展示逐拍事件，结束后展示预测与实战对照及重试入口。"""
+        s = self.s
+        b = self.battle
+        d = b.decision
+        play = self.mode == "play"
+        last = self.end and self.index == len(self.history) - 1
+        win = last and self.hp > 0
+        title = "交战中" if play else ("守城成功" if win else "炉心失守") if last else "波次战报"
+        rect(s, PANEL, (744, 86, 432, 618), 16)
+        txt(s, title, 765, 124, 24, TEAL if win else RED if last and not play else INK, True)
+        if play:
+            txt(
+                s,
+                f"{self.speed}×   /   " + ("已暂停" if self.paused else "实时播放"),
+                1154,
+                124,
+                16,
+                GOLD,
+                True,
+                "right",
+            )
+        else:
+            self.btn(1000, 105, 72, 38, "上一波", "prev", n=14, enabled=self.index > 0)
+            self.btn(
+                1080,
+                105,
+                76,
+                38,
+                "下一波",
+                "next",
+                n=14,
+                enabled=self.index < len(self.history) - 1,
+            )
+        ln(s, EDGE, (764, 157), (1156, 157))
+        txt(s, "攻城编队", 766, 184, 17, MUTED, True)
+        txt(s, f"花费  {price(d.team)} / {BUDGET[self.index]}", 1154, 184, 16, GOLD, True, "right")
+        txt(s, describe(d.team), 766, 220, 20, ORANGE, True, maxw=384)
+        txt(s, "进攻入口    " + gates(d.team), 766, 257, 16)
+        if play:
+            tick = int(self.frame)
+            frames = b.result.frames
+            txt(s, f"第 {tick} 拍", 766, 316, 18, INK, True)
+            txt(s, f"{tick + 1} / {len(frames)}", 1154, 316, 16, MUTED, False, "right")
+            rect(s, EDGE, (766, 348, 388, 7), 3)
+            rect(s, TEAL, (766, 348, max(4, round(388 * self.frame / len(frames))), 7), 3)
+            text = []
+            for pos, i, hit, dead in frames[tick].shots:
+                text.append(
+                    f"{TOWERS[b.board[pos]].name} {pos}   命中 {UNITS[d.team[i][0]].name}   −{hit}"
+                    + ("   击杀" if dead else "")
+                )
+            for i, value in frames[tick].events:
+                text.insert(0, f"{UNITS[d.team[i][0]].name}突破   炉心 −{value}")
+            for j, line in enumerate(text[:5] or ["敌军行进中…"]):
+                txt(s, line, 766, 387 + 32 * j, 15, MUTED if not text else INK)
+            self.btn(764, 563, 185, 47, "上一拍    ←", "left")
+            self.btn(961, 563, 195, 47, "下一拍    →", "right")
+            self.btn(
+                764,
+                625,
+                185,
+                52,
+                "继续   [空格]" if self.paused else "暂停   [空格]",
+                "pause",
+                "main",
+            )
+            self.btn(961, 625, 195, 52, f"播放速度   {self.speed}×", "speed")
+            self.btn(744, 718, 432, 66, "跳至本波战报", "skip", n=18)
+            return
+        kills = sum(1 for frame in b.result.frames for shot in frame.shots if shot[-1])
+        for j, (key, val) in enumerate(
+            [
+                ("击杀", kills),
+                ("突破", b.result.leaks),
+                ("预计伤害", d.forecast),
+                ("实际伤害", b.result.damage),
+            ]
+        ):
+            x = 812 + 99 * j
+            txt(s, key, x, 307, 15, MUTED, False, "center")
+            txt(s, val, x, 342, 23, TEAL if j == 0 else ORANGE if j == 3 else INK, True, "center")
+        ln(s, EDGE, (764, 371), (1156, 371))
+        txt(s, "智能体复盘", 766, 403, 18, INK, True)
+        txt(
+            s,
+            f"{d.paths} 条路线   {d.count} 次推演   {d.ms} ms",
+            1154,
+            403,
+            14,
+            MUTED,
+            False,
+            "right",
+        )
+        team = d.rival if self.alternate else d.team
+        txt(
+            s,
+            ("备选  /  " if self.alternate else "实战  /  ") + gates(team) + "   " + describe(team),
+            766,
+            446,
+            16,
+            CYAN if self.alternate else ORANGE,
+            True,
+            maxw=380,
+        )
+        txt(s, f"实战伤害 {d.forecast}     备选伤害 {d.alternative}", 766, 481, 16)
+        diff = d.forecast - d.alternative
+        why = "两案伤害相同，再比突破人数、投入与固定顺序。"
+        if diff:
+            reason = "改换路线" if describe(d.team) == describe(d.rival) else "调整进攻方案"
+            why = f"{reason}后，多打掉 {diff} 点炉心生命。"
+        if d.forecast == 0:
+            why = "所有试算方案都被拦截，本波未能破防。"
+        txt(s, why, 766, 516, 15, MUTED, maxw=385)
+        self.btn(
+            764, 553, 190, 47, "显示实际路线" if self.alternate else "对比备选路线", "compare", n=15
+        )
+        self.btn(965, 553, 191, 47, "回放本波", "replay", n=15)
+        summary = f"炉心 {b.hp} → {b.hp - b.result.damage}     守城收入 +{INCOME} 金币"
+        if last:
+            summary = f"共守住 {len(self.history) - (not win)} 波    " + (
+                "战报写入失败" if self.failed else "本局战报已保存"
+            )
+        txt(s, summary, 960, 652, 16, TEAL if not last or win else GOLD, True, "center")
+        if self.index == len(self.history) - 1:
+            self.btn(744, 718, 158, 66, "重试本波", "retry", n=17)
+            self.btn(
+                914,
+                718,
+                262,
+                66,
+                "再来一局" if last else f"进入第 {len(self.history) + 1} 波布防",
+                "reset" if last else "return",
+                "main",
+                18,
+            )
+        else:
+            self.btn(
+                744,
+                718,
+                432,
+                66,
+                "返回终局" if self.end else f"返回第 {len(self.history) + 1} 波布防",
+                "return",
+                "main",
+                20,
+            )
+
+    def overlay(self):
+        """绘制帮助与重开确认弹窗，阻止操作底层棋盘。"""
+        s = self.s
+        # 弹窗覆盖底层控件时清除旧热区，防止点击穿透。
+        self.buttons = []
+        shade = pg.Surface((W, H), pg.SRCALPHA)
+        shade.fill((4, 10, 17, 200))
+        s.blit(shade, (0, 0))
+        if self.modal == "new":
+            rect(s, PANEL, (375, 290, 450, 220), 18)
+            txt(s, "重新开始？", 600, 340, 23, INK, True, "center")
+            txt(s, "当前对局和未保存的回放会被清除。", 600, 382, 16, MUTED, False, "center")
+            self.btn(410, 430, 180, 50, "继续对局", "quitmodal")
+            self.btn(610, 430, 180, 50, "重新开始", "reset", "gold")
+        else:
+            rect(s, PANEL, (218, 73, 764, 662), 19)
+            emblem(s, 264, 119, 24)
+            txt(s, "守住炉心", 302, 118, 24, INK, True)
+            self.btn(843, 99, 105, 42, "关闭  Esc", "quitmodal")
+            lines = [
+                ("胜负条件", "守住 6 波，炉心仍有生命就赢。前五波守住各得 35 金币，炉心不回血。"),
+                ("如何建造", "按 1–4 选建筑，左键放置，右键取消。按 5 后点建筑出售，Z 撤销。"),
+                ("地图规则", "橙色箭头是入口，青色宝石是炉心。须留两条除炉心外互不重叠的路。"),
+                ("交战顺序", "先射击再行军。射程按横纵距离之和计算，优先攻击剩余路程最短者。"),
+                ("攻城决策", "电脑锁定防线后推演路线和编队。战后点“对比备选路线”看另一方案。"),
+                ("回放控制", "空格开战或暂停，方向键逐拍查看，F11 全屏。悬停塔查看射程。"),
+            ]
+            for j, (key, val) in enumerate(lines):
+                txt(s, key, 251, 177 + j * 48, 16, TEAL, True)
+                txt(s, val, 352, 177 + j * 48, 16, INK, maxw=594)
+            ln(s, EDGE, (250, 457), (950, 457))
+            for j, (name, cost, hp, dmg) in enumerate(UNITS):
+                y = 491 + j * 43
+                enemy(s, 269, y, j, 18)
+                txt(s, f"{name}      造价 {cost}      生命 {hp}      突破伤害 {dmg}", 306, y, 16)
+                txt(
+                    s,
+                    ["每拍 1 格", "偶数拍走 1 格", "每拍 2 格，第 3 波解锁"][j],
+                    723,
+                    y,
+                    16,
+                    MUTED,
+                )
+            rect(s, "#1c3340", (248, 618, 704, 82), 10)
+            txt(s, "第一次试玩", 266, 640, 16, GOLD, True)
+            txt(s, "试试在 (11,6) 和 (11,10) 各建一座狙击塔，再根据漏兵方向补火力。", 266, 672, 16)
+
+    def draw(self):
+        """重建本帧的按钮热区，按底图、面板、弹窗的顺序合成画面。"""
+        self.buttons = []
+        self.s.blit(self.bg, (0, 0))
+        self.header()
+        self.grid()
+        if self.prep:
+            self.prep_panel()
+        else:
+            self.action_panel()
+        if self.modal:
+            self.overlay()
+        return self.s

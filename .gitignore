@@ -1,0 +1,28 @@
+# Python 缓存、开发工具和本地环境
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.env
+.env.*
+!.env.example
+
+# 本地打包与对局输出
+/build/
+/dist/
+/reports/
+*.exe
+*.log
+*.egg-info/
+
+# 编辑器与操作系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
