@@ -12,6 +12,7 @@ from .art import (
     EDGE,
     ENEMY,
     GOLD,
+    HEAT_COLORS,
     INK,
     MUTED,
     ORANGE,
@@ -26,11 +27,13 @@ from .art import (
     background,
     center,
     core,
+    dashed_route,
     dot,
     emblem,
     enemy,
     gem,
     glow,
+    heat_tile,
     ln,
     poly,
     portal,
@@ -56,6 +59,7 @@ from .config import (
 from .reports import Battle, save
 from .rules import build_error, price
 from .simulation import Field
+from .tactics import analyze_defense, preview_placement, risk_level
 
 
 class Game:
@@ -87,6 +91,30 @@ class Game:
         self.paused = False
         self.failed = False
         self.pending = False
+        self.overlay_mode = 0
+        self._defense_key = None
+        self._defense_cache = None
+        self._preview_key = None
+        self._preview_cache = None
+
+    def defense_map(self):
+        """按当前布防棋盘缓存态势分析结果，避免 60 FPS 重绘时重复运行寻路。"""
+        key = tuple(sorted(self.board.items()))
+        if key != self._defense_key:
+            self._defense_key = key
+            self._defense_cache = analyze_defense(self.board)
+            self._preview_key = None
+            self._preview_cache = None
+        return self._defense_cache
+
+    def placement_preview(self, p, k):
+        """按 (棋盘, 悬停格, 建筑类型) 缓存试放预估，防止悬停同一格时反复计算。"""
+        defense = self.defense_map()
+        key = (self._defense_key, p, k)
+        if key != self._preview_key:
+            self._preview_key = key
+            self._preview_cache = preview_placement(self.board, p, k, base=defense)
+        return self._preview_cache
 
     def toast(self, m):
         """短时提示使用单调时钟，不影响任何战斗计时。"""
@@ -212,6 +240,10 @@ class Game:
         elif a == "undo" and self.prep and self.undo:
             self.board, self.cash = self.undo.pop()
             self.message = ""
+        elif a == "overlay" and self.prep:
+            self.overlay_mode = (self.overlay_mode + 1) % 3
+        elif a == "routes_preview" and self.prep:
+            self.overlay_mode = 0 if self.overlay_mode == 2 else 2
         elif isinstance(a, int) and self.prep:
             self.tool = a
             self.message = ""
@@ -301,6 +333,10 @@ class Game:
                 self.action(k - pg.K_1)
             if k == pg.K_z:
                 self.action("undo")
+            if k == pg.K_h:
+                self.action("overlay")
+            if k == pg.K_r:
+                self.action("routes_preview")
             if k in (pg.K_SPACE, pg.K_RETURN):
                 self.action("start")
         elif self.mode == "play":
@@ -393,11 +429,27 @@ class Game:
         core(s, *center(CORE))
 
     def grid(self):
-        """叠加射程预览、建筑、回放与底部提示，不修改实际棋盘。"""
+        """叠加射程预览、火力热力图、建筑、回放与底部提示，不修改实际棋盘。"""
         s = self.s
         p = self.cell
         board = self.shown
         tip = ""
+        defense = self.defense_map() if self.prep and self.overlay_mode >= 1 else None
+        if defense is not None:
+            has_fire = defense.covered_cells > 0
+            for q, val in defense.risk.items():
+                u, v = center(q)
+                s.blit(heat_tile(risk_level(val), has_fire), (u - 19, v - 19))
+            if self.overlay_mode == 2:
+                weak_idx = defense.weakest_gate.gate_index if defense.weakest_gate else -1
+                for route in defense.safest_routes:
+                    if route.gate_index != weak_idx:
+                        dashed_route(s, route.path, CYAN, False)
+                if defense.weakest_gate is not None:
+                    dashed_route(s, defense.weakest_gate.path, GOLD, True)
+            for i, g in enumerate(GATES):
+                portal(s, *center(g), i)
+            core(s, *center(CORE))
         if self.mode == "report":
             d = self.battle.decision
             self.routes(d.rival if self.alternate else d.team, CYAN if self.alternate else ORANGE)
@@ -434,8 +486,36 @@ class Game:
             elif p in ROCKS:
                 tip = "岩石    阻挡通行，不阻挡射击"
             elif self.prep and k is not None and k < 4:
-                tip = f"{TOWERS[k].name}    花费 {TOWERS[k].cost} 金币    左键放置    右键取消"
+                if defense is not None:
+                    cur_risk = defense.risk.get(p, 0.0)
+                    cur_cov = defense.coverage.get(p, 0)
+                    preview = self.placement_preview(p, k)
+                    if preview is None:
+                        tip = f"{TOWERS[k].name}    此处会阻断双通路，无法建造"
+                    elif k == 3:
+                        tip = (
+                            f"路障  {TOWERS[k].cost}金   |   "
+                            f"三门避火步数 {preview.route_step_delta:+d}   "
+                            f"最弱门暴露 {preview.weakest_exposure_before:.0f}"
+                            f"→{preview.weakest_exposure_after:.0f}"
+                        )
+                    else:
+                        tip = (
+                            f"{TOWERS[k].name}  {TOWERS[k].cost}金   |   "
+                            f"此格 {cur_risk:.0f}/拍({cur_cov}塔)   "
+                            f"新覆盖 +{preview.new_covered} 格"
+                        )
+                else:
+                    tip = f"{TOWERS[k].name}    花费 {TOWERS[k].cost} 金币    左键放置    右键取消"
                 tower(s, a, b, k, 15)
+            elif defense is not None and p in defense.risk:
+                cur_risk = defense.risk[p]
+                cur_cov = defense.coverage[p]
+                tip = (
+                    f"火力覆盖 {cur_risk:.1f}/拍（{cur_cov} 塔覆盖）"
+                    if cur_cov > 0
+                    else "火力盲区（0 塔覆盖）"
+                )
             outline = TEAL if valid or p in board else RED
             rect(s, outline, (a - 19, b - 19, 39, 39), 5, 2)
         for q, k in board.items():
@@ -448,6 +528,22 @@ class Game:
         elif tip:
             txt(s, f"({p[0]}, {p[1]})", 30, 784, 15, TEAL, True)
             txt(s, tip, 130, 784, 15, INK, False, "left", 578)
+        elif defense is not None:
+            for x, level, label_text in [
+                (34, 0, "盲区"),
+                (98, 1, "低火"),
+                (162, 2, "中火"),
+                (226, 3, "高火"),
+                (290, 4, "集火"),
+            ]:
+                dot(s, HEAT_COLORS[level], (x, 784), 5)
+                txt(s, label_text, x + 11, 784, 14, MUTED)
+            weak = defense.weakest_gate
+            ratio = round(defense.coverage_ratio * 100)
+            summary = f"覆盖 {ratio}%"
+            if weak is not None:
+                summary += f"   最弱入口：{weak.gate_name}（暴露 {weak.exposure:.0f}）"
+            txt(s, summary, 718, 784, 14, GOLD if self.overlay_mode == 2 else TEAL, True, "right")
         else:
             for x, c, m in [
                 (35, ORANGE, "敌军入口"),
@@ -531,6 +627,12 @@ class Game:
         s = self.s
         rect(s, PANEL, (744, 86, 432, 462), 16)
         txt(s, "布防工坊", 766, 120, 22, INK, True)
+        overlay_label, overlay_style = (
+            ("态势  H", "normal"),
+            ("热力  H", "main"),
+            ("热力+路 H", "gold"),
+        )[self.overlay_mode]
+        self.btn(938, 102, 118, 35, overlay_label, "overlay", overlay_style, n=14)
         self.btn(1064, 102, 92, 35, "撤销  Z", "undo", n=14, enabled=bool(self.undo))
         for k, (name, cost, r, hit, delay) in enumerate(TOWERS):
             y = 155 + k * 78
@@ -752,7 +854,10 @@ class Game:
             self.btn(843, 99, 105, 42, "关闭  Esc", "quitmodal")
             lines = [
                 ("胜负条件", "守住 6 波，炉心仍有生命就赢。前五波守住各得 35 金币，炉心不回血。"),
-                ("如何建造", "按 1–4 选建筑，左键放置，右键取消。按 5 后点建筑出售，Z 撤销。"),
+                (
+                    "如何建造",
+                    "按 1–4 选建筑，左键放置，右键取消。按 5 出售，Z 撤销，H/R 切换态势。",
+                ),
                 ("地图规则", "橙色箭头是入口，青色宝石是炉心。须留两条除炉心外互不重叠的路。"),
                 ("交战顺序", "先射击再行军。射程按横纵距离之和计算，优先攻击剩余路程最短者。"),
                 ("攻城决策", "电脑锁定防线后推演路线和编队。战后点“对比备选路线”看另一方案。"),
