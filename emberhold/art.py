@@ -23,6 +23,7 @@ RED = "#ff707a"
 VIOLET = "#b49bff"
 COLORS = [TEAL, CYAN, GOLD, "#b3bfce"]
 ENEMY = [ORANGE, RED, VIOLET]
+HEAT_COLORS = ("#3b5368", TEAL, GOLD, ORANGE, "#ff5c72")
 W, H = 1200, 808
 # X、Y 是地图左上角的像素偏移，S 是单格边长。
 X, Y, S = 64, 106, 40
@@ -102,6 +103,55 @@ def haze(r, c, alpha):
 def glow(s, x, y, r, c, alpha=110):
     """以坐标为中心叠加已缓存的光晕。"""
     s.blit(haze(r, c, alpha), (x - r, y - r))
+
+
+@lru_cache(16)
+def heat_tile(level, show_blindspot=True):
+    """生成并缓存火力热力图单格贴图。level=0 为盲区提示，1–4 对应由低到高火力档位。"""
+    tile = pg.Surface((S - 1, S - 1), pg.SRCALPHA)
+    if level == 0:
+        if show_blindspot:
+            rect(tile, (255, 112, 122, 16), (0, 0, S - 1, S - 1), 4)
+            ln(tile, (153, 175, 192, 42), (9, 29), (29, 9), 1)
+            ln(tile, (153, 175, 192, 28), (16, 32), (32, 16), 1)
+        return tile
+    alphas = (0, 56, 76, 98, 126)
+    borders = (0, 84, 110, 138, 170)
+    rgb = pg.Color(HEAT_COLORS[level])[:3]
+    rect(tile, (*rgb, alphas[level]), (0, 0, S - 1, S - 1), 4)
+    rect(tile, (*rgb, borders[level]), (0, 0, S - 1, S - 1), 4, 1)
+    return tile
+
+
+def dashed_route(s, path, color, highlight=False):
+    """用虚线段和轻量方向箭头绘制布防阶段的避火预览路线，与战报实线区分。"""
+    if len(path) < 2:
+        return
+    points = [center(p) for p in path]
+    width = 3 if highlight else 2
+    for idx, (a, b) in enumerate(zip(points, points[1:])):
+        ax, ay = a
+        bx, by = b
+        dx, dy = bx - ax, by - ay
+        # 每格拆成两段短虚线，保持视觉通透且不遮挡热力底色。
+        for start, end in ((0.14, 0.44), (0.58, 0.88)):
+            p1 = (round(ax + dx * start), round(ay + dy * start))
+            p2 = (round(ax + dx * end), round(ay + dy * end))
+            ln(s, "#0c141e", p1, p2, width + 2)
+            ln(s, color, p1, p2, width)
+        if idx % 3 == 1:
+            ux, uy = dx // S, dy // S
+            mx, my = (ax + bx) // 2, (ay + by) // 2
+            size = 6 if highlight else 5
+            poly(
+                s,
+                color,
+                [
+                    (mx + ux * size, my + uy * size),
+                    (mx - ux * 3 + uy * 4, my - uy * 3 + ux * 4),
+                    (mx - ux * 3 - uy * 4, my - uy * 3 - ux * 4),
+                ],
+            )
 
 
 def art(s, x, y, r):
