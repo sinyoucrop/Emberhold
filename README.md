@@ -49,6 +49,17 @@ python -m venv .venv
 | [emberhold/reports.py](emberhold/reports.py) | 终局数据与 JSON 写入 |
 | [scripts](scripts/) 和 [tests](tests/) | 固定布防实验与回归测试 |
 
+## 首波单塔选路实验
+
+在项目根目录运行第一条命令，比较狙击塔放在 (4,6) 和 (4,12) 时的进攻路线。第二条命令逐个塔位测试机枪塔、狙击塔和迫击炮，结果写入新的 CSV 文件。再次导出请更换文件名。
+
+~~~powershell
+.\.venv\Scripts\python.exe -m scripts.route_experiment
+.\.venv\Scripts\python.exe -m scripts.route_experiment --cell 4 6 --cell 4 12 --all-towers --csv reports/routes.csv
+~~~
+
+每次只建一座塔，AI 会重新选兵和选路。每行用同一编队再走一次最短路，损血差等于智能选路损血减去最短路损血。正值表示改道后攻城方造成更多伤害。全队步数相同只显示一个数字，步数不同时按出兵顺序列出。实验只比较首波，无法据此判断整局哪种塔更强。
+
 ## 验证与打包
 
 在已创建的虚拟环境中运行以下命令。测试使用虚拟显示驱动，不会弹出游戏窗口。

@@ -1,11 +1,14 @@
 """首波单塔对照实验的无窗口测试。"""
 
+import csv
 import io
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 
 from emberhold.config import CORE, GATES
-from scripts.route_experiment import compare_routes, main, run_trials
+from scripts.route_experiment import compare_routes, main, run_trials, step_counts
 
 
 class RouteTests(unittest.TestCase):
@@ -41,3 +44,22 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(stop.exception.code, 2)
         self.assertEqual(out.getvalue(), "")
         self.assertIn("无法建造", err.getvalue())
+
+    def test_export_and_no_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            path = Path(tmp) / "数据" / "对照.csv"
+            main(["--all-towers", "--csv", str(path)])
+            original = path.read_bytes()
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(len(rows), 6)
+            self.assertEqual((rows[1]["列"], rows[1]["行"], rows[1]["塔型"]), ("4", "6", "狙击塔"))
+            self.assertEqual((rows[1]["智能入口"], rows[1]["智能步数"]), ("南门", "24"))
+            self.assertEqual((rows[4]["最短路步数"], rows[4]["损血差"]), ("17", "9"))
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                main(["--csv", str(path)])
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_split_routes_keep_unit_order(self):
+        trial = compare_routes((4, 6))
+        self.assertEqual(step_counts((trial.team[0], trial.direct[0], trial.team[1])), "24、17、24")
