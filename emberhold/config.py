@@ -32,6 +32,10 @@ N = 16
 GATES = ((0, 2), (0, 8), (0, 13))
 GATE_NAMES = ("北门", "中门", "南门")
 CORE = (15, 8)
+CORE_BUFFER = 2  # 炉心周围曼哈顿距离 <= 2 的格子划为护域，禁止建造建筑。
+MAX_BARRICADES = 6  # 全图路障数量上限，防止无限堆叠迷宫。
+MORTAR_SPLASH_RADIUS = 1  # 迫击炮溅射曼哈顿半径（含主目标同格）。
+MORTAR_SPLASH_RATIO = 0.5  # 迫击炮溅射伤害系数（向下取整）。
 ROCKS = {
     (2, 4),
     (3, 4),
@@ -64,28 +68,30 @@ ROCKS = {
     (14, 11),
 }
 GROUND = {(x, y) for x in range(N) for y in range(N)} - ROCKS
-BUILDABLE = GROUND - set(GATES) - {CORE}
-
-# 编号由元组下标决定。快捷键、图标和预设布防都依赖这个顺序。
-TOWERS = (
-    Tower("机枪塔", 35, 5, 14, 1),
-    Tower("狙击塔", 48, 8, 20, 2),
-    Tower("迫击炮", 55, 6, 36, 3),
-    Tower("路障", 12, 0, 0, 1),
-)
-UNITS = (Unit("斥候", 12, 30, 3), Unit("重甲", 26, 125, 7), Unit("幽影", 20, 24, 4))
-BUDGET = (36, 42, 52, 62, 74, 86)  # 每波攻城方独立预算，剩余部分不结转。
-HP = 30  # 炉心初始生命
-START = 120  # 初始金币
-INCOME = 35  # 仅成功守住非终局波次时发放
-BEAM_WIDTH = 12
-MAX_PLANS = 400
 
 
 def dist(p: Cell, q: Cell) -> int:
     """四邻网格的曼哈顿距离。塔的射程不受岩石遮挡。"""
     return abs(p[0] - q[0]) + abs(p[1] - q[1])
 
+
+CORE_ZONE = {p for p in GROUND if p != CORE and dist(p, CORE) <= CORE_BUFFER}
+BUILDABLE = GROUND - set(GATES) - {CORE} - CORE_ZONE
+
+# 编号由元组下标决定。快捷键、图标和预设布防都依赖这个顺序。
+TOWERS = (
+    Tower("机枪塔", 38, 5, 12, 1),
+    Tower("狙击塔", 48, 8, 22, 2),
+    Tower("迫击炮", 55, 6, 34, 3),
+    Tower("路障", 14, 0, 0, 1),
+)
+UNITS = (Unit("斥候", 12, 30, 3), Unit("重甲", 26, 125, 7), Unit("幽影", 20, 24, 4))
+BUDGET = (36, 44, 54, 64, 76, 90)  # 每波攻城方独立预算，剩余部分不结转。
+HP = 30  # 炉心初始生命
+START = 120  # 初始金币
+INCOME = 35  # 仅成功守住非终局波次时发放
+BEAM_WIDTH = 12
+MAX_PLANS = 400
 
 # 静态邻接表只计算一次。固定顺序让代价相等的路线也可复现。
 ADJ = {p: tuple(sorted(q for q in GROUND if dist(p, q) == 1)) for p in GROUND}

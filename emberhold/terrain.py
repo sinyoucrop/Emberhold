@@ -5,10 +5,8 @@ from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from .config import CORE, GATES, ROCKS, Cell, N, dist
+from .config import CORE, CORE_BUFFER, GATES, ROCKS, Cell, N, dist
 
-# 炉心周围曼哈顿距离不超过该值的格子划为炉心护域，禁止建造塔与路障。
-CORE_BUFFER = 2
 # 随机地形中各入口周围的最小净空曼哈顿距离，避免出生点被天然岩石堵死。
 GATE_CLEARANCE = 2
 # 默认随机地形岩石数量（经典地形为 29 格，随机地形取 26 格以兼顾通路多样性）。

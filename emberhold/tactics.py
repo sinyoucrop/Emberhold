@@ -5,22 +5,23 @@ from heapq import heappop, heappush
 from typing import NamedTuple
 
 from .config import (
-    ADJ,
-    BUILDABLE,
     CORE,
     GATE_NAMES,
     GATES,
+    MAX_BARRICADES,
     TOWERS,
     Board,
     Cell,
     Route,
     dist,
 )
+from .modifiers import NONE_MODIFIER, WaveModifier
 from .rules import connected
 from .simulation import Field
+from .terrain import CLASSIC_MAP, MapLayout
 
-# 火力档位阈值（每拍平均伤害）：单狙 10、单炮 12、单机枪 14、双狙 20、机枪+迫击炮 26。
-RISK_THRESHOLDS = (0.0, 12.0, 22.0, 34.0)
+# 火力档位阈值（每拍平均伤害）：单狙 11、单炮 11.3、单机枪 12、双狙 22、机枪+迫击炮 23.3。
+RISK_THRESHOLDS = (0.0, 11.5, 22.0, 34.0)
 
 
 class GateRoute(NamedTuple):
@@ -45,7 +46,7 @@ class PlacementPreview(NamedTuple):
 
 @dataclass(frozen=True)
 class DefenseMap:
-    """当前防线的火力覆盖、盲区与三门避火路线摘要。"""
+    """当前防线的火力覆盖、盲区、受干扰防塔与三门避火路线摘要。"""
 
     risk: dict[Cell, float]
     coverage: dict[Cell, int]
@@ -55,6 +56,7 @@ class DefenseMap:
     blindspots: frozenset[Cell]
     safest_routes: tuple[GateRoute, ...]
     weakest_gate: GateRoute | None
+    jammed_towers: frozenset[Cell] = frozenset()
 
     @property
     def coverage_ratio(self) -> float:
@@ -87,6 +89,7 @@ def _safest_route(field: Field, gate: Cell, weight: float = 1.0) -> Route | None
     """
     if gate not in field.cells:
         return None
+    adj = field.terrain.adj
     heap: list[tuple[float, Route]] = [(0.0, (gate,))]
     done: set[Cell] = set()
     while heap:
@@ -97,7 +100,7 @@ def _safest_route(field: Field, gate: Cell, weight: float = 1.0) -> Route | None
         if cell == CORE:
             return path
         done.add(cell)
-        for neighbor in ADJ[cell]:
+        for neighbor in adj[cell]:
             if neighbor in field.cells and neighbor not in done:
                 heappush(heap, (cost + 1.0 + weight * field.risk[cell], path + (neighbor,)))
     return None
@@ -108,17 +111,22 @@ def route_exposure(field: Field, path: Route) -> float:
     return sum(field.risk[cell] for cell in path[:-1])
 
 
-def analyze_defense(board: Board) -> DefenseMap:
-    """基于当前公开棋盘计算火力热力图、盲区与三门避火路线。
+def analyze_defense(
+    board: Board,
+    *,
+    terrain: MapLayout = CLASSIC_MAP,
+    modifier: WaveModifier = NONE_MODIFIER,
+) -> DefenseMap:
+    """基于当前公开棋盘、地形与词条计算火力热力图、盲区与三门避火路线。
 
     规则依据与边界说明：
-    - 火力口径与 Field.risk 完全一致：对覆盖该格的攻击塔累加 damage / interval，
-      路障占格但不产生火力覆盖。
+    - 火力口径与 Field.risk 完全一致：对覆盖该格的攻击塔累加有效 damage / interval，
+      路障占格但不产生火力覆盖；浓雾减射程与电磁干扰减速均实时计入。
     - 每扇可达城门取 weight=1.0 的避火路线，按 (暴露火力, 步数, 入口编号)
       选出最薄弱入口（weakest_gate），便于玩家直观发现防线缺口。
     - 本函数只读，不修改输入 board，也不触发智能体配兵搜索。
     """
-    field = Field(board)
+    field = Field(board, terrain=terrain, modifier=modifier)
     risk = dict(field.risk)
     coverage = {cell: len(ids) for cell, ids in field.cover.items()}
     blindspots = frozenset(cell for cell, count in coverage.items() if count == 0)
@@ -150,6 +158,7 @@ def analyze_defense(board: Board) -> DefenseMap:
         blindspots=blindspots,
         safest_routes=tuple(routes),
         weakest_gate=weakest,
+        jammed_towers=field.jammed_towers,
     )
 
 
@@ -158,28 +167,36 @@ def preview_placement(
     cell: Cell,
     tower_kind: int,
     base: DefenseMap | None = None,
+    *,
+    terrain: MapLayout = CLASSIC_MAP,
+    modifier: WaveModifier = NONE_MODIFIER,
 ) -> PlacementPreview | None:
     """预估在指定空位建造一座建筑后的覆盖增量与路线变化。
 
-    输入为当前棋盘、目标格坐标与建筑编号（0–3）。若位置不可建造、已被占用、
-    编号越界或建造后会破坏双通路连通，则返回 None。原棋盘不会被修改。
+    输入为当前棋盘、目标格坐标与建筑编号（0–3）。若位置不可建造、位于炉心护域、
+    已被占用、路障超上限、编号越界或建造后会破坏连通约束，则返回 None。原棋盘不变。
     """
-    if cell not in BUILDABLE or cell in board or tower_kind not in range(len(TOWERS)):
+    if cell not in terrain.buildable or cell in board or tower_kind not in range(len(TOWERS)):
         return None
-    if not connected(set(board) | {cell}):
+    if tower_kind == 3 and sum(1 for k in board.values() if k == 3) >= MAX_BARRICADES:
+        return None
+    if not connected(set(board) | {cell}, terrain=terrain):
         return None
 
-    before = base if base is not None else analyze_defense(board)
+    before = (
+        base if base is not None else analyze_defense(board, terrain=terrain, modifier=modifier)
+    )
     trial_board = dict(board)
     trial_board[cell] = tower_kind
-    after = analyze_defense(trial_board)
+    after = analyze_defense(trial_board, terrain=terrain, modifier=modifier)
 
     tower = TOWERS[tower_kind]
     if tower_kind == 3:
         total_in_range = 0
         new_covered = 0
     else:
-        in_range = [p for p in after.risk if dist(p, cell) <= tower.radius]
+        eff_radius = modifier.effective_radius(tower.radius)
+        in_range = [p for p in after.risk if dist(p, cell) <= eff_radius]
         total_in_range = len(in_range)
         new_covered = sum(1 for p in in_range if before.coverage.get(p, 0) == 0)
 
