@@ -75,7 +75,7 @@ ALL_MODIFIERS: tuple[WaveModifier, ...] = (
     WaveModifier(
         key="fog",
         name="浓雾笼罩",
-        summary="全部攻击塔射程 −1（最低 1）",
+        summary="全部攻击塔射程 -1（最低 1）",
         range_delta=-1,
         min_wave=1,
     ),
@@ -103,7 +103,7 @@ ALL_MODIFIERS: tuple[WaveModifier, ...] = (
     WaveModifier(
         key="shadow_raid",
         name="暗影突袭",
-        summary="本波幽影造价 −4（可穿路障突防）",
+        summary="本波幽影造价 -4（可穿路障突防）",
         shadow_discount=4,
         min_wave=2,
     ),

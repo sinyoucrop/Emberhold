@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pygame as pg
 
-from .config import CORE, GATES, ROCKS, N
+from .config import CORE, GATES, N
+from .terrain import CLASSIC_MAP, MapLayout
 
 # 防御建筑和敌军颜色的顺序分别对应配置表中的建筑编号与兵种编号。
 BG = "#0c141e"
@@ -289,19 +290,47 @@ def enemy(s, x, y, k, r=15):
         o("#faf0ff", 5, 0, 4)
 
 
-def background():
-    """生成静态地形与坐标轴。每局复用这张底图，建筑另行绘制。"""
+def jammed_badge(s, x, y):
+    """绘制电磁干扰（EMP）标记，提示该防塔本波开火间隔 +1。"""
+    dot(s, "#120c22", (x + 12, y - 12), 8)
+    dot(s, VIOLET, (x + 12, y - 12), 8, 2)
+    poly(
+        s,
+        GOLD,
+        [
+            (x + 13, y - 17),
+            (x + 9, y - 12),
+            (x + 12, y - 12),
+            (x + 11, y - 7),
+            (x + 15, y - 13),
+            (x + 12, y - 13),
+        ],
+    )
+
+
+def blast_ring(s, x, y, progress):
+    """绘制迫击炮命中后的 1 格范围溅射冲击波。"""
+    if progress >= 0.72:
+        return
+    radius = max(6, round(10 + 38 * progress))
+    dot(s, GOLD, (x, y), radius, 2)
+    if radius > 14:
+        dot(s, ORANGE, (x, y), radius - 6, 1)
+
+
+def background(terrain: MapLayout = CLASSIC_MAP):
+    """生成静态地形、炉心护域与坐标轴。每次切换地形时重建这张底图。"""
     s = pg.Surface((W, H))
     s.fill(BG)
-    # 地面纹理随机数与对局完全隔离，固定种子保证重开后地图观感不变。
-    rng = random.Random(26)
+    # 地面纹理随机数与战斗逻辑隔离；经典地形沿用固定种子 26，随机地形跟随地形种子。
+    rng = random.Random(26 if terrain.seed is None else terrain.seed)
     rect(s, PANEL, (24, 86, 700, 676), 16)
     rect(s, EDGE, (24, 86, 700, 676), 16, 1)
     rect(s, "#0c161f", (X - 3, Y - 3, 646, 646), 6)
     for x in range(N):
         txt(s, x, X + 20 + 40 * x, Y - 11, 11, MUTED, False, "center")
         txt(s, x, 44, Y + 20 + 40 * x, 12, MUTED, False, "center")
-    # 先铺地面和装饰，再放岩石、入口与炉心。动态单位由界面层每帧叠加。
+    # 先铺地面和装饰，再绘制炉心护域、岩石、入口与炉心。动态单位由界面层每帧叠加。
     for x in range(N):
         for y in range(N):
             p = (x, y)
@@ -316,7 +345,14 @@ def background():
                 i, j = a + rng.randrange(-12, 12), b + rng.randrange(-12, 12)
                 for offset in [-3, 0, 3]:
                     ln(s, "#345251", (i, j), (i + offset, j - rng.randint(2, 6)))
-            if p in ROCKS:
+            if p in terrain.core_zone:
+                zone_tile = pg.Surface((S - 1, S - 1), pg.SRCALPHA)
+                rect(zone_tile, (89, 226, 196, 20), (0, 0, S - 1, S - 1), 4)
+                rect(zone_tile, (89, 226, 196, 66), (0, 0, S - 1, S - 1), 4, 1)
+                ln(zone_tile, (255, 198, 119, 44), (8, 30), (30, 8), 1)
+                ln(zone_tile, (255, 198, 119, 32), (16, 33), (33, 16), 1)
+                s.blit(zone_tile, (a - 19, b - 19))
+            if p in terrain.rocks:
                 rock(s, a, b, rng)
     for i, g in enumerate(GATES):
         x, y = center(g)

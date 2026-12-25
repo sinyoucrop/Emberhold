@@ -1,6 +1,7 @@
 """游戏状态与交互。准备、战斗播放、战报三种阶段共用同一套输入分发。"""
 
 import math
+import random
 import time
 
 import pygame as pg
@@ -20,12 +21,14 @@ from .art import (
     PANEL,
     RED,
     TEAL,
+    VIOLET,
     H,
     S,
     W,
     X,
     Y,
     background,
+    blast_ring,
     center,
     core,
     dashed_route,
@@ -35,6 +38,7 @@ from .art import (
     gem,
     glow,
     heat_tile,
+    jammed_badge,
     ln,
     poly,
     portal,
@@ -44,39 +48,61 @@ from .art import (
 )
 from .config import (
     BUDGET,
-    BUILDABLE,
     CORE,
     GATE_NAMES,
     GATES,
-    GROUND,
     HP,
     INCOME,
-    ROCKS,
+    MAX_BARRICADES,
     START,
     TOWERS,
     UNITS,
     dist,
 )
+from .modifiers import NONE_MODIFIER, WaveModifier, get_modifier, roll_modifiers
 from .reports import Battle, save
 from .rules import build_error, price
 from .simulation import Field
 from .tactics import analyze_defense, preview_placement, risk_level
+from .terrain import CLASSIC_MAP, MapLayout, generate_map
 
 
 class Game:
     """维护一局对战。history 保存已经结算的波次，index 指向正在浏览的波次。"""
 
-    def __init__(self):
-        """只创建一次逻辑画布与静态地图，重开时复用图形资源。"""
+    def __init__(self, *, classic: bool = False, seed: int | None = None):
+        """创建逻辑画布并初始化对局；默认进入随机模式（随机地形+波次词条）。"""
         self.s = pg.Surface((W, H))
-        self.bg = background()
         self.mouse = (-1, -1)
         self.buttons = []
         self.speed = 1
-        self.reset()
+        self.classic = classic
+        self._fixed_seed = seed
+        self._seed_rng = random.SystemRandom()
+        self.terrain: MapLayout = CLASSIC_MAP
+        self.modifiers: tuple[WaveModifier, ...] = (NONE_MODIFIER,) * len(BUDGET)
+        self.seed: int | None = None
+        self.bg = None
+        self.reset(classic=classic, seed=seed)
 
-    def reset(self):
-        """清空资源和对局历史，默认进入布防并选中狙击塔。"""
+    def reset(self, *, classic: bool | None = None, seed: int | None = None):
+        """清空资源和对局历史，按模式生成地形与波次词条，默认进入布防并选中狙击塔。"""
+        if classic is not None:
+            self.classic = classic
+        if self.classic:
+            self.seed = None
+            self.terrain = CLASSIC_MAP
+            self.modifiers = (NONE_MODIFIER,) * len(BUDGET)
+        else:
+            if seed is not None:
+                self.seed = seed
+            elif self._fixed_seed is not None:
+                self.seed = self._fixed_seed
+            else:
+                self.seed = self._seed_rng.randrange(1000, 100000)
+            self.terrain = generate_map(self.seed)
+            self.modifiers = roll_modifiers(self.seed)
+        self.bg = background(self.terrain)
         self.board = {}
         self.cash = START
         self.hp = HP
@@ -99,23 +125,38 @@ class Game:
         self._preview_cache = None
         self.timeline_rect = None
 
+    @property
+    def current_modifier(self) -> WaveModifier:
+        """返回当前浏览波次对应的战场词条（布防读即将开打波次，复盘读历史锁定词条）。"""
+        if self.prep:
+            return self.modifiers[self.w]
+        return get_modifier(self.battle.modifier)
+
     def defense_map(self):
-        """按当前布防棋盘缓存态势分析结果，避免 60 FPS 重绘时重复运行寻路。"""
-        key = tuple(sorted(self.board.items()))
+        """按当前布防棋盘、地形与词条缓存态势分析结果，避免 60 FPS 重绘时重复寻路。"""
+        mod = self.current_modifier
+        key = (tuple(sorted(self.board.items())), self.terrain.seed, mod.key)
         if key != self._defense_key:
             self._defense_key = key
-            self._defense_cache = analyze_defense(self.board)
+            self._defense_cache = analyze_defense(self.board, terrain=self.terrain, modifier=mod)
             self._preview_key = None
             self._preview_cache = None
         return self._defense_cache
 
     def placement_preview(self, p, k):
-        """按 (棋盘, 悬停格, 建筑类型) 缓存试放预估，防止悬停同一格时反复计算。"""
+        """按 (棋盘, 地形, 词条, 悬停格, 建筑类型) 缓存试放预估。"""
         defense = self.defense_map()
         key = (self._defense_key, p, k)
         if key != self._preview_key:
             self._preview_key = key
-            self._preview_cache = preview_placement(self.board, p, k, base=defense)
+            self._preview_cache = preview_placement(
+                self.board,
+                p,
+                k,
+                base=defense,
+                terrain=self.terrain,
+                modifier=self.current_modifier,
+            )
         return self._preview_cache
 
     def toast(self, m):
@@ -163,7 +204,7 @@ class Game:
                 return self.toast("请选择要出售的建筑")
             value = TOWERS[self.board[p]].cost * 3 // 5
         elif self.tool is not None:
-            error = build_error(self.board, self.cash, p, self.tool)
+            error = build_error(self.board, self.cash, p, self.tool, terrain=self.terrain)
             if error:
                 return self.toast(error)
         else:
@@ -181,18 +222,41 @@ class Game:
     def launch(self):
         """锁定防线，让智能体选兵和选路，再记录一份可回放的正式结算。"""
         w = len(self.history)
-        d = plan(self.board, w, self.hp)
-        result = Field(self.board).simulate(d.team, True, self.hp)
+        mod = self.modifiers[w]
+        d = plan(
+            self.board,
+            w,
+            self.hp,
+            terrain=self.terrain,
+            modifier=mod,
+            seed=self.seed,
+        )
+        result = Field(self.board, terrain=self.terrain, modifier=mod).simulate(
+            d.team, True, self.hp
+        )
         if result.damage != d.forecast:
             raise RuntimeError("Simulation mismatch")
         # 最早的快照对应本波最初的布防。玩家没有编辑时，仍需复制字典以隔离后续操作。
         opening = self.undo[0] if self.undo else (dict(self.board), self.cash)
-        self.history.append(Battle(dict(self.board), self.hp, self.cash, d, result, opening))
+        saved_rocks = None if self.terrain.is_classic else tuple(sorted(self.terrain.rocks))
+        self.history.append(
+            Battle(
+                dict(self.board),
+                self.hp,
+                self.cash,
+                d,
+                result,
+                opening,
+                rocks=saved_rocks,
+                modifier=mod.key,
+                seed=self.seed,
+            )
+        )
         self.index = w
         # 这里是唯一扣血与发钱的位置。跳过、倍速和回看只能移动播放指针。
         self.hp -= result.damage
         if not self.end:
-            self.cash += INCOME
+            self.cash += INCOME + mod.bonus_income
         self.undo.clear()
         self.pending = False
         self.message = ""
@@ -231,6 +295,13 @@ class Game:
             self.modal = ""
         elif a == "reset":
             self.reset()
+        elif a == "reset_random":
+            self._fixed_seed = None
+            self.reset(classic=False)
+            self.toast(f"已切换随机地形  #{self.seed}")
+        elif a == "reset_classic":
+            self.reset(classic=True)
+            self.toast("已切换经典固定地形（无波次词条）")
         elif self.modal == "stats" and a in ("stats", "prev", "next"):
             if a == "stats":
                 self.modal = ""
@@ -244,6 +315,17 @@ class Game:
             return
         elif a == "help":
             self.modal = "help"
+        elif a == "mode_switch":
+            if self.prep and not self.history and not self.board:
+                if self.classic:
+                    self._fixed_seed = None
+                    self.reset(classic=False)
+                    self.toast(f"已切换随机地形  #{self.seed}")
+                else:
+                    self.reset(classic=True)
+                    self.toast("已切换经典固定地形（无波次词条）")
+            else:
+                self.modal = "new"
         elif a == "new":
             self.modal = "new"
         elif a == "stats" and self.mode == "report" and self.history:
@@ -340,7 +422,7 @@ class Game:
                 self.paused = True
                 self.frame = tick + 0.32
             return
-        if not self.modal and self.cell in GROUND | ROCKS:
+        if not self.modal and self.cell in self.terrain.ground | self.terrain.rocks:
             self.edit(self.cell)
 
     def key(self, k):
@@ -437,8 +519,19 @@ class Game:
         gem(s, 521, 36)
         txt(s, "金币", 540, 36, 16, MUTED, True)
         txt(s, self.cash if self.prep else self.battle.cash, 662, 35, 26, GOLD, True, "right")
-        txt(s, "波次", 723, 36, 16, MUTED, True)
-        txt(s, f"0{self.w + 1} / 06", 785, 35, 23, INK, True)
+        txt(s, "波次", 718, 36, 16, MUTED, True)
+        txt(s, f"0{self.w + 1} / 06", 764, 35, 22, INK, True)
+        mode_title = "经典图" if self.classic else f"随机 #{self.seed}"
+        self.btn(
+            856,
+            16,
+            102,
+            40,
+            mode_title,
+            "mode_switch",
+            "normal" if self.classic else "gold",
+            n=13,
+        )
         self.btn(967, 16, 100, 40, "玩法  F1", "help", n=15)
         self.btn(1079, 16, 97, 40, "重新开始", "new", n=15)
 
@@ -469,12 +562,22 @@ class Game:
         core(s, *center(CORE))
 
     def grid(self):
-        """叠加射程预览、火力热力图、建筑、回放与底部提示，不修改实际棋盘。"""
+        """叠加射程预览、火力热力图、建筑、干扰标记、回放与底部提示，不修改实际棋盘。"""
         s = self.s
         p = self.cell
         board = self.shown
+        mod = self.current_modifier
         tip = ""
         defense = self.defense_map() if self.prep and self.overlay_mode >= 1 else None
+        jammed = (
+            defense.jammed_towers
+            if defense is not None
+            else (
+                Field(board, terrain=self.terrain, modifier=mod).jammed_towers
+                if mod.emp_count > 0 and board
+                else frozenset()
+            )
+        )
         if defense is not None:
             has_fire = defense.covered_cells > 0
             for q, val in defense.risk.items():
@@ -493,21 +596,23 @@ class Game:
         if self.mode == "report":
             d = self.battle.decision
             self.routes(d.rival if self.alternate else d.team, CYAN if self.alternate else ORANGE)
-        if p in GROUND | ROCKS and not self.modal:
+        if p in self.terrain.ground | self.terrain.rocks and not self.modal:
             a, b = center(p)
             k = board.get(p, self.tool if self.prep else None)
-            valid = p in BUILDABLE and p not in board
+            valid = p in self.terrain.buildable and p not in board
             if k is not None and k < 3 and (valid or p in board):
-                r = TOWERS[k].radius
+                r = mod.effective_radius(TOWERS[k].radius)
                 cover = pg.Surface((S - 1, S - 1), pg.SRCALPHA)
                 rect(cover, (*pg.Color(COLORS[k])[:3], 41), (0, 0, S - 1, S - 1), 4)
                 rect(cover, (*pg.Color(COLORS[k])[:3], 62), (0, 0, S - 1, S - 1), 4, 1)
-                for q in GROUND:
+                for q in self.terrain.ground:
                     if dist(p, q) <= r:
                         u, v = center(q)
                         s.blit(cover, (u - 19, v - 19))
             if p in board:
                 name, price_, r, hit, delay = TOWERS[k]
+                eff_r = mod.effective_radius(r)
+                eff_delay = delay + (1 if p in jammed else 0)
                 tip = f"{name}    售价 {price_ * 3 // 5}" if self.prep else name
                 if self.mode == "report":
                     shots = [
@@ -516,14 +621,22 @@ class Game:
                         for shot in frame.shots
                         if shot[0] == p
                     ]
-                    tip += f"    实战开火 {len(shots)} 次    击杀 {sum(q[-1] for q in shots)}"
+                    tip += f"    实战命中 {len(shots)} 次    击杀 {sum(q[-1] for q in shots)}"
                 elif k != 3:
-                    tip += f"    射程 {r}    单次伤害 {hit}    每 {delay} 拍开火"
+                    tip += f"    射程 {eff_r}    伤害 {hit}    每 {eff_delay} 拍开火"
+                    if k == 2:
+                        tip += "    1格溅射"
+                else:
+                    tip += "    阻挡步兵（幽影可穿行）"
+                if p in jammed:
+                    tip += "    [电磁干扰]"
             elif p in GATES:
                 tip = GATE_NAMES[GATES.index(p)] + "    敌军入口，不可建造"
             elif p == CORE:
                 tip = "炉心    守住六波，生命值不能归零"
-            elif p in ROCKS:
+            elif p in self.terrain.core_zone:
+                tip = "炉心护域    禁建防塔与路障，防止贴核围堵"
+            elif p in self.terrain.rocks:
                 tip = "岩石    阻挡通行，不阻挡射击"
             elif self.prep and k is not None and k < 4:
                 if defense is not None:
@@ -531,7 +644,8 @@ class Game:
                     cur_cov = defense.coverage.get(p, 0)
                     preview = self.placement_preview(p, k)
                     if preview is None:
-                        tip = f"{TOWERS[k].name}    此处会阻断双通路，无法建造"
+                        err = build_error(board, 9999, p, k, terrain=self.terrain)
+                        tip = f"{TOWERS[k].name}    {err or '此处无法建造'}"
                     elif k == 3:
                         tip = (
                             f"路障  {TOWERS[k].cost}金   |   "
@@ -559,7 +673,10 @@ class Game:
             outline = TEAL if valid or p in board else RED
             rect(s, outline, (a - 19, b - 19, 39, 39), 5, 2)
         for q, k in board.items():
-            tower(s, *center(q), k)
+            cx, cy = center(q)
+            tower(s, cx, cy, k)
+            if q in jammed:
+                jammed_badge(s, cx, cy)
         if self.mode == "play":
             self.animate()
         if self.message and time.monotonic() < self.until and self.prep:
@@ -587,9 +704,10 @@ class Game:
         else:
             for x, c, m in [
                 (35, ORANGE, "敌军入口"),
-                (174, TEAL, "炉心"),
-                (280, "#8596a6", "岩石"),
-                (388, CYAN, "悬停查看射程与详情"),
+                (152, TEAL, "炉心"),
+                (234, GOLD, "炉心护域(禁建)"),
+                (394, "#8596a6", "岩石"),
+                (476, CYAN, "悬停查看射程与详情"),
             ]:
                 dot(s, c, (x, 784), 5)
                 txt(s, m, x + 13, 784, 15, MUTED)
@@ -616,6 +734,7 @@ class Game:
                     5 - n,
                 )
         positions = {i: center(p) for i, k, p, hp in before}
+        mortar_blasted = set()
         for pos, i, hit, dead in shots:
             x, y = positions[i]
             if f < 0.39:
@@ -623,6 +742,9 @@ class Game:
                 ln(s, c, center(pos), (x, y), 4)
                 ln(s, INK, center(pos), (x, y), 1)
                 glow(s, x, y, 22, c, 175)
+            if b.board[pos] == 2 and pos not in mortar_blasted:
+                mortar_blasted.add(pos)
+                blast_ring(s, x, y, f)
             if dead and f < 0.72:
                 dot(s, GOLD, (x, y), int(5 + 19 * f), 2)
                 for n in range(6):
@@ -674,6 +796,8 @@ class Game:
         )[self.overlay_mode]
         self.btn(938, 102, 118, 35, overlay_label, "overlay", overlay_style, n=14)
         self.btn(1064, 102, 92, 35, "撤销  Z", "undo", n=14, enabled=bool(self.undo))
+        barricades_used = sum(1 for kind in self.board.values() if kind == 3)
+        mod = self.current_modifier
         for k, (name, cost, r, hit, delay) in enumerate(TOWERS):
             y = 155 + k * 78
             box = pg.Rect(762, y, 396, 68)
@@ -686,14 +810,16 @@ class Game:
             tower(s, 795, y + 34, k, 25)
             txt(s, name, 833, y + 21, 18, c, True)
             txt(s, f"[ {k + 1} ]", 913, y + 21, 13, MUTED)
-            info = (
-                f"射程 {r}    伤害 {hit}    每 {delay} 拍开火"
-                if k != 3
-                else "阻挡通行，引导敌军绕行"
-            )
-            txt(s, info, 833, y + 47, 14, MUTED)
+            if k == 3:
+                info = f"限 {barricades_used}/{MAX_BARRICADES} 座 · 阻挡步兵（幽影可穿）"
+            elif k == 2:
+                info = f"射程 {mod.effective_radius(r)}   伤害 {hit}   1格溅射 · {delay}拍"
+            else:
+                info = f"射程 {mod.effective_radius(r)}   伤害 {hit}   每 {delay} 拍开火"
+            txt(s, info, 833, y + 47, 14, MUTED, maxw=310)
             gem(s, 1091, y + 22)
-            txt(s, cost, 1139, y + 21, 18, GOLD if self.cash >= cost else RED, True, "right")
+            can_buy = self.cash >= cost and (k != 3 or barricades_used < MAX_BARRICADES)
+            txt(s, cost, 1139, y + 21, 18, GOLD if can_buy else RED, True, "right")
         self.btn(
             762,
             472,
@@ -706,14 +832,43 @@ class Game:
         )
         self.btn(958, 472, 200, 54, "查看往期战报", "history", n=15, enabled=bool(self.history))
         rect(s, PANEL, (744, 562, 432, 142), 16)
-        txt(s, "敌军情报", 765, 589, 18, INK, True)
-        txt(s, f"兵力预算   {BUDGET[self.w]}", 1155, 589, 16, ORANGE, True, "right")
+        txt(s, "敌军情报", 765, 585, 18, INK, True)
+        budget_now = mod.effective_budget(self.w)
+        txt(
+            s,
+            f"兵力预算   {budget_now}",
+            1155,
+            585,
+            16,
+            GOLD if budget_now > BUDGET[self.w] else ORANGE,
+            True,
+            "right",
+        )
+        mod_bg = "#173234" if mod.is_positive else ("#261c36" if not mod.is_none else "#1a2736")
+        mod_edge = TEAL if mod.is_positive else (VIOLET if not mod.is_none else EDGE)
+        mod_col = TEAL if mod.is_positive else (GOLD if not mod.is_none else MUTED)
+        rect(s, mod_bg, (762, 603, 396, 26), 7)
+        rect(s, mod_edge, (762, 603, 396, 26), 7, 1)
+        mod_text = (
+            f"本波词条：{mod.name} · {mod.summary}"
+            if not mod.is_none
+            else (
+                "经典固定地形 · 无战场词条" if self.classic else "本波词条：常规攻势 · 无特殊变化"
+            )
+        )
+        txt(s, mod_text, 774, 616, 13, mod_col, not mod.is_none, maxw=372)
         for i, (name, _, _, damage) in enumerate(UNITS):
             x = 782 + 127 * i
             locked = i == 2 and self.w < 2
-            enemy(s, x, 629, i, 16)
-            txt(s, name, x + 23, 628, 16, MUTED if locked else INK, True)
-            txt(s, "第 3 波解锁" if locked else f"突破 −{damage} 生命", x - 13, 661, 13, MUTED)
+            enemy(s, x, 650, i, 15)
+            txt(s, name, x + 23, 649, 15, MUTED if locked else INK, True)
+            if locked:
+                sub = "第 3 波解锁"
+            elif i == 2:
+                sub = f"-{damage}生命 · 穿路障"
+            else:
+                sub = f"突破 -{damage} 生命"
+            txt(s, sub, x - 13, 681, 13, MUTED, maxw=118)
         self.btn(
             744,
             718,
@@ -762,11 +917,24 @@ class Game:
                 n=14,
                 enabled=self.index < len(self.history) - 1,
             )
+        mod = get_modifier(b.modifier)
         ln(s, EDGE, (764, 157), (1156, 157))
         txt(s, "攻城编队", 766, 184, 17, MUTED, True)
-        txt(s, f"花费  {price(d.team)} / {BUDGET[self.index]}", 1154, 184, 16, GOLD, True, "right")
+        txt(
+            s,
+            f"花费  {price(d.team, mod)} / {mod.effective_budget(self.index)}",
+            1154,
+            184,
+            16,
+            GOLD,
+            True,
+            "right",
+        )
         txt(s, describe(d.team), 766, 220, 20, ORANGE, True, maxw=384)
-        txt(s, "进攻入口    " + gates(d.team), 766, 257, 16)
+        gate_line = "进攻入口    " + gates(d.team)
+        if not mod.is_none:
+            gate_line += f"    ·    {mod.name}"
+        txt(s, gate_line, 766, 257, 15, INK, False, "left", 388)
         if play:
             tick = int(self.frame)
             frames = b.result.frames
@@ -867,7 +1035,8 @@ class Game:
             764, 553, 190, 47, "显示实际路线" if self.alternate else "对比备选路线", "compare", n=15
         )
         self.btn(965, 553, 191, 47, "回放本波", "replay", n=15)
-        summary = f"炉心 {b.hp} → {b.hp - b.result.damage}     守城收入 +{INCOME} 金币"
+        income_text = f"+{INCOME}" + (f" (+{mod.bonus_income} 悬赏)" if mod.bonus_income else "")
+        summary = f"炉心 {b.hp} → {b.hp - b.result.damage}     守城收入 {income_text} 金币"
         if last:
             summary = f"共守住 {len(self.history) - (not win)} 波    " + (
                 "战报写入失败" if self.failed else "本局战报已保存"
@@ -1061,11 +1230,19 @@ class Game:
         shade.fill((4, 10, 17, 200))
         s.blit(shade, (0, 0))
         if self.modal == "new":
-            rect(s, PANEL, (375, 290, 450, 220), 18)
-            txt(s, "重新开始？", 600, 340, 23, INK, True, "center")
-            txt(s, "当前对局和未保存的回放会被清除。", 600, 382, 16, MUTED, False, "center")
-            self.btn(410, 430, 180, 50, "继续对局", "quitmodal")
-            self.btn(610, 430, 180, 50, "重新开始", "reset", "gold")
+            rect(s, PANEL, (320, 270, 560, 260), 18)
+            rect(s, EDGE, (320, 270, 560, 260), 18, 1)
+            txt(s, "重新开始 / 切换模式", 600, 318, 23, INK, True, "center")
+            cur_desc = (
+                "当前：经典固定地形（无波次词条）"
+                if self.classic
+                else f"当前：随机地形 #{self.seed}（含第 2–6 波战场词条）"
+            )
+            txt(s, cur_desc, 600, 358, 15, GOLD, True, "center")
+            txt(s, "当前对局和未保存的回放会被清除。", 600, 390, 14, MUTED, False, "center")
+            self.btn(350, 442, 156, 50, "继续对局", "quitmodal", n=15)
+            self.btn(522, 442, 166, 50, "随机新图", "reset_random", "main", n=15)
+            self.btn(704, 442, 146, 50, "经典固定图", "reset_classic", "gold", n=15)
         elif self.modal == "stats":
             self.stats_modal()
         else:
@@ -1074,14 +1251,20 @@ class Game:
             txt(s, "守住炉心", 302, 118, 24, INK, True)
             self.btn(843, 99, 105, 42, "关闭  Esc", "quitmodal")
             lines = [
-                ("胜负条件", "守住 6 波，炉心仍有生命就赢。前五波守住各得 35 金币，炉心不回血。"),
+                ("胜负条件", "守住 6 波且炉心存活即胜。前五波守住各得 35 金币，炉心不回血。"),
                 (
-                    "如何建造",
-                    "按 1–4 选建筑，左键放置，右键取消。按 5 出售，Z 撤销，H/R 切换态势。",
+                    "防堵规则",
+                    f"炉心 2 格护域禁建；三门全须可达且留两条不共格通路；路障上限 {MAX_BARRICADES} 座。",
                 ),
-                ("地图规则", "橙色箭头是入口，青色宝石是炉心。须留两条除炉心外互不重叠的路。"),
-                ("交战顺序", "先射击再行军。射程按横纵距离之和计算，优先攻击剩余路程最短者。"),
-                ("攻城决策", "电脑锁定防线后推演路线和编队。战后点“对比备选路线”看另一方案。"),
+                (
+                    "建筑与溅射",
+                    "按 1–4 建造，5 出售，Z 撤销，H/R 看态势。迫击炮具备 1 格 50% 溅射伤害。",
+                ),
+                (
+                    "随机与词条",
+                    "默认随机地形与第 2–6 波战场词条（浓雾/电磁干扰等），顶栏可切经典图。",
+                ),
+                ("攻城决策", "电脑锁防线后结合词条推演路线编队；战后可点“对比备选路线”复盘。"),
                 ("回放控制", "空格暂停，方向键/点进度条跳转，战报按 Tab 看统计，F11 全屏。"),
             ]
             for j, (key, val) in enumerate(lines):
@@ -1094,15 +1277,23 @@ class Game:
                 txt(s, f"{name}      造价 {cost}      生命 {hp}      突破伤害 {dmg}", 306, y, 16)
                 txt(
                     s,
-                    ["每拍 1 格", "偶数拍走 1 格", "每拍 2 格，第 3 波解锁"][j],
-                    723,
+                    ["每拍 1 格", "偶数拍走 1 格", "每拍 2 格 · 第 3 波解锁 · 可穿路障"][j],
+                    708,
                     y,
-                    16,
+                    15,
                     MUTED,
+                    maxw=246,
                 )
             rect(s, "#1c3340", (248, 618, 704, 82), 10)
-            txt(s, "第一次试玩", 266, 640, 16, GOLD, True)
-            txt(s, "试试在 (11,6) 和 (11,10) 各建一座狙击塔，再根据漏兵方向补火力。", 266, 672, 16)
+            txt(s, "实战提示", 266, 640, 16, GOLD, True)
+            txt(
+                s,
+                "留意本波词条提前调防：迫击炮克集群，狙击补远射，幽影无视路障请用火力拦截。",
+                266,
+                672,
+                15,
+                maxw=668,
+            )
 
     def draw(self):
         """重建本帧的按钮热区，按底图、面板、弹窗的顺序合成画面。"""
