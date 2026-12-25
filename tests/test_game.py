@@ -93,7 +93,7 @@ class Tests(unittest.TestCase):
         elapsed = []
         with patch("emberhold.game.save") as save:
             for spec in specs:
-                g = Game()
+                g = Game(classic=True)
                 g.draw()
                 g.mouse = center((4, 6))
                 g.click(1)

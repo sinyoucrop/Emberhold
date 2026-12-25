@@ -35,22 +35,22 @@ class TacticsOverlayTests(unittest.TestCase):
             self.assertTrue(all(dist(a, b) == 1 for a, b in zip(route.path, route.path[1:])))
         self.assertIsNotNone(defense.weakest_gate)
         self.assertEqual(risk_level(0.0), 0)
-        self.assertEqual(risk_level(10.0), 1)
-        self.assertEqual(risk_level(12.0), 1)
-        self.assertEqual(risk_level(14.0), 2)
-        self.assertEqual(risk_level(26.0), 3)
+        self.assertEqual(risk_level(11.0), 1)
+        self.assertEqual(risk_level(11.5), 1)
+        self.assertEqual(risk_level(12.0), 2)
+        self.assertEqual(risk_level(23.3), 3)
         self.assertEqual(risk_level(40.0), 4)
 
     def test_overlapping_firepower_and_weakest_gate_adaptation(self):
-        """重叠火力严格对齐 Field.risk（机枪+迫击炮=26），单狙换位可翻转最薄弱入口。"""
-        # 机枪塔 (8, 8) + 迫击炮 (10, 8) 共同覆盖 (9, 8)：14/1 + 36/3 = 26.0
+        """重叠火力严格对齐 Field.risk（机枪+迫击炮=23.33），单狙换位可翻转最薄弱入口。"""
+        # 机枪塔 (8, 8) + 迫击炮 (10, 8) 共同覆盖 (9, 8)：12/1 + 34/3 = 23.333...
         board = {(8, 8): 0, (10, 8): 2, (11, 8): 3}
         snapshot = dict(board)
         defense = analyze_defense(board)
         self.assertEqual(board, snapshot)
         field = Field(board)
         self.assertEqual(defense.risk, field.risk)
-        self.assertAlmostEqual(defense.risk[(9, 8)], 26.0)
+        self.assertAlmostEqual(defense.risk[(9, 8)], 12.0 + 34.0 / 3.0)
         self.assertEqual(defense.coverage[(9, 8)], 2)
         self.assertEqual(risk_level(defense.risk[(9, 8)]), 3)
         # 路障位置不再属于可通行格，也不贡献火力。
@@ -77,16 +77,16 @@ class TacticsOverlayTests(unittest.TestCase):
         self.assertEqual(base_board, {(11, 6): 1})
 
         # 路障不产生射程覆盖，但会合法返回路线变化预估。
-        barricade_pv = preview_placement(base_board, (15, 7), 3)
+        barricade_pv = preview_placement(base_board, (13, 9), 3)
         self.assertIsNotNone(barricade_pv)
         self.assertEqual(barricade_pv.new_covered, 0)
         self.assertEqual(barricade_pv.total_in_range, 0)
 
-        # 岩石、入口、炉心、已占格、越界编号、阻断双通路均返回 None。
-        for bad_cell in (next(iter(ROCKS)), GATES[0], CORE, (11, 6)):
+        # 岩石、入口、炉心、炉心护域、已占格、越界编号、封门均返回 None。
+        for bad_cell in (next(iter(ROCKS)), GATES[0], CORE, (15, 7), (14, 8), (11, 6)):
             self.assertIsNone(preview_placement(base_board, bad_cell, 0))
         self.assertIsNone(preview_placement(base_board, (11, 10), 99))
-        self.assertIsNone(preview_placement({(15, 7): 3}, (15, 9), 3))
+        self.assertIsNone(preview_placement({(0, 1): 3, (0, 3): 3}, (1, 2), 3))
 
     def test_game_overlay_controls_cache_and_zero_rule_side_effects(self):
         """校验 H/R 快捷键、按钮切换、缓存失效、各态无窗口绘制以及开战零副作用。"""
@@ -96,7 +96,7 @@ class TacticsOverlayTests(unittest.TestCase):
         self.addCleanup(label.cache_clear)
         self.addCleanup(font.cache_clear)
         self.addCleanup(pg.font.quit)
-        g = Game()
+        g = Game(classic=True)
         self.assertEqual(g.overlay_mode, 0)
 
         # H 键循环 0 -> 1 -> 2 -> 0；R 键在 2 与 0 间直切。
@@ -131,7 +131,8 @@ class TacticsOverlayTests(unittest.TestCase):
 
         for hover_cell, tool in [
             ((11, 10), 1),  # 合法建塔预估
-            ((15, 7), 3),  # 合法路障预估
+            ((13, 9), 3),  # 合法路障预估
+            ((14, 8), 0),  # 炉心护域禁建悬停
             ((11, 6), 1),  # 已建塔悬停
             ((2, 2), None),  # 空地火力/盲区悬停
             (GATES[0], 1),  # 入口悬停
@@ -142,20 +143,23 @@ class TacticsOverlayTests(unittest.TestCase):
             g.mouse = center(hover_cell)
             g.draw()
 
-        # 覆盖阻断双通路试放提示。
+        # 覆盖封门阻断通路试放提示。
         g.tool = 3
-        g.edit((15, 7))
-        g.mouse = center((15, 9))
+        g.edit((0, 1))
+        g.edit((0, 3))
+        g.mouse = center((1, 2))
         g.draw()
         g.action("undo")
-        self.assertNotIn((15, 7), g.board)
+        g.action("undo")
+        self.assertNotIn((0, 1), g.board)
+        self.assertNotIn((0, 3), g.board)
 
         # 无悬停时绘制底部图例条。
         g.mouse = (-1, -1)
         g.draw()
 
         # 开启态势覆盖层后正式开战，结算结果必须与关闭覆盖层时完全一致。
-        g2 = Game()
+        g2 = Game(classic=True)
         g2.tool = 1
         g2.edit((11, 6))
         self.assertEqual((g.board, g.cash, g.hp), (g2.board, g2.cash, g2.hp))

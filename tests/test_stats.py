@@ -68,9 +68,9 @@ class StatsTests(unittest.TestCase):
         barricade_a, barricade_b, mortar = summary.towers
         self.assertEqual((barricade_a.shots, barricade_a.damage, barricade_a.kills), (0, 0, 0))
         self.assertEqual((barricade_b.shots, barricade_b.damage, barricade_b.kills), (0, 0, 0))
-        # 斥候生命为 30，迫击炮单发标称伤害为 36；统计须累加标称命中伤害 36（含过杀）。
+        # 斥候生命为 30，迫击炮单发标称伤害为 34；统计须累加标称命中伤害 34（含过杀）。
         self.assertEqual(
-            (mortar.name, mortar.shots, mortar.damage, mortar.kills), ("迫击炮", 1, 36, 1)
+            (mortar.name, mortar.shots, mortar.damage, mortar.kills), ("迫击炮", 1, 34, 1)
         )
 
     def test_multi_gate_order_and_match_outcomes_roundtrip(self):
