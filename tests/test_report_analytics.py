@@ -28,8 +28,8 @@ class ReportAnalyticsTests(unittest.TestCase):
         self.addCleanup(pg.font.quit)
 
     def _play_waves(self, spec: list[tuple[int, int, int]], count: int) -> Game:
-        """按给定布防脚本无窗口推进指定波数（不落盘写战报）。"""
-        g = Game()
+        """按给定经典布防脚本无窗口推进指定波数（不落盘写战报）。"""
+        g = Game(classic=True)
         queue = list(spec)
         with patch("emberhold.game.save"):
             for _ in range(count):
