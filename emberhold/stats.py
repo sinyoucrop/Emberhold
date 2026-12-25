@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from .config import BUDGET, GATE_NAMES, GATES, TOWERS, UNITS, Cell
+from .modifiers import get_modifier
 from .reports import Battle
 from .rules import price
 
@@ -113,6 +114,7 @@ def summarize_wave(battle: Battle, wave: int) -> WaveSummary:
                 stat.kills += 1
                 kills += 1
 
+    mod = get_modifier(battle.modifier)
     return WaveSummary(
         wave=wave_no,
         hp_before=battle.hp,
@@ -123,8 +125,8 @@ def summarize_wave(battle: Battle, wave: int) -> WaveSummary:
         kills=kills,
         leaks=battle.result.leaks,
         ticks=len(battle.result.frames),
-        cost=price(battle.decision.team),
-        budget=BUDGET[wave],
+        cost=price(battle.decision.team, mod),
+        budget=mod.effective_budget(wave),
         gates=tuple(GATE_NAMES[idx] for idx in sorted(seen_gates)),
         unit_counts=unit_counts,
         evaluated=battle.decision.count,

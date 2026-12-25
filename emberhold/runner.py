@@ -7,11 +7,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .agent import plan
-from .config import BUDGET, BUILDABLE, HP, INCOME, MAX_PLANS, START, TOWERS, Board, Cell
+from .config import BUDGET, HP, INCOME, MAX_BARRICADES, MAX_PLANS, START, TOWERS, Board, Cell
+from .modifiers import NONE_MODIFIER, WaveModifier
 from .reports import Battle, save
 from .rules import build_error, connected
 from .simulation import Field
 from .stats import MatchSummary, summarize_match
+from .terrain import CLASSIC_MAP, MapLayout
 
 # 与 scripts/balance.py 保持一致：(建筑编号, 列, 行)。
 BuildStep = tuple[int, int, int]
@@ -48,14 +50,19 @@ def _require_int(
     return value
 
 
-def validate_spec(spec: Sequence[BuildStep]) -> list[BuildStep]:
+def validate_spec(
+    spec: Sequence[BuildStep],
+    *,
+    terrain: MapLayout = CLASSIC_MAP,
+) -> list[BuildStep]:
     """校验购买队列的结构与坐标合法性，返回标准化后的副本列表。
 
     规则依据与边界条件：
     - 接受空序列（对应空地对照），但不接受字符串或字节串。
     - 每项必须为长度为 3 的 (建筑编号, 列, 行)，全部元素使用严格整数校验。
-    - 建筑编号须位于 0–3；坐标须属于 BUILDABLE 且队列内不可重复占格。
-    - 仅做静态结构与位置校验，动态双通路约束在落子时由 build_error() 逐项核验。
+    - 建筑编号须位于 0–3；坐标须属于 terrain.buildable（不含岩石、入口、炉心与炉心护域）
+      且队列内不可重复占格。
+    - 仅做静态结构与位置校验，动态连通约束与路障上限在落子时由 build_error() 逐项核验。
     - 输入非法时抛出 ValueError。
     """
     if not isinstance(spec, Sequence) or isinstance(spec, (str, bytes)):
@@ -71,7 +78,7 @@ def validate_spec(spec: Sequence[BuildStep]) -> list[BuildStep]:
         x = _require_int(step[1], f"{label}列坐标")
         y = _require_int(step[2], f"{label}行坐标")
         cell = (x, y)
-        if cell not in BUILDABLE:
+        if cell not in terrain.buildable:
             raise ValueError(f"{label}坐标 {cell} 不可建造")
         if cell in seen:
             raise ValueError(f"{label}坐标 {cell} 与前序建造步骤重复")
@@ -85,34 +92,42 @@ def run_match(
     *,
     limit: int = MAX_PLANS,
     record: bool = True,
+    terrain: MapLayout = CLASSIC_MAP,
+    modifiers: Sequence[WaveModifier] | None = None,
+    seed: int | None = None,
 ) -> list[Battle]:
     """按固定购买顺序无头运行一整局（最多六波），返回标准 Battle 列表。
 
     规则依据与边界条件：
     - 初始状态遵循 config.HP 与 config.START；每波前按队列顺序检查资金，买不起
       队首建筑即保留金币进入战斗，不跳过队首购买后续建筑（与 scripts/balance.py 一致）。
-    - 每次落子前调用 rules.build_error() 核验，不满足建造或双通路约束时抛出 ValueError。
-    - 每波均记录建造前快照 opening=(dict(board), cash)，可直接对接 reports.save() 与
-      stats.summarize_match()。
-    - 仅在守住非终局波次后发放 config.INCOME；炉心归零即结束对局。
+    - 每次落子前调用 rules.build_error() 核验，不满足建造、路障上限或连通约束时抛出 ValueError。
+    - 支持传入自定义 terrain、逐波 modifiers 与随机 seed；缺省为经典固定地形无词条。
+    - 仅在守住非终局波次后发放 config.INCOME 与本波词条额外悬赏；炉心归零即结束对局。
     - 参数非法时抛出 ValueError；若预演与实战损血出现偏差则抛出 RuntimeError。
     """
     plan_limit = _require_int(limit, "推演上限 limit", 1)
     if type(record) is not bool:
         raise ValueError(f"record 必须是布尔值，实际为 {record!r}")
+    if seed is not None and type(seed) is not int:
+        raise ValueError(f"随机种子 seed 必须是整数或 None，实际为 {seed!r}")
+    if modifiers is not None and len(modifiers) < len(BUDGET):
+        raise ValueError(f"波次词条序列长度不能少于 {len(BUDGET)}")
 
-    queue = validate_spec(spec)
+    queue = validate_spec(spec, terrain=terrain)
     board: Board = {}
     cash = START
     hp = HP
     history: list[Battle] = []
+    saved_rocks = None if terrain.is_classic else tuple(sorted(terrain.rocks))
 
     for wave_idx in range(len(BUDGET)):
+        mod = modifiers[wave_idx] if modifiers is not None else NONE_MODIFIER
         opening = (dict(board), cash)
         while queue and cash >= TOWERS[queue[0][0]].cost:
             kind, x, y = queue.pop(0)
             cell = (x, y)
-            error = build_error(board, cash, cell, kind)
+            error = build_error(board, cash, cell, kind, terrain=terrain)
             if error:
                 raise ValueError(
                     f"第 {wave_idx + 1} 波无法在 {cell} 建造 {TOWERS[kind].name}：{error}"
@@ -120,8 +135,18 @@ def run_match(
             board[cell] = kind
             cash -= TOWERS[kind].cost
 
-        decision = plan(board, wave_idx, hp, limit=plan_limit)
-        result = Field(board).simulate(decision.team, record=record, hp=hp)
+        decision = plan(
+            board,
+            wave_idx,
+            hp,
+            limit=plan_limit,
+            terrain=terrain,
+            modifier=mod,
+            seed=seed,
+        )
+        result = Field(board, terrain=terrain, modifier=mod).simulate(
+            decision.team, record=record, hp=hp
+        )
         if result.damage != decision.forecast:
             raise RuntimeError(
                 f"第 {wave_idx + 1} 波预演损血 {decision.forecast} 与实战损血 {result.damage} 不一致"
@@ -131,12 +156,24 @@ def run_match(
                 f"第 {wave_idx + 1} 波预演损血 {decision.forecast} 低于备选损血 {decision.alternative}"
             )
 
-        history.append(Battle(dict(board), hp, cash, decision, result, opening))
+        history.append(
+            Battle(
+                dict(board),
+                hp,
+                cash,
+                decision,
+                result,
+                opening,
+                rocks=saved_rocks,
+                modifier=mod.key,
+                seed=seed,
+            )
+        )
         hp -= result.damage
         if hp <= 0:
             break
         if wave_idx + 1 < len(BUDGET):
-            cash += INCOME
+            cash += INCOME + mod.bonus_income
 
     return history
 
@@ -146,40 +183,51 @@ def random_layout(
     count: int = 9,
     *,
     allow_barricade: bool = False,
+    terrain: MapLayout = CLASSIC_MAP,
 ) -> list[BuildStep]:
     """按固定随机种子生成保证逐次可建的随机布防购买队列。
 
     规则依据与边界条件：
-    - 基于 sorted(BUILDABLE) 与 random.Random(seed) 确定性洗牌，结果不受进程哈希种子影响。
-    - 逐格增量校验 rules.connected()，确保顺序落子过程中始终保留两条互不重合通路。
+    - 基于 sorted(terrain.buildable) 与 random.Random(seed) 确定性洗牌，结果不受进程哈希种子影响。
+    - 逐格增量校验 rules.connected()，并遵守全局路障上限 MAX_BARRICADES。
     - 默认仅采样攻击塔（0–2，与 tests/test_game.py 一致）；allow_barricade=True 时含路障。
-    - 参数非法或无法在不阻断双通路前提下凑齐 count 座建筑时抛出 ValueError。
+    - 参数非法或无法在满足连通约束前提下凑齐 count 座建筑时抛出 ValueError。
     """
     seed_val = _require_int(seed, "随机种子 seed")
-    count_val = _require_int(count, "建筑数量 count", 0, len(BUILDABLE))
+    count_val = _require_int(count, "建筑数量 count", 0, len(terrain.buildable))
     if type(allow_barricade) is not bool:
         raise ValueError(f"allow_barricade 必须是布尔值，实际为 {allow_barricade!r}")
 
     rng = random.Random(seed_val)
-    tower_choices = len(TOWERS) if allow_barricade else len(TOWERS) - 1
-    candidates = sorted(BUILDABLE)
+    candidates = sorted(terrain.buildable)
     rng.shuffle(candidates)
 
     placed: set[Cell] = set()
     steps: list[BuildStep] = []
+    barricades = 0
     for cell in candidates:
         if len(steps) >= count_val:
             break
-        if connected(placed | {cell}):
+        if connected(placed | {cell}, terrain=terrain):
             placed.add(cell)
-            steps.append((rng.randrange(tower_choices), cell[0], cell[1]))
+            if allow_barricade and barricades < MAX_BARRICADES:
+                kind = rng.randrange(len(TOWERS))
+            else:
+                kind = rng.randrange(len(TOWERS) - 1)
+            if kind == 3:
+                barricades += 1
+            steps.append((kind, cell[0], cell[1]))
 
     if len(steps) < count_val:
-        raise ValueError(f"无法在不阻断双通路的前提下生成 {count_val} 座建筑")
+        raise ValueError(f"无法在不阻断通路的前提下生成 {count_val} 座建筑")
     return steps
 
 
-def load_blueprints(path: Path | str) -> dict[str, list[BuildStep]]:
+def load_blueprints(
+    path: Path | str,
+    *,
+    terrain: MapLayout = CLASSIC_MAP,
+) -> dict[str, list[BuildStep]]:
     """从 UTF-8 JSON 文件读取并校验一套或多套命名布防蓝图。
 
     输入格式为顶层非空 JSON 对象：{方案名: [[建筑编号或中文名, 列, 行], ...]}。
@@ -217,7 +265,7 @@ def load_blueprints(path: Path | str) -> dict[str, list[BuildStep]]:
             y = _require_int(item[2], f"{label}行坐标")
             parsed.append((kind, x, y))
 
-        blueprints[name] = validate_spec(parsed)
+        blueprints[name] = validate_spec(parsed, terrain=terrain)
     return blueprints
 
 
@@ -228,12 +276,15 @@ def evaluate_layouts(
     sources: Mapping[str, str] | None = None,
     limit: int = MAX_PLANS,
     save_dir: Path | str | None = None,
+    terrain: MapLayout = CLASSIC_MAP,
+    modifiers: Sequence[WaveModifier] | None = None,
+    seed: int | None = None,
 ) -> list[EvaluationRecord]:
-    """批量无头评测多套布防方案，汇总整局统计并按需保存标准 15 字段战报 JSON。
+    """批量无头评测多套布防方案，汇总整局统计并按需保存标准战报 JSON。
 
     规则依据与边界条件：
     - layouts 必须为非空映射；每套方案始终以 record=True 运行以确保 ticks/kills/towers 完整。
-    - 若指定 save_dir，将调用既有的 reports.save() 写入标准战报 JSON，不改变其 15 字段结构。
+    - 若指定 save_dir，将调用既有的 reports.save() 写入战报 JSON。
     - 输入为空、方案名空白或任一方案不满足建造规则时抛出 ValueError；目录不可写时抛出 OSError。
     """
     if not isinstance(layouts, Mapping) or not layouts:
@@ -245,8 +296,15 @@ def evaluate_layouts(
     for name, spec in layouts.items():
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"方案名必须是非空字符串，实际为 {name!r}")
-        validated = validate_spec(spec)
-        history = run_match(validated, limit=plan_limit, record=True)
+        validated = validate_spec(spec, terrain=terrain)
+        history = run_match(
+            validated,
+            limit=plan_limit,
+            record=True,
+            terrain=terrain,
+            modifiers=modifiers,
+            seed=seed,
+        )
         summary = summarize_match(history)
         pattern = tuple(
             f"{battle.result.damage}:" + "".join(str(k) for k, _ in battle.decision.team)
