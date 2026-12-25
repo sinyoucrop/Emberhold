@@ -1,9 +1,13 @@
 """随机场景布防实验回归测试。"""
 
+import csv
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from emberhold.robustness import Trial, batch, common_trials, metrics, simulate
 from scripts.balance import LAYOUTS
+from scripts.scenario_experiment import export, main
 
 
 class ScenarioTests(unittest.TestCase):
@@ -43,3 +47,18 @@ class ScenarioTests(unittest.TestCase):
         rows = batch({"双狙": LAYOUTS["双狙"], "机枪": LAYOUTS["机枪"]}, [1000, 1003])
         self.assertEqual(len(rows), 4)
         self.assertEqual([r.seed for r in common_trials(rows)], [1003, 1003])
+
+    def test_export(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "results"
+            main(["--count", "1", "--layouts", "双狙", "机枪", "--output", str(folder)])
+            with (folder / "scenario_details.csv").open(encoding="utf-8-sig", newline="") as file:
+                data = list(csv.DictReader(file))
+            self.assertEqual(len(data), 2)
+            self.assertIn("(11, 6)", data[0]["不可布置原因"])
+            with (folder / "scenario_summary.csv").open(encoding="utf-8-sig", newline="") as file:
+                summary = list(csv.DictReader(file))
+            self.assertEqual(summary[0]["有效胜率"], "")
+            self.assertEqual(summary[-1]["场景数"], "0")
+            with self.assertRaises(FileExistsError):
+                export([], folder)
