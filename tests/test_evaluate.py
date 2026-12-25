@@ -143,7 +143,7 @@ class RunnerTests(unittest.TestCase):
                 json.dumps(
                     {
                         "空地对照": [],
-                        "混合写法": [["狙击塔", 11, 6], [1, 11, 10], ["路障", 15, 9]],
+                        "混合写法": [["狙击塔", 11, 6], [1, 11, 10], ["路障", 13, 9]],
                     },
                     ensure_ascii=False,
                 ),
@@ -151,7 +151,7 @@ class RunnerTests(unittest.TestCase):
             )
             loaded = load_blueprints(good)
             self.assertEqual(loaded["空地对照"], [])
-            self.assertEqual(loaded["混合写法"], [(1, 11, 6), (1, 11, 10), (3, 15, 9)])
+            self.assertEqual(loaded["混合写法"], [(1, 11, 6), (1, 11, 10), (3, 13, 9)])
 
             bad_payloads: list[tuple[str, str]] = [
                 ("empty_obj", "{}"),

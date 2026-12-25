@@ -1,81 +1,84 @@
 """建造和行军的合法性检查。任何试放都不会直接扣除玩家金币。"""
 
-from collections import deque
-
 from .config import (
-    ADJ,
     BUDGET,
-    BUILDABLE,
     CORE,
     GATES,
-    GROUND,
+    MAX_BARRICADES,
     TOWERS,
-    UNITS,
     Board,
     Cell,
     Team,
     dist,
 )
+from .modifiers import NONE_MODIFIER, WaveModifier
+from .terrain import CLASSIC_MAP, MapLayout, check_connectivity
 
 
-def connected(blocks: set[Cell]) -> bool:
-    """检查是否还存在两条除炉心外不共用格子的通路。
+def connected(blocks: set[Cell], terrain: MapLayout = CLASSIC_MAP) -> bool:
+    """检查防线是否同时满足三门全连通与双不共格通路。
 
-    先找一条从炉心到任意入口的路。任何能切断全部路线的格子必定在这条
-    路上，所以只需逐个排除这条路上的格子，无须遍历整张地图逐格试验。
+    规则依据：
+    - 三座城门（北门、中门、南门）各自均须存在通往炉心的通路，禁止用建筑封死单门；
+    - 炉心到入口集合须保留两条除炉心外不共用格子的通路，防止所有敌人被挤进同一必经格。
     """
-    cells = GROUND - set(blocks)
-
-    def bfs(excluded: Cell | None) -> list[Cell]:
-        """反向广度优先搜索，沿前驱回溯，返回不包含炉心的路径。"""
-        todo = deque([CORE])
-        previous = {CORE: None}
-        while todo:
-            current = todo.popleft()
-            if current in GATES:
-                path = []
-                while current != CORE:
-                    path.append(current)
-                    current = previous[current]
-                return path
-            for neighbor in ADJ[current]:
-                if neighbor in cells and neighbor != excluded and neighbor not in previous:
-                    previous[neighbor] = current
-                    todo.append(neighbor)
-        return []
-
-    path = bfs(None)
-    return bool(path) and all(bfs(cell) for cell in path)
+    all_gates, two_paths = check_connectivity(terrain.ground, terrain.adj, blocks)
+    return all_gates and two_paths
 
 
-def build_error(board: Board, cash: int, p: Cell, k: int) -> str:
-    """返回用户能读懂的失败原因。空字符串代表试放通过。"""
-    if p not in BUILDABLE or p in board:
+def build_error(
+    board: Board,
+    cash: int,
+    p: Cell,
+    k: int,
+    terrain: MapLayout = CLASSIC_MAP,
+) -> str:
+    """返回用户能读懂的失败原因。空字符串代表试放通过。
+
+    按顺序检查：炉心护域禁建、位置可建性与重复占用、路障全局上限、金币余额、
+    三门全连通以及双不共格通路。
+    """
+    if p in terrain.core_zone:
+        return "炉心护域禁建，请在外围布防"
+    if p not in terrain.buildable or p in board:
         return "此处无法建造"
+    if k == 3 and sum(1 for kind in board.values() if kind == 3) >= MAX_BARRICADES:
+        return f"路障已达上限（最多 {MAX_BARRICADES} 座）"
     if cash < TOWERS[k].cost:
         return "金币不足，试试更便宜的建筑"
-    if not connected(set(board) | {p}):
+    all_gates, two_paths = check_connectivity(terrain.ground, terrain.adj, set(board) | {p})
+    if not all_gates:
+        return "不能封死任意敌军入口"
+    if not two_paths:
         return "请保留两条互不重合的通路"
     return ""
 
 
-def price(team: Team) -> int:
-    """按实际兵种重新计价，不依赖智能体提供的总价。"""
-    return sum(UNITS[k].cost for k, _ in team)
+def price(team: Team, modifier: WaveModifier = NONE_MODIFIER) -> int:
+    """按实际兵种与当前波次词条重新计价，不依赖智能体提供的总价。"""
+    return sum(modifier.unit_cost(k) for k, _ in team)
 
 
-def validate(board: Board, w: int, team: Team) -> None:
-    """核验编队。内部波次从 0 开始，因此幽影在 w 等于 2 时首次出现。"""
+def validate(
+    board: Board,
+    w: int,
+    team: Team,
+    terrain: MapLayout = CLASSIC_MAP,
+    modifier: WaveModifier = NONE_MODIFIER,
+) -> None:
+    """核验编队。内部波次从 0 开始，幽影在 w >= 2 解锁且可穿行路障格。"""
     if not 0 <= w < len(BUDGET) or not team:
         raise ValueError("波次无效或编队为空")
-    cells = GROUND - set(board)
+    ground_cells = terrain.ground - set(board)
+    shadow_cells = terrain.ground - {cell for cell, kind in board.items() if kind != 3}
     for k, path in team:
         if k not in range(2 + (w >= 2)) or not path or path[0] not in GATES or path[-1] != CORE:
             raise ValueError("兵种未解锁或路线端点无效")
-        # 幽影一拍可走两步，但路径本身仍须逐格连续，不能穿墙。
-        if len(set(path)) != len(path) or set(path) - cells:
+        allowed = shadow_cells if k == 2 else ground_cells
+        # 幽影可穿行路障且一拍可走两步，但路径仍须逐格四邻连续、不得穿岩石或攻击塔。
+        if len(set(path)) != len(path) or set(path) - allowed:
             raise ValueError("路线绕圈或穿过障碍物")
         if any(dist(a, b) != 1 for a, b in zip(path, path[1:])):
             raise ValueError("路线存在跳格或斜走")
-    if price(team) > BUDGET[w]:
+    if price(team, modifier) > modifier.effective_budget(w):
         raise ValueError("编队超出预算")

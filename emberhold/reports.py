@@ -7,9 +7,11 @@ from datetime import datetime
 from pathlib import Path
 
 from .agent import Decision
-from .config import BUDGET, BUILDABLE, HP, TOWERS, UNITS, Board, Cell, Team
+from .config import BUDGET, HP, MAX_BARRICADES, TOWERS, UNITS, Board, Cell, Team
+from .modifiers import get_modifier
 from .rules import connected, price, validate
 from .simulation import Field, Result
+from .terrain import CLASSIC_MAP, MapLayout, build_map
 
 
 @dataclass
@@ -22,10 +24,17 @@ class Battle:
     decision: Decision
     result: Result
     opening: tuple[Board, int]
+    rocks: tuple[Cell, ...] | None = None
+    modifier: str = "none"
+    seed: int | None = None
 
 
 def save(history: list[Battle], folder: Path | None = None) -> Path:
-    """终局写入 UTF-8 文件。源码模式跟随仓库根目录，打包后跟随可执行文件。"""
+    """终局写入 UTF-8 文件。源码模式跟随仓库根目录，打包后跟随可执行文件。
+
+    经典无词条对局严格输出原有 15 字段；启用随机地形或波次词条时，向后兼容地
+    追加可选字段（seed、rocks、modifier），供 load() 完整重建地形与词条并校验。
+    """
     if folder is None:
         root = (
             Path(sys.executable).resolve().parent
@@ -42,26 +51,32 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
     data = []
     for w, battle in enumerate(history):
         decision = battle.decision
+        mod = get_modifier(battle.modifier)
         # 波次在文件里从 1 开始。记录预演和实战两栏，方便排查两者不一致的问题。
-        data.append(
-            dict(
-                wave=w + 1,
-                hp=battle.hp,
-                coins=battle.cash,
-                towers=[(p, TOWERS[k].name) for p, k in battle.board.items()],
-                budget=BUDGET[w],
-                orders=orders(decision.team),
-                cost=price(decision.team),
-                forecast=decision.forecast,
-                actual=battle.result.damage,
-                remaining=battle.hp - battle.result.damage,
-                comparison=orders(decision.rival),
-                comparison_damage=decision.alternative,
-                evaluated=decision.count,
-                paths=decision.paths,
-                ms=decision.ms,
-            )
+        entry: dict[str, object] = dict(
+            wave=w + 1,
+            hp=battle.hp,
+            coins=battle.cash,
+            towers=[(p, TOWERS[k].name) for p, k in battle.board.items()],
+            budget=mod.effective_budget(w),
+            orders=orders(decision.team),
+            cost=price(decision.team, mod),
+            forecast=decision.forecast,
+            actual=battle.result.damage,
+            remaining=battle.hp - battle.result.damage,
+            comparison=orders(decision.rival),
+            comparison_damage=decision.alternative,
+            evaluated=decision.count,
+            paths=decision.paths,
+            ms=decision.ms,
         )
+        if battle.seed is not None:
+            entry["seed"] = battle.seed
+        if battle.rocks is not None and frozenset(battle.rocks) != CLASSIC_MAP.rocks:
+            entry["rocks"] = [list(cell) for cell in sorted(battle.rocks)]
+        if not mod.is_none:
+            entry["modifier"] = mod.key
+        data.append(entry)
     output = folder / (datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".json")
     output.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
     return output
@@ -70,8 +85,9 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
 def load(path: Path | str) -> list[Battle]:
     """读取并校验终局或阶段性战报 JSON，通过确定性模拟重建回放帧。
 
-    输入为 save() 生成的 UTF-8 JSON 文件路径。所有字段校验均采用严格类型检查
-    （拒绝以 bool 冒充 int），并核验地形连通、编队合法性与重算损血一致。
+    输入为 save() 生成的 UTF-8 JSON 文件路径。兼容经典 15 字段格式以及包含可选
+    seed / rocks / modifier 的随机模式战报。所有字段校验均采用严格类型检查
+    （拒绝以 bool 冒充 int），并核验地形连通、路障上限、编队合法性与重算损血一致。
     若文件不存在将抛出 FileNotFoundError；内容格式、规则或数值不一致时抛出
     ValueError（含 JSONDecodeError / UnicodeDecodeError）。
 
@@ -111,10 +127,30 @@ def load(path: Path | str) -> list[Battle]:
             raise ValueError(f"{label} 必须是二元坐标数组")
         return (require_int(raw[0], f"{label}[0]"), require_int(raw[1], f"{label}[1]"))
 
-    def parse_board(raw: object, wave_no: int) -> Board:
+    def parse_terrain(entry: dict, wave_no: int) -> tuple[MapLayout, int | None]:
+        raw_seed = entry.get("seed")
+        if raw_seed is not None and type(raw_seed) is not int:
+            raise ValueError(f"第 {wave_no} 波 seed 必须是整数")
+        if "rocks" not in entry or entry["rocks"] is None:
+            return CLASSIC_MAP, raw_seed
+        raw_rocks = entry["rocks"]
+        if not isinstance(raw_rocks, list):
+            raise ValueError(f"第 {wave_no} 波 rocks 必须是列表")
+        parsed: list[Cell] = []
+        seen: set[Cell] = set()
+        for idx, item in enumerate(raw_rocks):
+            cell = parse_cell(item, f"第 {wave_no} 波 rocks[{idx}]")
+            if cell in seen:
+                raise ValueError(f"第 {wave_no} 波 rocks 包含重复坐标: {cell}")
+            seen.add(cell)
+            parsed.append(cell)
+        return build_map(parsed, seed=raw_seed), raw_seed
+
+    def parse_board(raw: object, wave_no: int, terrain: MapLayout) -> Board:
         if not isinstance(raw, list):
             raise ValueError(f"第 {wave_no} 波 towers 必须是列表")
         board: Board = {}
+        barricades = 0
         for idx, item in enumerate(raw):
             label = f"第 {wave_no} 波 towers[{idx}]"
             if not isinstance(item, list) or len(item) != 2:
@@ -123,14 +159,26 @@ def load(path: Path | str) -> list[Battle]:
             name = item[1]
             if not isinstance(name, str) or name not in tower_ids:
                 raise ValueError(f"{label} 包含未知建筑: {name!r}")
-            if cell not in BUILDABLE or cell in board:
+            if cell not in terrain.buildable or cell in board:
                 raise ValueError(f"{label} 位置不可建造或重复: {cell}")
-            board[cell] = tower_ids[name]
-        if not connected(set(board)):
-            raise ValueError(f"第 {wave_no} 波防线未保留两条互不重合的通路")
+            kind = tower_ids[name]
+            if kind == 3:
+                barricades += 1
+                if barricades > MAX_BARRICADES:
+                    raise ValueError(f"第 {wave_no} 波路障数量超过上限 {MAX_BARRICADES}")
+            board[cell] = kind
+        if not connected(set(board), terrain=terrain):
+            raise ValueError(f"第 {wave_no} 波防线未满足三门全连通与双不共格通路约束")
         return board
 
-    def parse_team(raw: object, board: Board, wave_idx: int, label: str) -> Team:
+    def parse_team(
+        raw: object,
+        board: Board,
+        wave_idx: int,
+        label: str,
+        terrain: MapLayout,
+        mod_key: str,
+    ) -> Team:
         wave_no = wave_idx + 1
         if not isinstance(raw, list) or not raw:
             raise ValueError(f"第 {wave_no} 波 {label} 必须是非空列表")
@@ -151,7 +199,7 @@ def load(path: Path | str) -> list[Battle]:
             entries.append((unit_ids[name], path))
         team = tuple(entries)
         try:
-            validate(board, wave_idx, team)
+            validate(board, wave_idx, team, terrain=terrain, modifier=get_modifier(mod_key))
         except ValueError as exc:
             raise ValueError(f"第 {wave_no} 波 {label} 非法: {exc}") from exc
         return team
@@ -162,6 +210,8 @@ def load(path: Path | str) -> list[Battle]:
 
     history: list[Battle] = []
     prev_remaining: int | None = None
+    match_rocks: frozenset[Cell] | None = None
+    match_seed: int | None = None
     for w, entry in enumerate(raw_data):
         wave_no = w + 1
         if not isinstance(entry, dict):
@@ -173,19 +223,39 @@ def load(path: Path | str) -> list[Battle]:
             raise ValueError(f"第 {w} 波炉心已归零，不应存在第 {wave_no} 波")
         if require_int(entry["wave"], f"第 {wave_no} 波 wave", 1) != wave_no:
             raise ValueError(f"第 {wave_no} 波编号不连续: {entry['wave']}")
+
+        terrain, wave_seed = parse_terrain(entry, wave_no)
+        if match_rocks is None:
+            match_rocks = terrain.rocks
+            match_seed = wave_seed
+        else:
+            if terrain.rocks != match_rocks:
+                raise ValueError(f"第 {wave_no} 波地形岩石布局与前序波次不一致")
+            if wave_seed != match_seed:
+                raise ValueError(f"第 {wave_no} 波随机种子与前序波次不一致")
+
+        raw_mod = entry.get("modifier", "none")
+        if raw_mod is None:
+            raw_mod = "none"
+        mod = get_modifier(raw_mod)
+        if w < mod.min_wave:
+            raise ValueError(f"第 {wave_no} 波不允许出现词条 {mod.key!r}")
+
         hp = require_int(entry["hp"], f"第 {wave_no} 波 hp", 1, HP)
         if prev_remaining is not None and hp != prev_remaining:
             raise ValueError(f"第 {wave_no} 波 hp={hp} 与上一波剩余 {prev_remaining} 不一致")
         cash = require_int(entry["coins"], f"第 {wave_no} 波 coins", 0)
         budget = require_int(entry["budget"], f"第 {wave_no} 波 budget", 0)
-        if budget != BUDGET[w]:
-            raise ValueError(f"第 {wave_no} 波预算 {budget} 与当前配置 {BUDGET[w]} 不一致")
-        board = parse_board(entry["towers"], wave_no)
-        team = parse_team(entry["orders"], board, w, "orders")
-        rival = parse_team(entry["comparison"], board, w, "comparison")
+        expected_budget = mod.effective_budget(w)
+        if budget != expected_budget:
+            raise ValueError(f"第 {wave_no} 波预算 {budget} 与当前配置 {expected_budget} 不一致")
+        board = parse_board(entry["towers"], wave_no, terrain)
+        team = parse_team(entry["orders"], board, w, "orders", terrain, mod.key)
+        rival = parse_team(entry["comparison"], board, w, "comparison", terrain, mod.key)
         cost = require_int(entry["cost"], f"第 {wave_no} 波 cost", 0)
-        if cost != price(team):
-            raise ValueError(f"第 {wave_no} 波 cost={cost} 与实际造价 {price(team)} 不一致")
+        expected_cost = price(team, mod)
+        if cost != expected_cost:
+            raise ValueError(f"第 {wave_no} 波 cost={cost} 与实际造价 {expected_cost} 不一致")
         forecast = require_int(entry["forecast"], f"第 {wave_no} 波 forecast", 0, hp)
         actual = require_int(entry["actual"], f"第 {wave_no} 波 actual", 0, hp)
         remaining = require_int(entry["remaining"], f"第 {wave_no} 波 remaining", 0, hp)
@@ -202,7 +272,7 @@ def load(path: Path | str) -> list[Battle]:
         paths = require_int(entry["paths"], f"第 {wave_no} 波 paths", 1)
         ms = require_int(entry["ms"], f"第 {wave_no} 波 ms", 0)
 
-        field = Field(board)
+        field = Field(board, terrain=terrain, modifier=mod)
         result = field.simulate(team, record=True, hp=hp)
         if result.damage != actual:
             raise ValueError(
@@ -215,6 +285,19 @@ def load(path: Path | str) -> list[Battle]:
             )
 
         decision = Decision(team, forecast, rival, alt_damage, count, paths, ms)
-        history.append(Battle(board, hp, cash, decision, result, (dict(board), cash)))
+        saved_rocks = None if terrain.is_classic else tuple(sorted(terrain.rocks))
+        history.append(
+            Battle(
+                board,
+                hp,
+                cash,
+                decision,
+                result,
+                (dict(board), cash),
+                rocks=saved_rocks,
+                modifier=mod.key,
+                seed=wave_seed,
+            )
+        )
         prev_remaining = remaining
     return history
