@@ -6,6 +6,7 @@ import time
 import pygame as pg
 
 from .agent import describe, gates, plan
+from .analytics import build_wave_analytics, seek_tick_from_x
 from .art import (
     COLORS,
     CYAN,
@@ -96,6 +97,7 @@ class Game:
         self._defense_cache = None
         self._preview_key = None
         self._preview_cache = None
+        self.timeline_rect = None
 
     def defense_map(self):
         """按当前布防棋盘缓存态势分析结果，避免 60 FPS 重绘时重复运行寻路。"""
@@ -229,12 +231,23 @@ class Game:
             self.modal = ""
         elif a == "reset":
             self.reset()
+        elif self.modal == "stats" and a in ("stats", "prev", "next"):
+            if a == "stats":
+                self.modal = ""
+            elif a == "prev":
+                self.index = max(0, self.index - 1)
+                self.alternate = False
+            elif a == "next":
+                self.index = min(len(self.history) - 1, self.index + 1)
+                self.alternate = False
         elif self.modal:
             return
         elif a == "help":
             self.modal = "help"
         elif a == "new":
             self.modal = "new"
+        elif a == "stats" and self.mode == "report" and self.history:
+            self.modal = "stats"
         elif a == "start" and self.prep:
             self.pending = True
         elif a == "undo" and self.prep and self.undo:
@@ -310,6 +323,23 @@ class Game:
             if r.collidepoint(self.mouse):
                 self.action(k)
                 return
+        if (
+            not self.modal
+            and self.mode == "play"
+            and self.timeline_rect is not None
+            and self.timeline_rect.collidepoint(self.mouse)
+        ):
+            frames = self.battle.result.frames
+            if frames:
+                tick = seek_tick_from_x(
+                    self.mouse[0],
+                    self.timeline_rect.x,
+                    self.timeline_rect.width,
+                    len(frames),
+                )
+                self.paused = True
+                self.frame = tick + 0.32
+            return
         if not self.modal and self.cell in GROUND | ROCKS:
             self.edit(self.cell)
 
@@ -318,6 +348,13 @@ class Game:
         if self.modal:
             if k in (pg.K_ESCAPE, pg.K_F1):
                 self.modal = ""
+            elif self.modal == "stats":
+                if k == pg.K_TAB:
+                    self.modal = ""
+                elif k == pg.K_LEFT:
+                    self.action("prev")
+                elif k == pg.K_RIGHT:
+                    self.action("next")
             return
         if k == pg.K_F1:
             self.action("help")
@@ -346,8 +383,11 @@ class Game:
                 self.action("right")
             if k == pg.K_LEFT:
                 self.action("left")
-        elif k == pg.K_SPACE and not self.end:
-            self.action("return")
+        else:
+            if k == pg.K_TAB:
+                self.action("stats")
+            if k == pg.K_SPACE and not self.end:
+                self.action("return")
 
     def btn(self, x, y, w, h, title, key, style="normal", n=16, enabled=True):
         """绘制按钮并登记可点击区域；禁用项不参与命中测试。"""
@@ -690,6 +730,7 @@ class Game:
         s = self.s
         b = self.battle
         d = b.decision
+        analytics = build_wave_analytics(self.history, self.index)
         play = self.mode == "play"
         last = self.end and self.index == len(self.history) - 1
         win = last and self.hp > 0
@@ -708,6 +749,8 @@ class Game:
                 "right",
             )
         else:
+            self.timeline_rect = None
+            self.btn(888, 105, 104, 38, "统计  Tab", "stats", n=14)
             self.btn(1000, 105, 72, 38, "上一波", "prev", n=14, enabled=self.index > 0)
             self.btn(
                 1080,
@@ -727,10 +770,31 @@ class Game:
         if play:
             tick = int(self.frame)
             frames = b.result.frames
-            txt(s, f"第 {tick} 拍", 766, 316, 18, INK, True)
-            txt(s, f"{tick + 1} / {len(frames)}", 1154, 316, 16, MUTED, False, "right")
-            rect(s, EDGE, (766, 348, 388, 7), 3)
-            rect(s, TEAL, (766, 348, max(4, round(388 * self.frame / len(frames))), 7), 3)
+            bar_x, bar_y, bar_w, bar_h = 766, 344, 388, 9
+            self.timeline_rect = pg.Rect(bar_x, bar_y - 12, bar_w, 34)
+            hover_bar = not self.modal and self.timeline_rect.collidepoint(self.mouse)
+            txt(s, f"第 {tick} 拍", 766, 314, 18, INK, True)
+            if hover_bar and frames:
+                preview_tick = seek_tick_from_x(self.mouse[0], bar_x, bar_w, len(frames))
+                txt(s, f"点击跳转  第 {preview_tick} 拍", 1154, 314, 14, CYAN, True, "right")
+            else:
+                txt(s, f"{tick + 1} / {len(frames)}", 1154, 314, 16, MUTED, False, "right")
+            rect(s, EDGE, (bar_x, bar_y, bar_w, bar_h), 4)
+            fill_w = max(4, round(bar_w * self.frame / len(frames))) if frames else 0
+            rect(s, TEAL, (bar_x, bar_y, min(bar_w, fill_w), bar_h), 4)
+            span = max(1, len(frames) - 1)
+            for marker in analytics.timeline_markers:
+                mx = bar_x + round(bar_w * marker.tick / span)
+                marker_color = RED if marker.leak_damage > 0 else CYAN
+                dot(s, marker_color, (mx, bar_y + bar_h // 2), 4 if marker.leak_damage else 3)
+            thumb_x = bar_x + round(bar_w * min(tick, span) / span)
+            dot(s, "#0c141e", (thumb_x, bar_y + bar_h // 2), 7)
+            dot(s, INK, (thumb_x, bar_y + bar_h // 2), 5)
+            dot(s, CYAN, (771, 370), 3)
+            txt(s, "击杀拍", 780, 370, 12, MUTED)
+            dot(s, RED, (838, 370), 3)
+            txt(s, "突破拍", 847, 370, 12, MUTED)
+            txt(s, "点击进度条可定位任意拍", 1154, 370, 12, MUTED, False, "right")
             text = []
             for pos, i, hit, dead in frames[tick].shots:
                 text.append(
@@ -740,7 +804,7 @@ class Game:
             for i, value in frames[tick].events:
                 text.insert(0, f"{UNITS[d.team[i][0]].name}突破   炉心 −{value}")
             for j, line in enumerate(text[:5] or ["敌军行进中…"]):
-                txt(s, line, 766, 387 + 32 * j, 15, MUTED if not text else INK)
+                txt(s, line, 766, 404 + 29 * j, 15, MUTED if not text else INK, maxw=388)
             self.btn(764, 563, 185, 47, "上一拍    ←", "left")
             self.btn(961, 563, 195, 47, "下一拍    →", "right")
             self.btn(
@@ -755,7 +819,7 @@ class Game:
             self.btn(961, 625, 195, 52, f"播放速度   {self.speed}×", "speed")
             self.btn(744, 718, 432, 66, "跳至本波战报", "skip", n=18)
             return
-        kills = sum(1 for frame in b.result.frames for shot in frame.shots if shot[-1])
+        kills = analytics.wave_summary.kills
         for j, (key, val) in enumerate(
             [
                 ("击杀", kills),
@@ -833,8 +897,163 @@ class Game:
                 20,
             )
 
+    def stats_modal(self):
+        """绘制基于 stats.py 的复盘统计弹窗：左侧本波单塔排行，右侧整局逐波趋势。"""
+        s = self.s
+        analytics = build_wave_analytics(self.history, self.index)
+        ws = analytics.wave_summary
+        ms = analytics.match_summary
+
+        rect(s, PANEL, (132, 54, 936, 700), 19)
+        rect(s, EDGE, (132, 54, 936, 700), 19, 1)
+        emblem(s, 174, 98, 22)
+        txt(s, f"复盘统计  ·  第 {ws.wave} 波", 210, 98, 23, INK, True)
+        self.btn(746, 79, 82, 38, "上一波", "prev", n=14, enabled=self.index > 0)
+        self.btn(
+            836,
+            79,
+            82,
+            38,
+            "下一波",
+            "next",
+            n=14,
+            enabled=self.index < len(self.history) - 1,
+        )
+        self.btn(930, 79, 108, 38, "关闭  Esc", "quitmodal", n=14)
+        ln(s, EDGE, (160, 134), (1040, 134))
+
+        status = "六波通关" if ms.won else ("炉心失守" if ms.complete else "对局进行中")
+        status_color = TEAL if ms.won else (RED if ms.complete else GOLD)
+        cards = [
+            ("整局状态", f"{status} ({ms.waves_cleared}/{ms.waves_played})", status_color),
+            ("累计战果", f"损血 {ms.total_damage}  ·  击杀 {ms.total_kills}", ORANGE),
+            ("敌军投入", f"{ms.total_enemy_cost} / {ms.total_budget} 预算", GOLD),
+            ("智能体耗时", f"均值 {ms.mean_ms:.1f} ms  ·  峰值 {ms.max_ms} ms", CYAN),
+        ]
+        for idx, (head, val, col) in enumerate(cards):
+            cx = 160 + idx * 224
+            rect(s, "#192636", (cx, 150, 210, 72), 11)
+            rect(s, EDGE, (cx, 150, 210, 72), 11, 1)
+            txt(s, head, cx + 14, 171, 13, MUTED, True)
+            txt(s, val, cx + 14, 200, 16, col, True, maxw=184)
+
+        # 左栏：本波单塔输出排行（按标称伤害降序）。
+        rect(s, "#111b27", (160, 240, 448, 492), 13)
+        rect(s, EDGE, (160, 240, 448, 492), 13, 1)
+        txt(s, f"第 {ws.wave} 波单塔输出排行", 180, 268, 17, INK, True)
+        txt(
+            s,
+            f"总开火 {analytics.total_shots}  ·  标称伤害 {analytics.total_tower_damage}",
+            588,
+            268,
+            13,
+            MUTED,
+            False,
+            "right",
+        )
+        ln(s, EDGE, (178, 290), (590, 290))
+        if not analytics.ranked_towers:
+            txt(s, "本波无已建造防塔", 384, 460, 16, MUTED, False, "center")
+        else:
+            shown = analytics.ranked_towers[:7]
+            for row_i, row in enumerate(shown):
+                ry = 304 + row_i * 54
+                st = row.stat
+                rect(s, "#182636", (176, ry, 416, 46), 9)
+                tower(s, 200, ry + 23, st.tower_id, 14)
+                txt(
+                    s,
+                    f"{st.name} {st.cell}",
+                    224,
+                    ry + 15,
+                    14,
+                    COLORS[st.tower_id],
+                    True,
+                )
+                txt(
+                    s,
+                    f"开火 {st.shots}   伤害 {st.damage}   击杀 {st.kills}",
+                    578,
+                    ry + 15,
+                    13,
+                    INK if st.shots else MUTED,
+                    False,
+                    "right",
+                )
+                rect(s, "#0e1722", (224, ry + 31, 354, 7), 3)
+                if row.bar_ratio > 0:
+                    bw = max(6, round(354 * row.bar_ratio))
+                    rect(s, COLORS[st.tower_id], (224, ry + 31, bw, 7), 3)
+            if len(analytics.ranked_towers) > len(shown):
+                extra = len(analytics.ranked_towers) - len(shown)
+                txt(
+                    s,
+                    f"另有 {extra} 座较低输出/路障建筑未展开",
+                    384,
+                    690,
+                    12,
+                    MUTED,
+                    False,
+                    "center",
+                )
+        txt(
+            s,
+            "注：标称伤害按命中累加（含过杀）；路障与未开火塔计 0",
+            384,
+            715,
+            12,
+            MUTED,
+            False,
+            "center",
+        )
+
+        # 右栏：整局逐波炉心生命与损血趋势。
+        rect(s, "#111b27", (624, 240, 416, 492), 13)
+        rect(s, EDGE, (624, 240, 416, 492), 13, 1)
+        txt(s, "整局逐波趋势（炉心 / 损血）", 644, 268, 17, INK, True)
+        txt(s, f"当前剩余 {ms.final_hp} / {HP}", 1020, 268, 13, TEAL, True, "right")
+        ln(s, EDGE, (642, 290), (1022, 290))
+        for w_i in range(len(BUDGET)):
+            wy = 304 + w_i * 68
+            played = w_i < len(ms.waves)
+            selected = w_i == self.index
+            rect(s, "#1b2e3d" if selected else "#162230", (640, wy, 384, 58), 9)
+            if selected:
+                rect(s, TEAL, (640, wy, 384, 58), 9, 2)
+            if not played:
+                txt(s, f"第 {w_i + 1} 波   ·   尚未开战", 656, wy + 29, 14, MUTED)
+                continue
+            wv = ms.waves[w_i]
+            gate_text = "、".join(wv.gates)
+            txt(s, f"第 {wv.wave} 波", 656, wy + 18, 15, TEAL if selected else INK, True)
+            txt(s, f"{gate_text}   ·   {wv.ticks} 拍", 726, wy + 18, 13, MUTED, maxw=138)
+            txt(
+                s,
+                f"损血 {wv.damage}（备选 {wv.alternative}）",
+                1008,
+                wy + 18,
+                13,
+                ORANGE if wv.damage else TEAL,
+                True,
+                "right",
+            )
+            rect(s, "#0e1722", (656, wy + 38, 250, 9), 4)
+            hp_col = RED if wv.hp_after <= 10 else TEAL
+            if wv.hp_after > 0:
+                rect(s, hp_col, (656, wy + 38, max(5, round(250 * wv.hp_after / HP)), 9), 4)
+            txt(
+                s,
+                f"{wv.hp_before} → {wv.hp_after}",
+                1008,
+                wy + 42,
+                13,
+                hp_col,
+                True,
+                "right",
+            )
+
     def overlay(self):
-        """绘制帮助与重开确认弹窗，阻止操作底层棋盘。"""
+        """绘制帮助、复盘统计与重开确认弹窗，阻止操作底层棋盘。"""
         s = self.s
         # 弹窗覆盖底层控件时清除旧热区，防止点击穿透。
         self.buttons = []
@@ -847,6 +1066,8 @@ class Game:
             txt(s, "当前对局和未保存的回放会被清除。", 600, 382, 16, MUTED, False, "center")
             self.btn(410, 430, 180, 50, "继续对局", "quitmodal")
             self.btn(610, 430, 180, 50, "重新开始", "reset", "gold")
+        elif self.modal == "stats":
+            self.stats_modal()
         else:
             rect(s, PANEL, (218, 73, 764, 662), 19)
             emblem(s, 264, 119, 24)
@@ -861,7 +1082,7 @@ class Game:
                 ("地图规则", "橙色箭头是入口，青色宝石是炉心。须留两条除炉心外互不重叠的路。"),
                 ("交战顺序", "先射击再行军。射程按横纵距离之和计算，优先攻击剩余路程最短者。"),
                 ("攻城决策", "电脑锁定防线后推演路线和编队。战后点“对比备选路线”看另一方案。"),
-                ("回放控制", "空格开战或暂停，方向键逐拍查看，F11 全屏。悬停塔查看射程。"),
+                ("回放控制", "空格暂停，方向键/点进度条跳转，战报按 Tab 看统计，F11 全屏。"),
             ]
             for j, (key, val) in enumerate(lines):
                 txt(s, key, 251, 177 + j * 48, 16, TEAL, True)
