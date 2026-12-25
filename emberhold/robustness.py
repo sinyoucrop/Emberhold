@@ -7,7 +7,9 @@ from statistics import mean, pstdev
 from .modifiers import roll_modifiers
 from .runner import BuildStep, run_match
 from .stats import summarize_match
-from .terrain import generate_map
+from .terrain import CLASSIC_MAP, generate_map
+
+MODES = ("classic", "terrain", "full")
 
 
 @dataclass(frozen=True)
@@ -22,13 +24,17 @@ class Trial:
     reason: str = ""
 
 
-def simulate(name: str, steps: Sequence[BuildStep], seed: int) -> Trial:
+def simulate(name: str, steps: Sequence[BuildStep], seed: int, *, mode: str = "full") -> Trial:
     """按原顺序购买建筑。静态地形冲突或实际落子失败时记录原因，其余错误向上抛出。"""
     if type(seed) is not int or seed < 0:
         raise ValueError("场景种子必须是非负整数")
-    terrain = generate_map(seed)
+    if mode not in MODES:
+        raise ValueError("未知场景模式")
+    # 对照组也传入决策种子，避免切换模式同时改变同分方案选择规则。
+    terrain = CLASSIC_MAP if mode == "classic" else generate_map(seed)
+    modifiers = roll_modifiers(seed) if mode == "full" else None
     try:
-        history = run_match(steps, terrain=terrain, modifiers=roll_modifiers(seed), seed=seed)
+        history = run_match(steps, terrain=terrain, modifiers=modifiers, seed=seed)
     except ValueError as exc:
         reason = str(exc)
         if "不可建造" not in reason and "波无法在" not in reason:
@@ -75,11 +81,15 @@ def metrics(rows: Sequence[Trial]) -> Metrics:
     )
 
 
-def batch(layouts: Mapping[str, Sequence[BuildStep]], seeds: Sequence[int]) -> list[Trial]:
+def batch(
+    layouts: Mapping[str, Sequence[BuildStep]], seeds: Sequence[int], *, mode: str = "full"
+) -> list[Trial]:
     """每个种子下测试全部布局，拒绝重复种子以避免重复加权。"""
     if len(set(seeds)) != len(seeds):
         raise ValueError("场景种子不能重复")
-    return [simulate(name, steps, seed) for seed in seeds for name, steps in layouts.items()]
+    return [
+        simulate(name, steps, seed, mode=mode) for seed in seeds for name, steps in layouts.items()
+    ]
 
 
 def common_trials(rows: Sequence[Trial]) -> list[Trial]:

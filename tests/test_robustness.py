@@ -4,6 +4,7 @@ import csv
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from emberhold.robustness import Trial, batch, common_trials, metrics, simulate
 from scripts.balance import LAYOUTS
@@ -62,3 +63,25 @@ class ScenarioTests(unittest.TestCase):
             self.assertEqual(summary[-1]["场景数"], "0")
             with self.assertRaises(FileExistsError):
                 export([], folder)
+
+    def test_modes(self):
+        with self.assertRaises(ValueError):
+            simulate("空地", [], 1000, mode="invalid")
+        with patch("emberhold.robustness.roll_modifiers") as roll:
+            a = simulate("双狙", LAYOUTS["双狙"], 1000, mode="classic")
+            b = simulate("双狙", LAYOUTS["双狙"], 1000, mode="terrain")
+            self.assertIsNotNone(a.hp)
+            self.assertIsNone(b.hp)
+            roll.assert_not_called()
+
+    def test_control_seed(self):
+        from emberhold.runner import run_match
+
+        with patch("emberhold.robustness.run_match", wraps=run_match) as run:
+            for mode in ("classic", "terrain", "full"):
+                simulate("空地", [], 1003, mode=mode)
+            classic, terrain, full = [c.kwargs for c in run.call_args_list]
+            self.assertEqual([c["seed"] for c in (classic, terrain, full)], [1003] * 3)
+            self.assertEqual(terrain["terrain"], full["terrain"])
+            self.assertIsNone(terrain["modifiers"])
+            self.assertIsNotNone(full["modifiers"])
