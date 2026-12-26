@@ -1,11 +1,9 @@
 """布防阶段的战术态势分析。纯只读复用 Field 风险口径，不依赖 pygame。"""
 
 from dataclasses import dataclass
-from heapq import heappop, heappush
 from typing import NamedTuple
 
 from .config import (
-    CORE,
     GATE_NAMES,
     GATES,
     MAX_BARRICADES,
@@ -81,31 +79,6 @@ def risk_level(value: float) -> int:
     return 4
 
 
-def _safest_route(field: Field, gate: Cell, weight: float = 1.0) -> Route | None:
-    """沿用 Field.routes 的 Dijkstra 代价口径，返回指定城门的最低风险路径。
-
-    离开一格的代价为 1 + weight * risk[cell]（先开火再移动）。最小堆在代价相同时
-    按坐标序列字典序打破平局，确保与模拟器的路线生成完全确定且一致。
-    """
-    if gate not in field.cells:
-        return None
-    adj = field.terrain.adj
-    heap: list[tuple[float, Route]] = [(0.0, (gate,))]
-    done: set[Cell] = set()
-    while heap:
-        cost, path = heappop(heap)
-        cell = path[-1]
-        if cell in done:
-            continue
-        if cell == CORE:
-            return path
-        done.add(cell)
-        for neighbor in adj[cell]:
-            if neighbor in field.cells and neighbor not in done:
-                heappush(heap, (cost + 1.0 + weight * field.risk[cell], path + (neighbor,)))
-    return None
-
-
 def route_exposure(field: Field, path: Route) -> float:
     """累计路线沿途所有离开格（不含炉心终点）的平均火力暴露值。"""
     return sum(field.risk[cell] for cell in path[:-1])
@@ -135,7 +108,7 @@ def analyze_defense(
 
     routes: list[GateRoute] = []
     for idx, gate in enumerate(GATES):
-        path = _safest_route(field, gate, weight=1.0)
+        path = field.find_route(gate, weight=1.0)
         if path is not None:
             routes.append(
                 GateRoute(

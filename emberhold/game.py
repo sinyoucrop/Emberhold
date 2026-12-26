@@ -1011,22 +1011,28 @@ class Game:
             False,
             "right",
         )
+        # 展示实际运行的算法，不把生成后重复命中的编队算成新增推演。
+        strategy = "A* 寻路   /   束搜索"
+        if d.genetic_count:
+            strategy += f"   /   遗传算法新增 {d.genetic_count} 队"
+        txt(s, strategy, 766, 429, 14, TEAL, maxw=386)
         team = d.rival if self.alternate else d.team
         txt(
             s,
             ("备选  /  " if self.alternate else "实战  /  ") + gates(team) + "   " + describe(team),
             766,
-            446,
+            458,
             16,
             CYAN if self.alternate else ORANGE,
             True,
             maxw=380,
         )
-        txt(s, f"实战伤害 {d.forecast}     备选伤害 {d.alternative}", 766, 481, 16)
+        txt(s, f"实战伤害 {d.forecast}     备选伤害 {d.alternative}", 766, 485, 16)
         diff = d.forecast - d.alternative
-        why = "两案伤害相同，再比突破人数、投入与固定顺序。"
+        why = "两案伤害相同，切换路线可比较进攻路径。"
         if diff:
-            reason = "改换路线" if describe(d.team) == describe(d.rival) else "调整进攻方案"
+            same_order = tuple(k for k, _ in d.team) == tuple(k for k, _ in d.rival)
+            reason = "改换路线" if same_order else "调整进攻方案"
             why = f"{reason}后，多打掉 {diff} 点炉心生命。"
         if d.forecast == 0:
             why = "所有试算方案都被拦截，本波未能破防。"
@@ -1264,7 +1270,7 @@ class Game:
                     "随机与词条",
                     "默认随机地形与第 2–6 波战场词条（浓雾/电磁干扰等），顶栏可切经典图。",
                 ),
-                ("攻城决策", "电脑锁防线后结合词条推演路线编队；战后可点“对比备选路线”复盘。"),
+                ("攻城决策", "A* 寻路，束搜索配兵，第 3 波起用遗传算法优化编队。"),
                 ("回放控制", "空格暂停，方向键/点进度条跳转，战报按 Tab 看统计，F11 全屏。"),
             ]
             for j, (key, val) in enumerate(lines):

@@ -95,3 +95,8 @@ MAX_PLANS = 400
 
 # 静态邻接表只计算一次。固定顺序让代价相等的路线也可复现。
 ADJ = {p: tuple(sorted(q for q in GROUND if dist(p, q) == 1)) for p in GROUND}
+
+# 从第 3 波开始为遗传优化预留部分推演额度，总上限仍由 MAX_PLANS 控制。
+GA_POPULATION = 12
+GA_GENERATIONS = 4
+GA_MUTATION_RATE = 0.5

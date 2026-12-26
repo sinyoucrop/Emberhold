@@ -1,10 +1,24 @@
 """攻城智能体。输入为当前公开防线、地形与词条，输出进攻方案、备选方案与预测伤害。"""
 
 import random
+from collections.abc import Callable
 from dataclasses import dataclass
+from dataclasses import field as data_field
 from time import perf_counter
 
-from .config import BEAM_WIDTH, GATE_NAMES, GATES, MAX_PLANS, UNITS, Board, Team
+from .config import (
+    BEAM_WIDTH,
+    BUDGET,
+    GA_GENERATIONS,
+    GA_MUTATION_RATE,
+    GA_POPULATION,
+    GATE_NAMES,
+    GATES,
+    MAX_PLANS,
+    UNITS,
+    Board,
+    Team,
+)
 from .modifiers import NONE_MODIFIER, WaveModifier
 from .rules import price, validate
 from .simulation import Field
@@ -22,6 +36,63 @@ class Decision:
     count: int  # 已试算的不同编队数，重复访问缓存不重复计数
     paths: int
     ms: int
+    # 只用于当场显示，旧战报不含搜索过程，读取时沿用原有格式。
+    genetic_count: int = data_field(default=0, compare=False)
+
+
+# 排序时以最小值为优，负号将伤害、突破数和花费转换为降序。
+Score = tuple[int, int, int, int, Team]
+
+
+def _evolve(
+    pool: dict[Team, Score],
+    evaluate: Callable[[Team], None],
+    options: Team,
+    costs: dict[int, int],
+    budget: int,
+    slots: int,
+    rng: random.Random,
+) -> None:
+    """遗传算法：对整队做选择、交叉和变异，探索束搜索早期可能淘汰的组合。
+
+    每条染色体为有序编队。把兵种与对应路径当成一个基因，交叉或变异均不拆开它们，
+    从而避免把幽影的穿障路线转给地面兵。精英保留和固定代数让耗时可控。
+    """
+    population = sorted(pool, key=pool.__getitem__)[:GA_POPULATION]
+
+    def select() -> Team:
+        """二元锦标赛选择。较优个体胜出，排名靠后的个体也有繁殖机会。"""
+        return min(rng.sample(population, 2), key=pool.__getitem__)
+
+    for _ in range(GA_GENERATIONS):
+        children = []
+        for _ in range(GA_POPULATION):
+            if slots <= 0:
+                return
+            first, second = select(), select()
+            # 拼接父代的前缀、后缀，再随机改变其中一个兵种和路径组合。
+            genes = list(first[: rng.randint(1, len(first))] + second[rng.randrange(len(second)) :])
+            if rng.random() < GA_MUTATION_RATE:
+                genes[rng.randrange(len(genes))] = rng.choice(options)
+
+            # 由前到后保留买得起的单位，再用余款随机补兵。这样不会产生超预算个体。
+            remaining = budget
+            child = []
+            for gene in genes:
+                if costs[gene[0]] <= remaining:
+                    child.append(gene)
+                    remaining -= costs[gene[0]]
+            while affordable := [g for g in options if costs[g[0]] <= remaining]:
+                gene = rng.choice(affordable)
+                child.append(gene)
+                remaining -= costs[gene[0]]
+            team = tuple(child)
+            if team not in pool:
+                evaluate(team)
+                slots -= 1
+            children.append(team)
+        # 合并父代和子代，保留排序最靠前的不同个体。
+        population = sorted(set(population + children), key=pool.__getitem__)[:GA_POPULATION]
 
 
 def plan(
@@ -33,9 +104,11 @@ def plan(
     terrain: MapLayout = CLASSIC_MAP,
     modifier: WaveModifier = NONE_MODIFIER,
     seed: int | None = None,
+    use_genetic: bool = True,
 ) -> Decision:
     """在固定的推演次数内比较编队。w 为从 0 开始的波次，hp 为当前炉心生命。
 
+    use_genetic=False 可在相同推演上限下单独测试束搜索。
     规则与随机性说明：
     - 地面兵种（斥候、重甲）沿绕开全部建筑的候选路线行军；第 3 波解锁的幽影额外
       获得穿行路障的候选路线，从而反制纯路障迷宫。
@@ -43,21 +116,38 @@ def plan(
     - 当 seed 不为 None 时，在达到最高预测伤害的前 3 个同阶最优方案中按 (seed, w)
       确定性抽选，既保留最强破防能力又避免重复对局策略单一；seed=None 时完全按字典序决定。
     """
+    if type(limit) is not int or limit < 1:
+        raise ValueError("推演上限必须是正整数")
+    if type(w) is not int or not 0 <= w < len(BUDGET):
+        raise ValueError("无效波次")
+    if type(hp) is not int or hp <= 0:
+        raise ValueError("规划时炉心生命必须为正整数")
     start = perf_counter()
     field = Field(board, terrain=terrain, modifier=modifier)
     ground_paths = field.routes(pass_barricades=False)
     if not ground_paths:
         raise ValueError("没有通往炉心的入口")
-    shadow_paths = field.routes(pass_barricades=True) if w >= 2 else []
+    # 没有路障时两种通行图完全相同，复用寻路结果。
+    shadow_paths = ground_paths
+    if w >= 2 and field.shadow_cells != field.cells:
+        shadow_paths = field.routes(pass_barricades=True)
     unique_path_count = len(set(ground_paths) | set(shadow_paths))
 
     budget = modifier.effective_budget(w)
     unlocked = range(2 + (w >= 2))
     unit_costs = {kind: modifier.unit_cost(kind) for kind in unlocked}
-    options = [
+    options = tuple(
         (kind, path) for kind in unlocked for path in (shadow_paths if kind == 2 else ground_paths)
-    ]
-    pool: dict[Team, tuple[int, int, int, int, Team]] = {}
+    )
+    pool: dict[Team, Score] = {}
+    # 最后给同编队直行对照保留一次机会，连对照也不突破 limit。
+    search_limit = max(1, limit - 1)
+    ga_slots = (
+        min(GA_GENERATIONS * GA_POPULATION, limit // 8)
+        if use_genetic and w >= 2 and limit >= 96
+        else 0
+    )
+    beam_limit = search_limit - ga_slots
 
     def evaluate(team: Team) -> None:
         """缓存完整编队的得分。元组可哈希，且保留影响射击平局的出兵顺序。"""
@@ -78,11 +168,19 @@ def plan(
     base = ((0, shortest),) * (budget // unit_costs[0])
     evaluate(base)
     for kind, path in options:
+        if len(pool) >= beam_limit:
+            break
         number = budget // unit_costs[kind]
         full = ((kind, path),) * number
         evaluate(full)
         spare = budget - price(full, modifier)
+        # 只有幽影可以穿越路障。同路补兵时跳过不能通过的兵种，混合路线交给后续搜索。
+        crosses_wall = kind == 2 and any(cell in board for cell in path)
         for extra in unlocked:
+            if len(pool) >= beam_limit:
+                break
+            if crosses_wall and extra != 2:
+                continue
             if unit_costs[extra] <= spare:
                 evaluate(full + ((extra, path),) * (spare // unit_costs[extra]))
 
@@ -91,6 +189,8 @@ def plan(
     beam: list[Team] = [()]
     max_size = budget // min(unit_costs.values())
     for _ in range(max_size):
+        if len(pool) >= beam_limit:
+            break
         layer = []
         for partial in beam:
             left = budget - price(partial, modifier)
@@ -101,14 +201,20 @@ def plan(
                 evaluate(team)
                 if team in pool:
                     layer.append(pool[team])
-                if len(pool) >= limit:
+                if len(pool) >= beam_limit:
                     break
-            if len(pool) >= limit:
+            if len(pool) >= beam_limit:
                 break
-        if not layer or len(pool) >= limit:
+        if not layer or len(pool) >= beam_limit:
             break
         beam = [row[-1] for row in sorted(layer)[:BEAM_WIDTH]]
 
+    beam_count = len(pool)
+    if ga_slots and beam_count >= 2:
+        # 独立随机流避免改变地图生成、波次词条和同分抽选的随机序列。
+        rng = random.Random((seed or 0) * 1000003 + w * 9176 + 37)
+        _evolve(pool, evaluate, options, unit_costs, budget, ga_slots, rng)
+    genetic_count = len(pool) - beam_count
     ranked = sorted(pool.values())
     if seed is not None:
         top_neg_damage = ranked[0][0]
@@ -123,13 +229,13 @@ def plan(
     rival = direct if direct != best else base
     if rival == best:
         rival = min((r for team, r in pool.items() if team != best), default=pool[best])[-1]
+    # 直行对照可能恰好是搜索截断时漏掉的强队。让它参与比较，不隐藏更高伤害。
+    evaluate(rival)
+    if pool[rival][0] < pool[best][0]:
+        best, rival = rival, best
     validate(board, w, best, terrain=terrain, modifier=modifier)
-    alt = field.simulate(rival, hp=hp).damage
-    # 沿用试玩版的对照规则。若额外试算的直行队比候选池最优解还强，
-    # 战报改用已入池的斥候基准。有限搜索不保证找到全局最优解。
-    if alt > -pool[best][0]:
-        rival = base
-        alt = -pool[base][0]
+    validate(board, w, rival, terrain=terrain, modifier=modifier)
+    alt = -pool[rival][0]
     return Decision(
         best,
         -pool[best][0],
@@ -138,6 +244,7 @@ def plan(
         len(pool),
         unique_path_count,
         round((perf_counter() - start) * 1000),
+        genetic_count,
     )
 
 

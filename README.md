@@ -4,6 +4,22 @@
 
 ![余烬要塞布防界面](docs/preview.png)
 
+## 攻城电脑如何决策
+
+智能体在玩家锁定防线后进行**启发式搜索与组合优化**。它只看当前公开局面，不需要训练数据。三个核心算法各自解决一个问题。
+
+| 经典算法 | 在游戏中解决的问题 | 实现 |
+| --- | --- | --- |
+| A* 启发式搜索 | 比较距离与火力暴露，分别为普通兵和幽影找路 | [Field.find_route](emberhold/simulation.py) |
+| 束搜索（Beam Search） | 按人数逐层组合兵种和路线，每层最多保留 12 队继续扩展 | [plan](emberhold/agent.py) |
+| 遗传算法（Genetic Algorithm） | 第 3 波起，在默认预算内交叉、变异并筛选编队，探索提前被剪掉的组合 | [_evolve](emberhold/agent.py) |
+
+广度优先搜索（BFS）检查建造后能否通行。逐拍模拟器负责评估每队能打掉多少生命。战报中的“遗传算法新增”是新试算的不同队伍数，计入本波最多 400 队的额度。
+
+![第 4 波战报显示路线数、推演数和遗传算法新增的编队数](docs/ai-planning.png)
+
+[算法原理与对照实验](docs/algorithms.md) 给出了评分规则、种子、测试结果与复现命令。要快速观察一个混编例子，在安装依赖后运行 `python -m scripts.compare_planners --start 5 --seeds 1`。
+
 ## 在 Windows 上运行
 
 本项目在 Windows 11、Python 3.14 和 pygame-ce 2.5.8 下测试。安装 Python 后，在包含 main.py 的项目根目录打开 PowerShell，依次运行以下命令。首次安装依赖需要联网。
@@ -18,12 +34,13 @@ python -m venv .venv
 
 ## 开始一局
 
-坐标从左上角 (0,0) 开始，先列后行。橙色箭头是敌军入口，青色晶体是炉心。开局有 120 金币，先尝试在 (11,6) 和 (11,10) 各放一座狙击塔。前五波每守住一波获得 35 金币，炉心不会自动回血。
+坐标从左上角 (0,0) 开始，先列后行。橙色箭头是敌军入口，青色晶体是炉心。默认地形随机。想复现示例，请在开局空盘时通过顶栏切到经典图。开局有 120 金币，先尝试在 (11,6) 和 (11,10) 各放一座狙击塔。前五波每守住一波获得 35 金币，炉心不会自动回血。
 
 | 操作 | 用途 |
 | --- | --- |
 | 1、2、3、4 | 选择机枪塔、狙击塔、迫击炮、路障 |
 | 左键、右键 | 放置所选建筑、取消选择 |
+| H、R、Tab | 布防时查看火力覆盖与路线，战后按 Tab 查看统计 |
 | 5、Z | 选择出售并点击建筑返还六成金币、撤销本轮操作 |
 | 空格、左右方向键 | 开战或暂停、逐拍查看 |
 | F1、F11 | 查看规则、切换全屏 |
@@ -31,7 +48,7 @@ python -m venv .venv
 
 ### 验证电脑是否会换路
 
-第一波只在 (4,6) 建狙击塔。电脑会从南门派出 3 名斥候。战后点击“重试本波”，将唯一的狙击塔改放到 (4,12)，电脑会改从北门进攻。两次实战均可造成 9 点伤害，而相同队伍走最短路会被全歼。
+在经典图第一波只在 (4,6) 建狙击塔。电脑会从南门派出 3 名斥候。战后点击“重试本波”，将唯一的狙击塔改放到 (4,12)，电脑会改从北门进攻。两次实战均可造成 9 点伤害，而相同队伍走最短路会被全歼。
 
 电脑根据当前公开地图重新规划，不保留跨局学习结果。算法、参数和测试方法见 [智能体与平衡说明](docs/design.md)。
 
@@ -42,8 +59,8 @@ python -m venv .venv
 | [main.py](main.py) | 创建窗口、适配缩放、分发输入事件 |
 | [emberhold/config.py](emberhold/config.py) | 地图、建筑、兵种、经济和搜索参数 |
 | [emberhold/rules.py](emberhold/rules.py) | 建造检查、通路检查、预算与路径校验 |
-| [emberhold/simulation.py](emberhold/simulation.py) | 风险图、Dijkstra 寻路、逐拍战斗和回放数据 |
-| [emberhold/agent.py](emberhold/agent.py) | 束搜索、方案评分、对照方案 |
+| [emberhold/simulation.py](emberhold/simulation.py) | 风险图、A* 寻路、逐拍战斗和回放数据 |
+| [emberhold/agent.py](emberhold/agent.py) | 束搜索、遗传优化、方案评分、对照方案 |
 | [emberhold/game.py](emberhold/game.py) | 布防、回放、战报和重试交互 |
 | [emberhold/art.py](emberhold/art.py) | 地图、图标和字体绘制 |
 | [emberhold/reports.py](emberhold/reports.py) | 终局数据与 JSON 写入 |

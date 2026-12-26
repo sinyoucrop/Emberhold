@@ -302,7 +302,7 @@ class EvaluateCliTests(unittest.TestCase):
             cwd=REPO_ROOT,
             env=env,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=False,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
@@ -319,7 +319,7 @@ class EvaluateCliTests(unittest.TestCase):
             cwd=REPO_ROOT,
             env=env,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=False,
         )
         self.assertEqual(no_pg.returncode, 0, msg=no_pg.stderr)

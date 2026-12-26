@@ -117,37 +117,50 @@ class Field:
         self.cover = {p: self._shadow_cover[p] for p in self.cells}
         self.risk = {p: self._shadow_risk[p] for p in self.cells}
 
-    def routes(self, *, pass_barricades: bool = False) -> list[Route]:
-        """逐入口运行 Dijkstra。三档权重分别偏向最短路、折中和避开火力。
+    def find_route(
+        self, gate: Cell, weight: float, *, pass_barricades: bool = False
+    ) -> Route | None:
+        """用 A* 找累计风险代价最低的通路。地图与战术预览共用这份搜索实现。
 
-        当 pass_barricades=True 时允许路径穿过路障格（供幽影规划穿障路线）。
+        每条边代价至少为 1，而移动一步最多缩短 1 格曼哈顿距离。
+        因此 h 不高估余下代价，满足一致性，第一次取出终点即可结束。
         """
+        if weight < 0:
+            raise ValueError("风险权重不能为负数")
         walkable = self.shadow_cells if pass_barricades else self.cells
-        risk_map = self._shadow_risk if pass_barricades else self.risk
-        adj = self.terrain.adj
-
-        def search(gate: Cell, weight: float) -> Route | None:
-            """从指定入口求给定风险权重下的最低代价路线。不可达时返回 None。"""
-            if gate not in walkable:
-                return None
-            # 最小堆先比较总成本；相同成本时再比较坐标序列，确保结果稳定。
-            heap: list[tuple[float, Route]] = [(0.0, (gate,))]
-            done: set[Cell] = set()
-            while heap:
-                cost, path = heappop(heap)
-                cell = path[-1]
-                if cell in done:
-                    continue
-                if cell == CORE:
-                    return path
-                done.add(cell)
-                for neighbor in adj[cell]:
-                    if neighbor in walkable and neighbor not in done:
-                        # 先射击后移动，风险应记在离开的格子，而非将要进入的格子。
-                        heappush(heap, (cost + 1.0 + weight * risk_map[cell], path + (neighbor,)))
+        if gate not in walkable:
             return None
+        risk = self._shadow_risk if pass_barricades else self.risk
+        # 堆按 f=g+h 排序，同分按整条路径的坐标序列决定，保留稳定的重放顺序。
+        heap = [(float(dist(gate, CORE)), (gate,), 0.0)]
+        best = {gate: (0.0, (gate,))}
+        while heap:
+            _, path, cost = heappop(heap)
+            cell = path[-1]
+            if best[cell] != (cost, path):
+                continue
+            if cell == CORE:
+                return path
+            # 先射击后移动，计入离开格的风险；代价相同时保留字典序较小的路径。
+            new_cost = cost + 1.0 + weight * risk[cell]
+            for neighbor in self.terrain.adj[cell]:
+                if neighbor not in walkable:
+                    continue
+                new_path = path + (neighbor,)
+                candidate = (new_cost, new_path)
+                if neighbor in best and best[neighbor] <= candidate:
+                    continue
+                best[neighbor] = candidate
+                heappush(heap, (new_cost + dist(neighbor, CORE), new_path, new_cost))
+        return None
 
-        candidates = (search(g, k) for g in GATES for k in (0, 0.12, 1))
+    def routes(self, *, pass_barricades: bool = False) -> list[Route]:
+        """对每个入口分别偏向最短路、折中和避火，去重后按坐标序列稳定排序。"""
+        candidates = (
+            self.find_route(g, k, pass_barricades=pass_barricades)
+            for g in GATES
+            for k in (0, 0.12, 1)
+        )
         return sorted({p for p in candidates if p})
 
     def simulate(self, team: Team, record: bool = False, hp: int = HP) -> Result:
@@ -163,12 +176,17 @@ class Field:
                 shots: list[tuple[Cell, int, int, bool]] = []
                 events: list[tuple[int, int]] = []
                 before = [(u.index, u.kind, u.position, u.health) for u in live]
-            for idx, (pos, tower) in enumerate(self.towers):
-                if tick % tower.interval:
-                    continue
-                # 剩余路程相同时优先击杀残血单位，再以稳定编号决定顺序。
+            # 同一拍内所有塔先于士兵行动。每个士兵只查一次覆盖表，
+            # 按塔号分组，避开逐塔扫描全场。目标优先级必须在每次命中后重新比较。
+            targets: dict[int, list[Soldier]] = {}
+            for unit in live:
+                for idx in self._shadow_cover[unit.position]:
+                    if tick % self.towers[idx][1].interval == 0:
+                        targets.setdefault(idx, []).append(unit)
+            for idx in sorted(targets):
+                pos, tower = self.towers[idx]
                 target = min(
-                    (u for u in live if idx in self._shadow_cover[u.position]),
+                    (unit for unit in targets[idx] if unit.health > 0),
                     key=lambda u: (u.left, u.health, u.index),
                     default=None,
                 )
