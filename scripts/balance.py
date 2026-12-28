@@ -2,6 +2,7 @@
 
 from emberhold.agent import plan
 from emberhold.config import BUDGET, HP, INCOME, START, TOWERS
+from emberhold.defense_memory import prefer_less_covered
 from emberhold.modifiers import NONE_MODIFIER, WaveModifier
 from emberhold.rules import build_error
 from emberhold.simulation import Field
@@ -44,6 +45,7 @@ def evaluate_layout(
     hp = HP
     queue = list(spec)
     pattern = []
+    past_boards = []
     for w in range(len(BUDGET)):
         mod = modifiers[w] if modifiers is not None else NONE_MODIFIER
         # 买不起下一件就存钱，不能跳过它购买后面的建筑。
@@ -55,6 +57,10 @@ def evaluate_layout(
             board[x, y] = k
             cash -= TOWERS[k].cost
         d = plan(board, w, hp, terrain=terrain, modifier=mod, seed=seed)
+        if not terrain.is_classic:
+            if w:
+                d = prefer_less_covered(d, past_boards)
+            past_boards.append(dict(board))
         out = Field(board, terrain=terrain, modifier=mod).simulate(d.team, True, hp)
         assert out.damage == d.forecast and d.forecast >= d.alternative
         # 记录本波损血和兵种编号，便于定位某一波的难度变化。

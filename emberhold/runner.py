@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .agent import plan
 from .config import BUDGET, HP, INCOME, MAX_BARRICADES, MAX_PLANS, START, TOWERS, Board, Cell
+from .defense_memory import prefer_less_covered
 from .modifiers import NONE_MODIFIER, WaveModifier
 from .reports import Battle, save
 from .rules import build_error, connected
@@ -144,6 +145,8 @@ def run_match(
             modifier=mod,
             seed=seed,
         )
+        if wave_idx and not terrain.is_classic:
+            decision = prefer_less_covered(decision, (b.board for b in history))
         result = Field(board, terrain=terrain, modifier=mod).simulate(
             decision.team, record=record, hp=hp
         )

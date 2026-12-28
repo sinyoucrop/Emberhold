@@ -59,6 +59,7 @@ from .config import (
     UNITS,
     dist,
 )
+from .defense_memory import prefer_less_covered
 from .modifiers import NONE_MODIFIER, WaveModifier, get_modifier, roll_modifiers
 from .reports import Battle, save
 from .rules import build_error, price
@@ -231,6 +232,8 @@ class Game:
             modifier=mod,
             seed=self.seed,
         )
+        if w and not self.terrain.is_classic:
+            d = prefer_less_covered(d, (b.board for b in self.history))
         result = Field(self.board, terrain=self.terrain, modifier=mod).simulate(
             d.team, True, self.hp
         )
