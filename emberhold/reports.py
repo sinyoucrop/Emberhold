@@ -29,6 +29,16 @@ class Battle:
     seed: int | None = None
 
 
+def report_folder() -> Path:
+    """返回源码根目录或打包程序旁的战报目录。只计算路径，不创建目录。"""
+    root = (
+        Path(sys.executable).resolve().parent
+        if getattr(sys, "frozen", False)
+        else Path(__file__).resolve().parents[1]
+    )
+    return root / "reports"
+
+
 def save(history: list[Battle], folder: Path | None = None) -> Path:
     """终局写入 UTF-8 文件。源码模式跟随仓库根目录，打包后跟随可执行文件。
 
@@ -36,12 +46,7 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
     追加可选字段（seed、rocks、modifier），供 load() 完整重建地形与词条并校验。
     """
     if folder is None:
-        root = (
-            Path(sys.executable).resolve().parent
-            if getattr(sys, "frozen", False)
-            else Path(__file__).resolve().parents[1]
-        )
-        folder = root / "reports"
+        folder = report_folder()
     folder.mkdir(parents=True, exist_ok=True)
 
     def orders(team: Team) -> list[dict]:

@@ -1,0 +1,126 @@
+"""无窗口档案交互与活动对局隔离测试。"""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import pygame as pg
+
+from emberhold.archive import PAGE_SIZE, DesktopGame
+from emberhold.art import font, label
+from emberhold.config import HP, START
+from emberhold.modifiers import roll_modifiers
+from emberhold.reports import save
+from emberhold.runner import run_match
+from emberhold.terrain import generate_map
+
+
+class ArchiveTests(unittest.TestCase):
+    def setUp(self):
+        pg.font.init()
+        self.addCleanup(pg.font.quit)
+        for cache in (font, label):
+            cache.cache_clear()
+            self.addCleanup(cache.cache_clear)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("emberhold.archive.report_folder", return_value=self.root))
+        self.live = DesktopGame(classic=True)
+        self.live.edit((4, 6))
+
+    def click(self, key):
+        view = self.live.active
+        view.draw()
+        view.mouse = next(area.center for area, action in view.buttons if action == key)
+        view.click(1)
+
+    def test_empty_and_seed_challenge(self):
+        self.click("archive")
+        a = self.live.active
+        a.draw()
+        self.assertFalse(a.rows)
+        for k in (pg.K_7, pg.K_BACKSPACE, pg.K_4, pg.K_KP2, pg.K_RETURN):
+            a.key(k)
+        a.draw()
+        self.assertEqual({k for _, k in a.buttons}, {"cancel", "confirm"})
+        a.key(pg.K_ESCAPE)
+        self.assertEqual(self.live.board, {(4, 6): 1})
+        self.click("seed")
+        self.click("confirm")
+        self.assertIs(self.live.active, self.live)
+        self.assertEqual(self.live.seed, 42)
+        self.assertEqual(self.live.terrain, generate_map(42))
+        self.assertEqual((self.live.board, self.live.cash, self.live.hp), ({}, START, HP))
+
+    def test_bad_file_and_paging(self):
+        save(run_match([], limit=10), self.root)
+        for i in range(PAGE_SIZE):
+            (self.root / f"bad{i}.json").write_text("{}", encoding="utf-8")
+        self.live.key(pg.K_F2)
+        a = self.live.active
+        a.draw()
+        self.assertTrue(all(not history for _, history in a.rows))
+        self.click("older")
+        self.assertEqual(a.page, 1)
+        self.click(0)
+        self.click("challenge")
+        self.assertEqual(a.target, (True, None))
+        self.click("cancel")
+        a.key(pg.K_ESCAPE)
+        a.key(pg.K_LEFT)
+        self.assertEqual(a.page, 0)
+
+    def test_pause_resume_and_read_only(self):
+        self.live.launch()
+        self.live.update(0.1)
+        state = (self.live.frame, self.live.cash, self.live.hp, self.live.history.copy())
+        file = save(run_match([], limit=12)[:2], self.root)
+        raw = file.read_bytes()
+        with patch("emberhold.game.save") as writer:
+            self.live.key(pg.K_F2)
+            self.click(0)
+            a = self.live.active
+            a.draw()
+            self.assertFalse({"retry", "return", "reset", "start"} & {k for _, k in a.buttons})
+            for key in ("retry", "return", "reset", "start", "new", "mode_switch"):
+                a.action(key)
+            self.assertEqual((a.mode, len(a.history)), ("report", 2))
+            self.click("stats")
+            a.draw()
+            a.key(pg.K_LEFT)
+            a.key(pg.K_ESCAPE)
+            self.assertEqual(a.index, 0)
+            a.key(pg.K_SPACE)
+            a.update(0.2)
+            a.draw()
+            self.assertGreater(a.frame, 0)
+            self.click("skip")
+            a.key(pg.K_F2)
+            writer.assert_not_called()
+        self.assertIs(self.live.active, self.live)
+        self.assertEqual((self.live.frame, self.live.cash, self.live.hp, self.live.history), state)
+        self.assertEqual(file.read_bytes(), raw)
+
+    def test_same_terrain_fresh_start(self):
+        terrain = generate_map(1014)
+        save(run_match([], seed=1014, terrain=terrain, modifiers=roll_modifiers(1014)), self.root)
+        self.live.key(pg.K_F2)
+        self.click(0)
+        self.assertEqual(self.live.active.terrain, terrain)
+        self.click("challenge")
+        self.click("confirm")
+        self.assertEqual(self.live.terrain, terrain)
+        self.assertEqual(self.live.modifiers, roll_modifiers(1014))
+        self.assertEqual((self.live.history, self.live.undo, self.live.board), ([], [], {}))
+
+    def test_custom_terrain_replay_only(self):
+        terrain = generate_map(1000)
+        save(run_match([], seed=123, terrain=terrain), self.root)
+        self.live.key(pg.K_F2)
+        self.click(0)
+        a = self.live.active
+        self.assertEqual(a.terrain.rocks, terrain.rocks)
+        self.click("challenge")
+        self.assertTrue(a.error)
+        self.assertIsNone(a.target)
+        self.assertEqual(a.mode, "library")
