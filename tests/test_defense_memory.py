@@ -61,10 +61,12 @@ class DefenseMemoryTests(unittest.TestCase):
         self.assertFalse(g.history)
 
     def test_runner_tie_break(self):
-        history = run_match(
-            LAYOUTS["机枪"], terrain=generate_map(1014), seed=1014, modifiers=roll_modifiers(1014)
-        )
+        terrain = generate_map(1047)
+        mods = roll_modifiers(1047)
+        history = run_match(LAYOUTS["机枪"], terrain=terrain, seed=1047, modifiers=mods)
         third = history[2]
+        raw = plan(third.board, 2, third.hp, terrain=terrain, modifier=mods[2], seed=1047)
+        self.assertNotEqual(third.decision.team, raw.team)
         self.assertEqual(gates(third.decision.team), "南门")
-        self.assertEqual(gates(third.decision.rival), "北门、南门")
-        self.assertEqual([b.result.damage for b in history], [3, 6, 0, 4, 4, 12])
+        self.assertEqual(gates(third.decision.rival), "中门、南门")
+        self.assertEqual([b.result.damage for b in history], [3, 6, 0, 4, 9, 4])

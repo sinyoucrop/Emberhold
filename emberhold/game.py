@@ -6,7 +6,7 @@ import time
 
 import pygame as pg
 
-from .agent import describe, gates, plan
+from .agent import describe, gates, plan, tactics_tags
 from .analytics import build_wave_analytics, seek_tick_from_x
 from .art import (
     COLORS,
@@ -1140,10 +1140,13 @@ class Game:
             False,
             "right",
         )
-        # 展示实际运行的算法，不把生成后重复命中的编队算成新增推演。
+        # 展示实际运行的算法与本波采用的协同战术标签。
         strategy = "A* 寻路   /   束搜索"
         if d.genetic_count:
-            strategy += f"   /   遗传算法新增 {d.genetic_count} 队"
+            strategy += f"   /   遗传 +{d.genetic_count}"
+        tags = tactics_tags(d.team, spec)
+        if tags:
+            strategy += "   ·   " + "、".join(tags)
         txt(s, strategy, 766, 429, 14, TEAL, maxw=386)
         team = d.rival if self.alternate else d.team
         txt(
@@ -1462,7 +1465,10 @@ class Game:
                     "建筑与溅射",
                     "按 1–4 建造，5 出售，Z 撤销，H/R 看态势。迫击炮具备 1 格 50% 溅射伤害。",
                 ),
-                ("攻城决策", "A* 寻路，束搜索配兵，第 3 波起用遗传算法优化编队。"),
+                (
+                    "攻城决策",
+                    "A* 寻路、束搜索与遗传协同，支持分兵错峰防溅射与射程外等慢兵集结强冲。",
+                ),
                 ("回放控制", "空格暂停，方向键/点进度条跳转，战报按 Tab 看统计，F11 全屏。"),
             ]
             for j, (key, val) in enumerate(lines):

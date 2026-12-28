@@ -47,7 +47,7 @@ class RunnerTests(unittest.TestCase):
                 history = run_match(spec)
                 summary = summarize_match(history)
                 actual_pattern = [
-                    f"{b.result.damage}:" + "".join(str(k) for k, _ in b.decision.team)
+                    f"{b.result.damage}:" + "".join(str(item[0]) for item in b.decision.team)
                     for b in history
                 ]
                 self.assertEqual(summary.final_hp, expected_hp)
