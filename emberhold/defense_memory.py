@@ -18,7 +18,7 @@ def prefer_less_covered(decision: Decision, boards: Iterable[Board]) -> Decision
     """
     if decision.forecast != decision.alternative or decision.team == decision.rival:
         return decision
-    if [k for k, _ in decision.team] != [k for k, _ in decision.rival]:
+    if [item[0] for item in decision.team] != [item[0] for item in decision.rival]:
         return decision
 
     start = perf_counter()
@@ -28,8 +28,8 @@ def prefer_less_covered(decision: Decision, boards: Iterable[Board]) -> Decision
         return sum(
             waves
             for (pos, kind), waves in towers.items()
-            for _, path in team
-            for cell in path[:-1]
+            for item in team
+            for cell in item[1][:-1]
             if dist(pos, cell) <= TOWERS[kind].radius
         )
 

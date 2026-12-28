@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 from .config import (
     HP,
+    MAX_RALLY_WAIT_FACTOR,
     MORTAR_SPLASH_RADIUS,
     MORTAR_SPLASH_RATIO,
     TOWERS,
@@ -16,6 +17,7 @@ from .config import (
     Team,
     Tower,
     dist,
+    normalize_order,
 )
 from .modifiers import NONE_MODIFIER, WaveModifier
 from .terrain import CLASSIC_MAP, MapLayout
@@ -29,6 +31,9 @@ class Frame(NamedTuple):
     after: dict[int, tuple[Cell, int, int]]  # 移动后仍在场的单位及其位置、生命、剩余步数
     events: list[tuple[int, int]]  # 发生突破的单位编号及对应伤害
     damage: int  # 截至这一拍的累计损血，最多扣至炉心归零
+    before_steps: dict[int, int] | None = None  # 开火前在场单位的路径下标（避免 path.index）
+    waiting: frozenset[int] = frozenset()  # 本拍处于射程外集结等待状态的单位编号
+    pending_gates: frozenset[Cell] = frozenset()  # 尚未到达出生延迟拍数的入口集合
 
 
 @dataclass
@@ -44,22 +49,45 @@ class Result:
 class Soldier:
     """一名士兵的临时状态，每次推演都重新创建，路径本身是不可变元组。"""
 
-    left: int
+    step: int
     health: int
     index: int
     kind: int
     path: Route
+    delay: int = 0
+    rally: int = 0
+    rally_step: int | None = None
+    waiting: bool = False
+
+    @property
+    def left(self) -> int:
+        """剩余步数。到达炉心时恰好为 0。"""
+        return len(self.path) - 1 - self.step
 
     @property
     def position(self) -> Cell:
-        """从终点倒推当前位置。剩余 0 步时应恰好落在路径最后一格。"""
-        return self.path[-1 - self.left]
+        """当前所在格坐标。"""
+        return self.path[self.step]
 
-    def move(self, tick: int) -> None:
-        """重甲在奇数拍停步。幽影剩余一格时只走到炉心，避免越界。"""
+    def move(self, tick: int, *, hold_at_rally: bool = False) -> None:
+        """重甲在奇数拍停步；若处于未释放集结组则精确停在射程外安全格。"""
+        if hold_at_rally and self.rally_step is not None:
+            if self.step >= self.rally_step:
+                self.waiting = True
+                return
+            if self.kind == 1 and tick % 2:
+                self.waiting = False
+                return
+            stride = 2 if self.kind == 2 else 1
+            next_step = min(self.step + stride, self.rally_step)
+            self.step = next_step
+            self.waiting = self.step == self.rally_step
+            return
+        self.waiting = False
         if self.kind == 1 and tick % 2:
             return
-        self.left = max(0, self.left - (2 if self.kind == 2 else 1))
+        stride = 2 if self.kind == 2 else 1
+        self.step = min(len(self.path) - 1, self.step + stride)
 
 
 class Field:
@@ -163,23 +191,53 @@ class Field:
         )
         return sorted({p for p in candidates if p})
 
+    def rally_step(self, path: Route, kind: int) -> int | None:
+        """返回沿指定路线踏入敌塔射程前的最后安全格下标。
+
+        规则依据与边界条件：
+        - 幽影读取 _shadow_cover，地面兵种读取 cover。
+        - 若全路无塔覆盖，或入口格本身已在射程内（下标 0 即有火力），返回 None 表示无需停步集结。
+        """
+        cover = self._shadow_cover if kind == 2 else self.cover
+        for idx, cell in enumerate(path):
+            if cover.get(cell):
+                return None if idx == 0 else idx - 1
+        return None
+
     def simulate(self, team: Team, record: bool = False, hp: int = HP) -> Result:
-        """从第 0 拍开始执行开火、溅射、移动、结算。仅正式战斗需要保存回放。"""
-        live = [
-            Soldier(len(path) - 1, self.modifier.unit_health(k), j, k, path)
-            for j, (k, path) in enumerate(team)
-        ]
+        """从第 0 拍开始执行延迟入场、开火、溅射、集结放行、移动与结算。"""
+        live: list[Soldier] = []
+        for j, raw in enumerate(team):
+            order = normalize_order(raw)
+            r_step = self.rally_step(order.path, order.kind) if order.rally > 0 else None
+            live.append(
+                Soldier(
+                    step=0,
+                    health=self.modifier.unit_health(order.kind),
+                    index=j,
+                    kind=order.kind,
+                    path=order.path,
+                    delay=order.delay,
+                    rally=order.rally,
+                    rally_step=r_step,
+                )
+            )
+        released_groups: set[int] = set()
+        rally_wait_start: dict[int, int] = {}
+        max_rally_wait = self.terrain.spec.size * MAX_RALLY_WAIT_FACTOR
+
         damage = leaks = tick = 0
         frames: list[Frame] = []
         while live and damage < hp:
+            active = [u for u in live if tick >= u.delay]
             if record:
                 shots: list[tuple[Cell, int, int, bool]] = []
                 events: list[tuple[int, int]] = []
-                before = [(u.index, u.kind, u.position, u.health) for u in live]
-            # 同一拍内所有塔先于士兵行动。每个士兵只查一次覆盖表，
-            # 按塔号分组，避开逐塔扫描全场。目标优先级必须在每次命中后重新比较。
+                before = [(u.index, u.kind, u.position, u.health) for u in active]
+                before_steps = {u.index: u.step for u in active}
+            # 同一拍内所有塔先于士兵行动。仅在场单位进入射程检测与溅射判定。
             targets: dict[int, list[Soldier]] = {}
-            for unit in live:
+            for unit in active:
                 for idx in self._shadow_cover[unit.position]:
                     if tick % self.towers[idx][1].interval == 0:
                         targets.setdefault(idx, []).append(unit)
@@ -196,13 +254,14 @@ class Field:
                 target.health -= tower.damage
                 if record:
                     shots.append((pos, target.index, tower.damage, target.health <= 0))
-                # 迫击炮具备范围溅射：对距主目标曼哈顿距离 <= 1 的其余敌军造成半额伤害。
+                # 迫击炮具备范围溅射：对距主目标曼哈顿距离 <= 1 的其余在场敌军造成半额伤害。
                 if self.tower_kinds[idx] == 2:
                     splash = int(tower.damage * MORTAR_SPLASH_RATIO)
                     if splash > 0:
-                        for other in live:
+                        for other in active:
                             if (
                                 other is not target
+                                and other.health > 0
                                 and dist(other.position, target_pos) <= MORTAR_SPLASH_RADIUS
                             ):
                                 other.health -= splash
@@ -210,9 +269,43 @@ class Field:
                                     shots.append((pos, other.index, splash, other.health <= 0))
                 # 立即移除本轮阵亡单位，避免后续防塔浪费射击，也防止死兵继续移动。
                 live = [u for u in live if u.health > 0]
+                active = [u for u in active if u.health > 0]
+
+            # 判定射程外集结编组是否满足同步放行条件（防单兵空等、防奇偶拍脱节、防死锁）。
+            group_members: dict[int, list[Soldier]] = {}
+            for unit in live:
+                if (
+                    unit.rally > 0
+                    and unit.rally not in released_groups
+                    and unit.rally_step is not None
+                ):
+                    group_members.setdefault(unit.rally, []).append(unit)
+            for gid, members in group_members.items():
+                if len(members) <= 1:
+                    released_groups.add(gid)
+                    continue
+                all_ready = all(
+                    tick >= u.delay and u.step >= u.rally_step  # type: ignore[operator]
+                    for u in members
+                )
+                if all_ready:
+                    # 编组含重甲时仅在偶数拍同步释放，保证快慢单位同拍踏入火力网。
+                    has_heavy = any(u.kind == 1 for u in members)
+                    if not has_heavy or tick % 2 == 0:
+                        released_groups.add(gid)
+                elif gid in rally_wait_start and tick - rally_wait_start[gid] >= max_rally_wait:
+                    released_groups.add(gid)
+
             # 遍历副本，避免移除突破者时跳过队伍中的下一人。
-            for unit in live[:]:
-                unit.move(tick)
+            for unit in active[:]:
+                hold = (
+                    unit.rally > 0
+                    and unit.rally not in released_groups
+                    and unit.rally_step is not None
+                )
+                unit.move(tick, hold_at_rally=hold)
+                if unit.waiting and unit.rally not in rally_wait_start:
+                    rally_wait_start[unit.rally] = tick
                 if unit.left == 0:
                     hit = UNITS[unit.kind].damage
                     damage += hit
@@ -220,10 +313,24 @@ class Field:
                     if record:
                         events.append((unit.index, hit))
                     live.remove(unit)
+                    active.remove(unit)
                     if damage >= hp:
                         break
             if record:
-                after = {u.index: (u.position, u.health, u.left) for u in live}
-                frames.append(Frame(before, shots, after, events, min(damage, hp)))
+                after = {u.index: (u.position, u.health, u.left) for u in active}
+                waiting_ids = frozenset(u.index for u in active if u.waiting)
+                pending = frozenset(u.path[0] for u in live if tick < u.delay)
+                frames.append(
+                    Frame(
+                        before,
+                        shots,
+                        after,
+                        events,
+                        min(damage, hp),
+                        before_steps,
+                        waiting_ids,
+                        pending,
+                    )
+                )
             tick += 1
         return Result(min(damage, hp), leaks, frames)

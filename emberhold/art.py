@@ -1,5 +1,6 @@
 """地图与图标的绘制函数。坐标均基于 1200×808 的逻辑画布，窗口缩放由入口处理。"""
 
+import math
 import os
 import random
 from functools import lru_cache
@@ -397,6 +398,35 @@ def blast_ring(s, x, y, progress, scale: float = 1.0):
     dot(s, GOLD, (x, y), radius, 2)
     if radius > 12:
         dot(s, ORANGE, (x, y), radius - 5, 1)
+
+
+def rally_ring(s, x, y, phase: float, scale: float = 1.0):
+    """绘制射程外集结等待光环与菱形旗标，提示该单位正在等待队友同步强冲。"""
+    pulse = 1.0 + 0.18 * math.sin(phase * math.tau)
+    rad = max(9, round(15 * scale * pulse))
+    dot(s, CYAN, (x, y), rad, 2)
+    flag_y = y - max(10, round(15 * scale))
+    size = max(3, round(4 * scale))
+    poly(
+        s,
+        GOLD,
+        [
+            (x, flag_y - size),
+            (x + size, flag_y),
+            (x, flag_y + size),
+            (x - size, flag_y),
+        ],
+    )
+
+
+def pending_badge(s, x, y, scale: float = 1.0):
+    """在仍有延迟增援待入场的入口旁绘制琥珀色提示徽章。"""
+    dx = max(7, round(11 * scale))
+    dy = max(7, round(11 * scale))
+    rad = max(4, round(6 * scale))
+    dot(s, "#121a26", (x + dx, y - dy), rad + 1)
+    dot(s, GOLD, (x + dx, y - dy), rad, 2)
+    dot(s, ORANGE, (x + dx, y - dy), max(2, rad - 3))
 
 
 def background(terrain: MapLayout = CLASSIC_MAP):

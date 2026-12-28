@@ -160,7 +160,7 @@ def plan(
                 -result.damage,
                 -result.leaks,
                 -price(team, modifier),
-                sum(len(p) for _, p in team),
+                sum(len(item[1]) for item in team),
                 team,
             )
 
@@ -226,7 +226,7 @@ def plan(
         best = ranked[0][-1]
 
     # 复盘优先保持兵种不变，只比较路线。若已经走最短路，就与斥候队比较。
-    direct = tuple((kind, shortest) for kind, _ in best)
+    direct = tuple((item[0], shortest) for item in best)
     rival = direct if direct != best else base
     if rival == best:
         rival = min((r for team, r in pool.items() if team != best), default=pool[best])[-1]
@@ -252,12 +252,16 @@ def plan(
 def describe(team: Team) -> str:
     """按固定的兵种顺序统计人数，省略本波没有出现的兵种。"""
     return "  ".join(
-        f"{unit.name}×{n}" for k, unit in enumerate(UNITS) if (n := sum(t == k for t, _ in team))
+        f"{unit.name}×{n}"
+        for k, unit in enumerate(UNITS)
+        if (n := sum(item[0] == k for item in team))
     )
 
 
 def gates(team: Team, spec: MapSpec = CLASSIC_SPEC) -> str:
     """同一入口可能派出多名单位，战报只列一次入口名称。"""
     return "、".join(
-        spec.gate_names[i] for i, g in enumerate(spec.gates) if any(p[0] == g for _, p in team)
+        spec.gate_names[i]
+        for i, g in enumerate(spec.gates)
+        if any(item[1][0] == g for item in team)
     )

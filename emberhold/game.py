@@ -39,8 +39,10 @@ from .art import (
     heat_tile,
     jammed_badge,
     ln,
+    pending_badge,
     poly,
     portal,
+    rally_ring,
     rect,
     tower,
     txt,
@@ -575,7 +577,7 @@ class Game:
         tip_len = max(5, round(7 * m.scale))
         back_len = max(3, round(4 * m.scale))
         wing_len = max(4, round(6 * m.scale))
-        for path in sorted(set(p for k, p in team)):
+        for path in sorted(set(item[1] for item in team)):
             points = [center(p, m) for p in path]
             pg.draw.lines(s, "#11222b", False, points, max(5, round(7 * m.scale)))
             pg.draw.lines(s, color, False, points, max(2, round(3 * m.scale)))
@@ -758,18 +760,30 @@ class Game:
                 txt(s, m_text, x + 13, 784, 15, MUTED)
 
     def animate(self):
-        """根据整数拍取快照，再用小数部分绘制开火、移动、击杀和扣血。"""
+        """根据整数拍取快照，再用小数部分绘制开火、等待、移动、击杀和扣血。"""
         s = self.s
         m = self.metrics
         scale = m.scale
         b = self.battle
         t = int(self.frame)
         f = self.frame - t
-        before, shots, after, events, lost = b.result.frames[t]
-        # 多名敌军可能重叠，用身后的渐短线段指示前进方向。
+        frame = b.result.frames[t]
+        before = frame.before
+        shots = frame.shots
+        after = frame.after
+        events = frame.events
+        before_steps = frame.before_steps or {}
+        waiting_ids = frame.waiting
+        pending_gates = frame.pending_gates
+
+        for gate in pending_gates:
+            gx, gy = center(gate, m)
+            pending_badge(s, gx, gy, scale=scale)
+
+        # 多名敌军可能经过相同路段，用身后的渐短线段指示前进方向。
         for i, k, p, _ in before:
             path = b.decision.team[i][1]
-            j = path.index(p)
+            j = before_steps.get(i, path.index(p))
             for n in range(1, min(4, j) + 1):
                 a, c = center(path[j - n], m)
                 u, v = center(path[j - n + 1], m)
@@ -801,14 +815,14 @@ class Game:
                         (x + math.cos(n) * f * 35 * scale, y + math.sin(n) * f * 35 * scale),
                         2,
                     )
-        # 前 24% 时间表现塔开火，其余时间沿实际路径插值，幽影也要经过中间一格。
-        stacks = {}
+        # 前 24% 时间表现塔开火，其余时间沿显式步数插值，支持原地集结等待且无 path.index 偏差。
+        stacks: dict[tuple[int, int], list[tuple[int, int, int, bool]]] = {}
         for i, k, p, hp in before:
             if f > 0.24:
                 if i not in after and not any(j == i for j, v in events):
                     continue
                 path = b.decision.team[i][1]
-                idx = path.index(p)
+                idx = before_steps.get(i, path.index(p))
                 end = len(path) - 1 - (after[i][2] if i in after else 0)
                 m_idx = idx + (end - idx) * min(1, (f - 0.24) / 0.67)
                 j = min(int(m_idx), end)
@@ -821,16 +835,46 @@ class Game:
                     hp = after[i][1]
             else:
                 x, y = center(p, m)
-            stacks.setdefault((round(x), round(y)), []).append((k, hp))
-        # 同一像素位置只显示血量最低者，并用角标标出该处总人数。
+            stacks.setdefault((round(x), round(y)), []).append((i, k, hp, i in waiting_ids))
+
+        # 同格有多名单位时在格内做轻量视觉散开；超过 4 名时用角标显示总人数。
         enemy_r = max(11, round(17 * scale))
         bar_w = max(20, round(28 * scale))
         bar_y_off = max(13, round(18 * scale))
         badge_x = max(8, round(12 * scale))
         badge_y = max(6, round(8 * scale))
         badge_r = max(7, round(9 * scale))
+        spread = max(4, round(6 * scale))
+        spread_offsets = {
+            2: ((-spread, -spread // 2), (spread, spread // 2)),
+            3: ((0, -spread), (-spread, spread // 2), (spread, spread // 2)),
+            4: ((-spread, -spread), (spread, -spread), (-spread, spread), (spread, spread)),
+        }
         for (x, y), units in stacks.items():
-            k, hp = min(units, key=lambda u: u[1])
+            any_waiting = any(w_flag for _, _, _, w_flag in units)
+            if any_waiting:
+                rally_ring(s, x, y, f, scale=scale)
+            if len(units) in spread_offsets:
+                sub_r = max(9, round(enemy_r * 0.78))
+                sub_bar_w = max(14, round(bar_w * 0.72))
+                sub_bar_y = max(10, round(bar_y_off * 0.76))
+                for (dx, dy), (_, k, hp, _) in zip(spread_offsets[len(units)], units):
+                    ux, uy = x + dx, y + dy
+                    enemy(s, ux, uy, k, sub_r)
+                    rect(s, "#0a121b", (ux - sub_bar_w // 2, uy - sub_bar_y, sub_bar_w, 3), 1)
+                    rect(
+                        s,
+                        ENEMY[k],
+                        (
+                            ux - sub_bar_w // 2,
+                            uy - sub_bar_y,
+                            max(1, int(sub_bar_w * hp / UNITS[k].health)),
+                            3,
+                        ),
+                        1,
+                    )
+                continue
+            _, k, hp, _ = min(units, key=lambda u: u[2])
             enemy(s, x, y, k, enemy_r)
             if len(units) > 1:
                 dot(s, "#111b29", (x + badge_x, y + badge_y), badge_r)
@@ -1047,7 +1091,16 @@ class Game:
                 )
             for i, value in frames[tick].events:
                 text.insert(0, f"{UNITS[d.team[i][0]].name}突破   炉心 −{value}")
-            for j, line in enumerate(text[:5] or ["敌军行进中…"]):
+            idle_msg = (
+                "敌军正在射程外集结待命…"
+                if frames[tick].waiting
+                else (
+                    "敌军分批入场中…"
+                    if frames[tick].pending_gates and not frames[tick].before
+                    else "敌军行进中…"
+                )
+            )
+            for j, line in enumerate(text[:5] or [idle_msg]):
                 txt(s, line, 766, 404 + 29 * j, 15, MUTED if not text else INK, maxw=388)
             self.btn(764, 563, 185, 47, "上一拍    ←", "left")
             self.btn(961, 563, 195, 47, "下一拍    →", "right")
@@ -1110,7 +1163,7 @@ class Game:
         diff = d.forecast - d.alternative
         why = "两案伤害相同，切换路线可比较进攻路径。"
         if diff:
-            same_order = tuple(k for k, _ in d.team) == tuple(k for k, _ in d.rival)
+            same_order = tuple(item[0] for item in d.team) == tuple(item[0] for item in d.rival)
             reason = "改换路线" if same_order else "调整进攻方案"
             why = f"{reason}后，多打掉 {diff} 点炉心生命。"
         if d.forecast == 0:

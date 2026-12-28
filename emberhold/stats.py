@@ -93,7 +93,8 @@ def summarize_wave(battle: Battle, wave: int) -> WaveSummary:
     gate_index = {gate: idx for idx, gate in enumerate(spec.gates)}
     seen_gates: set[int] = set()
     unit_counts = {unit.name: 0 for unit in UNITS}
-    for kind, path in battle.decision.team:
+    for item in battle.decision.team:
+        kind, path = item[0], item[1]
         if type(kind) is not int or not 0 <= kind < len(UNITS):
             raise ValueError(f"第 {wave_no} 波包含未知兵种编号: {kind!r}")
         if not path or path[0] not in gate_index:

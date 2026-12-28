@@ -142,7 +142,7 @@ def evaluate_layout(
         out = Field(board, terrain=terrain, modifier=mod).simulate(d.team, True, hp)
         assert out.damage == d.forecast and d.forecast >= d.alternative
         # 记录本波损血和兵种编号，便于定位某一波的难度变化。
-        pattern.append(f"{out.damage}:" + "".join(str(k) for k, p in d.team))
+        pattern.append(f"{out.damage}:" + "".join(str(item[0]) for item in d.team))
         hp -= out.damage
         if not hp:
             break

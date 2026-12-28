@@ -1,11 +1,14 @@
 """建造和行军的合法性检查。任何试放都不会直接扣除玩家金币。"""
 
 from .config import (
+    MAX_RALLY_GROUPS,
+    MAX_SPAWN_DELAY,
     TOWERS,
     Board,
     Cell,
     Team,
     dist,
+    normalize_order,
 )
 from .modifiers import NONE_MODIFIER, WaveModifier
 from .terrain import CLASSIC_MAP, MapLayout, check_connectivity
@@ -66,7 +69,7 @@ def build_error(
 
 def price(team: Team, modifier: WaveModifier = NONE_MODIFIER) -> int:
     """按实际兵种与当前波次词条重新计价，不依赖智能体提供的总价。"""
-    return sum(modifier.unit_cost(k) for k, _ in team)
+    return sum(modifier.unit_cost(normalize_order(item).kind) for item in team)
 
 
 def validate(
@@ -76,19 +79,26 @@ def validate(
     terrain: MapLayout = CLASSIC_MAP,
     modifier: WaveModifier = NONE_MODIFIER,
 ) -> None:
-    """核验编队。内部波次从 0 开始，幽影在 w >= 2 解锁且可穿行路障格。"""
+    """核验编队。内部波次从 0 开始，幽影在 w >= 2 解锁且可穿行路障格。
+
+    同时校验每个单位的出生延迟（delay ∈ [0, MAX_SPAWN_DELAY]）与集结编组号
+    （rally ∈ [0, MAX_RALLY_GROUPS]），拒绝 bool 冒充整数。
+    """
     spec = terrain.spec
     if not 0 <= w < len(spec.budget) or not team:
         raise ValueError("波次无效或编队为空")
     ground_cells = terrain.ground - set(board)
     shadow_cells = terrain.ground - {cell for cell, kind in board.items() if kind != 3}
-    for k, path in team:
-        if (
-            k not in range(2 + (w >= 2))
-            or not path
-            or path[0] not in spec.gates
-            or path[-1] != spec.core
-        ):
+    for raw in team:
+        order = normalize_order(raw)
+        k, path, delay, rally = order
+        if type(k) is not int or k not in range(2 + (w >= 2)):
+            raise ValueError("兵种未解锁或编号无效")
+        if type(delay) is not int or not 0 <= delay <= MAX_SPAWN_DELAY:
+            raise ValueError(f"出生延迟超出范围 [0, {MAX_SPAWN_DELAY}]: {delay!r}")
+        if type(rally) is not int or not 0 <= rally <= MAX_RALLY_GROUPS:
+            raise ValueError(f"集结编组号超出范围 [0, {MAX_RALLY_GROUPS}]: {rally!r}")
+        if not path or path[0] not in spec.gates or path[-1] != spec.core:
             raise ValueError("兵种未解锁或路线端点无效")
         allowed = shadow_cells if k == 2 else ground_cells
         # 幽影可穿行路障且一拍可走两步，但路径仍须逐格四邻连续、不得穿岩石或攻击塔。

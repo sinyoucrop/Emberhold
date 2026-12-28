@@ -314,7 +314,7 @@ def evaluate_layouts(
         )
         summary = summarize_match(history)
         pattern = tuple(
-            f"{battle.result.damage}:" + "".join(str(k) for k, _ in battle.decision.team)
+            f"{battle.result.damage}:" + "".join(str(item[0]) for item in battle.decision.team)
             for battle in history
         )
         saved_path = str(save(history, output_dir)) if output_dir is not None else None
