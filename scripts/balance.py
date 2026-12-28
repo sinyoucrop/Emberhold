@@ -1,12 +1,14 @@
 """按固定顺序购买建筑，比较不同布防在六波内的表现。"""
 
+import argparse
+
 from emberhold.agent import plan
-from emberhold.config import BUDGET, HP, INCOME, START, TOWERS
+from emberhold.config import HP, TOWERS
 from emberhold.defense_memory import prefer_less_covered
 from emberhold.modifiers import NONE_MODIFIER, WaveModifier
 from emberhold.rules import build_error
 from emberhold.simulation import Field
-from emberhold.terrain import CLASSIC_MAP, MapLayout
+from emberhold.terrain import CITADEL_MAP, CLASSIC_MAP, MapLayout
 
 # 每个三元组依次为建筑编号、列、行。编号从 0 开始，对应配置表中的顺序。
 # 所有坐标均位于炉心 2 格禁建护域之外。
@@ -31,6 +33,81 @@ LAYOUTS = {
     "混合": [(1, 12, 6), (0, 13, 9), (0, 13, 7), (2, 10, 8), (1, 12, 10), (2, 13, 5), (0, 11, 9)],
 }
 
+# 「余烬中庭」（21×21 中心炉心，四面四门）的代表性布防方案。
+CITADEL_LAYOUTS = {
+    "空地": [],
+    "四面均衡": [
+        (1, 8, 8),
+        (1, 12, 8),
+        (1, 12, 12),
+        (1, 8, 12),
+        (2, 10, 7),
+        (2, 13, 10),
+        (2, 10, 13),
+        (2, 7, 10),
+        (0, 9, 7),
+        (0, 13, 9),
+        (0, 11, 13),
+        (0, 7, 11),
+    ],
+    "内环机枪": [
+        (0, 10, 7),
+        (0, 13, 10),
+        (0, 10, 13),
+        (0, 7, 10),
+        (0, 8, 8),
+        (0, 12, 8),
+        (0, 12, 12),
+        (0, 8, 12),
+        (0, 9, 7),
+        (0, 13, 9),
+        (0, 11, 13),
+        (0, 7, 11),
+        (0, 11, 7),
+        (0, 7, 9),
+    ],
+    "四隅狙击": [
+        (1, 8, 8),
+        (1, 12, 8),
+        (1, 12, 12),
+        (1, 8, 12),
+        (1, 10, 7),
+        (1, 13, 10),
+        (1, 10, 13),
+        (1, 7, 10),
+        (1, 8, 6),
+        (1, 14, 8),
+        (1, 12, 14),
+    ],
+    "四门火炮": [
+        (2, 10, 7),
+        (2, 13, 10),
+        (2, 10, 13),
+        (2, 7, 10),
+        (2, 8, 8),
+        (2, 12, 8),
+        (2, 12, 12),
+        (2, 8, 12),
+        (2, 8, 6),
+    ],
+    "路障导流": [
+        (3, 10, 7),
+        (3, 13, 10),
+        (3, 10, 13),
+        (3, 7, 10),
+        (1, 8, 8),
+        (1, 12, 8),
+        (1, 12, 12),
+        (1, 8, 12),
+        (2, 9, 7),
+        (2, 13, 9),
+        (0, 11, 13),
+        (0, 7, 11),
+        (1, 11, 7),
+        (1, 7, 9),
+    ],
+}
+
 
 def evaluate_layout(
     spec,
@@ -40,13 +117,14 @@ def evaluate_layout(
     seed: int | None = None,
 ):
     """返回终局剩余生命和逐波摘要。只复制购买队列，原始布防可重复使用。"""
+    map_spec = terrain.spec
     board = {}
-    cash = START
+    cash = map_spec.start_cash
     hp = HP
     queue = list(spec)
     pattern = []
     past_boards = []
-    for w in range(len(BUDGET)):
+    for w in range(len(map_spec.budget)):
         mod = modifiers[w] if modifiers is not None else NONE_MODIFIER
         # 买不起下一件就存钱，不能跳过它购买后面的建筑。
         while queue and cash >= TOWERS[queue[0][0]].cost:
@@ -68,10 +146,26 @@ def evaluate_layout(
         hp -= out.damage
         if not hp:
             break
-        cash += INCOME + mod.bonus_income
+        cash += map_spec.income + mod.effective_bonus_income(map_spec)
     return hp, pattern
 
 
 if __name__ == "__main__":
-    for name, spec in LAYOUTS.items():
-        print(name, *evaluate_layout(spec))
+    parser = argparse.ArgumentParser(description="运行预设布防的六波平衡回归。")
+    parser.add_argument(
+        "--map",
+        choices=("pass", "citadel", "all"),
+        default="pass",
+        help="选择评测地图：pass（灰壁关隘，默认）、citadel（余烬中庭）或 all。",
+    )
+    args = parser.parse_args()
+    if args.map in ("pass", "all"):
+        if args.map == "all":
+            print("== 灰壁关隘 (16×16) ==")
+        for name, spec in LAYOUTS.items():
+            print(name, *evaluate_layout(spec, terrain=CLASSIC_MAP))
+    if args.map in ("citadel", "all"):
+        if args.map == "all":
+            print("== 余烬中庭 (21×21) ==")
+        for name, spec in CITADEL_LAYOUTS.items():
+            print(name, *evaluate_layout(spec, terrain=CITADEL_MAP))

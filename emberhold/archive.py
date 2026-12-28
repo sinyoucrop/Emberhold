@@ -5,11 +5,27 @@ from pathlib import Path
 
 import pygame as pg
 
-from .art import BG, EDGE, GOLD, INK, MUTED, PANEL, RED, TEAL, H, W, background, emblem, rect, txt
-from .config import BUDGET, HP
+from .art import (
+    BG,
+    EDGE,
+    GOLD,
+    INK,
+    MUTED,
+    PANEL,
+    RED,
+    TEAL,
+    H,
+    W,
+    background,
+    emblem,
+    grid_metrics,
+    rect,
+    txt,
+)
+from .config import ALL_MAP_SPECS, BUDGET, HP, get_map_spec
 from .game import Game
 from .reports import Battle, load, report_folder
-from .terrain import CLASSIC_MAP, build_map, generate_map
+from .terrain import build_map, default_map, generate_map
 
 PAGE_SIZE = 6
 DIGITS = {pg.K_0 + i: str(i) for i in range(10)}
@@ -71,6 +87,8 @@ class Archive(Game):
         self.digits = ""
         self.error = ""
         self.target: tuple[bool, int | None] | None = None
+        self.target_map: str = live.map_key
+        self.seed_map: str = live.map_key
         try:
             self.files = sorted(
                 (p for p in folder.glob("*.json") if p.is_file() and not p.is_symlink()),
@@ -96,31 +114,40 @@ class Archive(Game):
             self.rows.append((file, history))
 
     def _open(self, history: list[Battle]):
-        """按存档岩石重建底图，保留原始词条和帧，不从种子推测旧版地形。"""
+        """按存档地图与岩石重建底图，保留原始词条和帧，不从种子推测旧版地形。"""
         first, last = history[0], history[-1]
+        spec = get_map_spec(first.map_key)
         self.history = history
         self.hp = last.hp - last.result.damage
         self.seed = first.seed
+        self.map_key = spec.key
         self.classic = first.rocks is None
-        self.terrain = CLASSIC_MAP if self.classic else build_map(first.rocks, seed=self.seed)
+        self.terrain = (
+            default_map(spec) if self.classic else build_map(first.rocks, seed=self.seed, spec=spec)
+        )
+        self.metrics = grid_metrics(spec.size)
         self.bg = background(self.terrain)
         self.report(len(history) - 1)
 
     def _challenge(self, *, typed: bool = False):
         """先验证当前生成器能否还原地形。失败时保留原局，旧版自定义地图仍可查看。"""
+        map_key = self.seed_map if typed else self.map_key
+        spec = get_map_spec(map_key)
         if not typed and self.classic:
             self.target = (True, None)
+            self.target_map = spec.key
             return
         seed = int(self.digits) if typed else self.seed
         if seed is not None:
             try:
-                terrain = generate_map(seed)
+                terrain = generate_map(seed, spec=spec)
             except ValueError:
                 self.error = "此种子无法生成合法地图"
                 self.mode = "library"
                 return
             if typed or terrain.rocks == self.terrain.rocks:
                 self.target = (False, seed)
+                self.target_map = spec.key
                 return
         self.error = "此战报的地图无法用当前种子还原，仅支持回放"
         self.mode = "library"
@@ -136,7 +163,7 @@ class Archive(Game):
                 self.target = None
             elif a == "confirm":
                 classic, seed = self.target
-                self.live.reset(classic=classic, seed=seed)
+                self.live.reset(classic=classic, seed=seed, map_key=self.target_map)
                 self.live.archive = None
             return
         if self.modal:
@@ -149,6 +176,9 @@ class Archive(Game):
             self.error = ""
             if a in ("older", "newer"):
                 self._page(self.page + (1 if a == "older" else -1))
+            elif a == "toggle_seed_map":
+                keys = [spec.key for spec in ALL_MAP_SPECS]
+                self.seed_map = keys[(keys.index(self.seed_map) + 1) % len(keys)]
             elif isinstance(a, int) and 0 <= a < len(self.rows) and self.rows[a][1]:
                 self._open(self.rows[a][1])
             elif a == "seed" and self.digits:
@@ -224,11 +254,11 @@ class Archive(Game):
             if self.end and self.index == len(self.history) - 1:
                 rect(self.s, PANEL, (758, 630, 402, 44))
                 title = (
-                    "经典图"
+                    f"{self.spec.name}·经典"
                     if self.classic
-                    else f"随机 #{self.seed}"
+                    else f"{self.spec.name} #{self.seed}"
                     if self.seed is not None
-                    else "自定义图"
+                    else f"{self.spec.name}·自定义"
                 )
                 txt(self.s, f"{title}    ·    历史战报", 960, 652, 16, GOLD, True, "center", 382)
             self.btn(744, 718, 192, 66, "返回当前对局", "close")
@@ -251,7 +281,12 @@ class Archive(Game):
             shade.fill((4, 10, 17, 205))
             self.s.blit(shade, (0, 0))
             rect(self.s, PANEL, (309, 275, 582, 258), 18)
-            name = "经典图" if self.target[0] else f"地图 #{self.target[1]}"
+            target_spec = get_map_spec(self.target_map)
+            name = (
+                f"{target_spec.name}（经典图）"
+                if self.target[0]
+                else f"{target_spec.name} #{self.target[1]}"
+            )
             txt(self.s, f"在{name}开始新局？", 600, 337, 25, INK, True, "center")
             txt(
                 self.s,
@@ -295,14 +330,15 @@ class Archive(Game):
                 txt(s, "文件损坏或版本不兼容", 355, y + 32, 16, RED)
                 continue
             first, last = history[0], history[-1]
+            spec = get_map_spec(first.map_key)
             name = (
-                "经典图"
+                f"{spec.name}·经典"
                 if first.rocks is None
-                else "自定义"
+                else f"{spec.name}·自定义"
                 if first.seed is None
-                else f"随机 #{first.seed}"
+                else f"{spec.name} #{first.seed}"
             )
-            txt(s, name, 355, y + 32, 17, GOLD, True, maxw=170)
+            txt(s, name, 355, y + 32, 17, GOLD, True, maxw=185)
             hp = last.hp - last.result.damage
             result = "失守" if not hp else "通关" if len(history) == len(BUDGET) else "未完"
             txt(
@@ -339,6 +375,8 @@ class Archive(Game):
         rect(s, PANEL, (44, 676, 1112, 94), 12)
         txt(s, "种子挑战", 68, 711, 21, INK, True)
         txt(s, "直接键入数字，按退格键修改。", 68, 741, 15, MUTED)
+        seed_spec = get_map_spec(self.seed_map)
+        self.btn(390, 698, 176, 50, f"地图：{seed_spec.name}", "toggle_seed_map", n=15)
         rect(s, BG, (582, 698, 341, 50), 8)
         txt(
             s,

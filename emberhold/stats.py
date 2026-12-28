@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .config import BUDGET, GATE_NAMES, GATES, TOWERS, UNITS, Cell
+from .config import BUDGET, TOWERS, UNITS, Cell, get_map_spec
 from .modifiers import get_modifier
 from .reports import Battle
 from .rules import price
@@ -74,7 +74,8 @@ def summarize_wave(battle: Battle, wave: int) -> WaveSummary:
     - gates 按 GATES 固定顺序去重；unit_counts 包含全部已配置兵种（未出场记 0）。
     - 输入波次索引、生命/伤害范围、建筑或兵种编号、入口坐标或开火坐标非法时抛出 ValueError。
     """
-    if type(wave) is not int or not 0 <= wave < len(BUDGET):
+    spec = get_map_spec(battle.map_key)
+    if type(wave) is not int or not 0 <= wave < len(spec.budget):
         raise ValueError(f"波次索引无效: {wave!r}")
     wave_no = wave + 1
     if type(battle.hp) is not int or battle.hp <= 0:
@@ -89,7 +90,7 @@ def summarize_wave(battle: Battle, wave: int) -> WaveSummary:
             raise ValueError(f"第 {wave_no} 波建筑 {cell} 编号无效: {kind!r}")
         tower_stats[cell] = TowerStat(cell, kind, TOWERS[kind].name, 0, 0, 0)
 
-    gate_index = {gate: idx for idx, gate in enumerate(GATES)}
+    gate_index = {gate: idx for idx, gate in enumerate(spec.gates)}
     seen_gates: set[int] = set()
     unit_counts = {unit.name: 0 for unit in UNITS}
     for kind, path in battle.decision.team:
@@ -126,8 +127,8 @@ def summarize_wave(battle: Battle, wave: int) -> WaveSummary:
         leaks=battle.result.leaks,
         ticks=len(battle.result.frames),
         cost=price(battle.decision.team, mod),
-        budget=mod.effective_budget(wave),
-        gates=tuple(GATE_NAMES[idx] for idx in sorted(seen_gates)),
+        budget=mod.effective_budget(wave, spec.budget),
+        gates=tuple(spec.gate_names[idx] for idx in sorted(seen_gates)),
         unit_counts=unit_counts,
         evaluated=battle.decision.count,
         ms=battle.decision.ms,

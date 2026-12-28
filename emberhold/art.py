@@ -4,10 +4,11 @@ import os
 import random
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 import pygame as pg
 
-from .config import CORE, GATES, N
+from .config import CLASSIC_SPEC, Cell, MapSpec, N
 from .terrain import CLASSIC_MAP, MapLayout
 
 # 防御建筑和敌军颜色的顺序分别对应配置表中的建筑编号与兵种编号。
@@ -26,13 +27,64 @@ COLORS = [TEAL, CYAN, GOLD, "#b3bfce"]
 ENEMY = [ORANGE, RED, VIOLET]
 HEAT_COLORS = ("#3b5368", TEAL, GOLD, ORANGE, "#ff5c72")
 W, H = 1200, 808
-# X、Y 是地图左上角的像素偏移，S 是单格边长。
+# X、Y 是 16×16 经典地图左上角的像素偏移，S 是默认单格边长，地图槽固定为 640×640。
 X, Y, S = 64, 106, 40
+MAP_SPAN = S * N
 
 
-def center(p):
+class GridMetrics(NamedTuple):
+    """按地图边长自适应计算的棋盘像素几何参数。"""
+
+    size: int
+    x: int
+    y: int
+    cell: int
+
+    @property
+    def half(self) -> int:
+        """单格半边长（用于从格心推导矩形左上角）。"""
+        return self.cell // 2
+
+    @property
+    def scale(self) -> float:
+        """相对 16×16 经典单格（40px）的等比缩放系数。"""
+        return self.cell / S
+
+
+@lru_cache(16)
+def grid_metrics(size: int = N) -> GridMetrics:
+    """将任意边长棋盘居中适配到 640×640 地图槽内，16×16 与既有坐标逐像素一致。"""
+    cell = MAP_SPAN // size
+    span = cell * size
+    margin = (MAP_SPAN - span) // 2
+    return GridMetrics(size=size, x=X + margin, y=Y + margin, cell=cell)
+
+
+def center(p: Cell, metrics: GridMetrics | None = None) -> tuple[int, int]:
     """把逻辑格坐标转换为格子中心的像素坐标，供图标与弹道共用。"""
-    return X + S * p[0] + S // 2, Y + S * p[1] + S // 2
+    if metrics is None:
+        return X + S * p[0] + S // 2, Y + S * p[1] + S // 2
+    return (
+        metrics.x + metrics.cell * p[0] + metrics.cell // 2,
+        metrics.y + metrics.cell * p[1] + metrics.cell // 2,
+    )
+
+
+def gate_direction(gate: Cell, spec: MapSpec = CLASSIC_SPEC) -> str:
+    """根据入口所在棋盘边界确定传送门箭头朝向（指向战场内侧）。"""
+    gx, gy = gate
+    if gx == 0:
+        return "right"
+    if gx == spec.size - 1:
+        return "left"
+    if gy == 0:
+        return "down"
+    if gy == spec.size - 1:
+        return "up"
+    dx, dy = spec.core[0] - gx, spec.core[1] - gy
+    if abs(dx) >= abs(dy):
+        return "right" if dx >= 0 else "left"
+    return "down" if dy >= 0 else "up"
 
 
 def rect(s, c, r, rad=0, b=0):
@@ -106,29 +158,36 @@ def glow(s, x, y, r, c, alpha=110):
     s.blit(haze(r, c, alpha), (x - r, y - r))
 
 
-@lru_cache(16)
-def heat_tile(level, show_blindspot=True):
+@lru_cache(48)
+def heat_tile(level, show_blindspot=True, cell_size=S):
     """生成并缓存火力热力图单格贴图。level=0 为盲区提示，1–4 对应由低到高火力档位。"""
-    tile = pg.Surface((S - 1, S - 1), pg.SRCALPHA)
+    size = cell_size - 1
+    tile = pg.Surface((size, size), pg.SRCALPHA)
+    rad = max(2, round(4 * cell_size / S))
     if level == 0:
         if show_blindspot:
-            rect(tile, (255, 112, 122, 16), (0, 0, S - 1, S - 1), 4)
-            ln(tile, (153, 175, 192, 42), (9, 29), (29, 9), 1)
-            ln(tile, (153, 175, 192, 28), (16, 32), (32, 16), 1)
+            rect(tile, (255, 112, 122, 16), (0, 0, size, size), rad)
+            p1 = round(9 * cell_size / S)
+            p2 = round(29 * cell_size / S)
+            p3 = round(16 * cell_size / S)
+            p4 = round(32 * cell_size / S)
+            ln(tile, (153, 175, 192, 42), (p1, p2), (p2, p1), 1)
+            ln(tile, (153, 175, 192, 28), (p3, p4), (p4, p3), 1)
         return tile
     alphas = (0, 56, 76, 98, 126)
     borders = (0, 84, 110, 138, 170)
     rgb = pg.Color(HEAT_COLORS[level])[:3]
-    rect(tile, (*rgb, alphas[level]), (0, 0, S - 1, S - 1), 4)
-    rect(tile, (*rgb, borders[level]), (0, 0, S - 1, S - 1), 4, 1)
+    rect(tile, (*rgb, alphas[level]), (0, 0, size, size), rad)
+    rect(tile, (*rgb, borders[level]), (0, 0, size, size), rad, 1)
     return tile
 
 
-def dashed_route(s, path, color, highlight=False):
+def dashed_route(s, path, color, highlight=False, metrics: GridMetrics | None = None):
     """用虚线段和轻量方向箭头绘制布防阶段的避火预览路线，与战报实线区分。"""
     if len(path) < 2:
         return
-    points = [center(p) for p in path]
+    step_px = metrics.cell if metrics is not None else S
+    points = [center(p, metrics) for p in path]
     width = 3 if highlight else 2
     for idx, (a, b) in enumerate(zip(points, points[1:])):
         ax, ay = a
@@ -141,16 +200,18 @@ def dashed_route(s, path, color, highlight=False):
             ln(s, "#0c141e", p1, p2, width + 2)
             ln(s, color, p1, p2, width)
         if idx % 3 == 1:
-            ux, uy = dx // S, dy // S
+            ux, uy = dx // step_px, dy // step_px
             mx, my = (ax + bx) // 2, (ay + by) // 2
-            size = 6 if highlight else 5
+            size = max(4, round((6 if highlight else 5) * step_px / S))
+            wing = max(3, round(4 * step_px / S))
+            tail = max(2, round(3 * step_px / S))
             poly(
                 s,
                 color,
                 [
                     (mx + ux * size, my + uy * size),
-                    (mx - ux * 3 + uy * 4, my - uy * 3 + ux * 4),
-                    (mx - ux * 3 - uy * 4, my - uy * 3 - ux * 4),
+                    (mx - ux * tail + uy * wing, my - uy * tail + ux * wing),
+                    (mx - ux * tail - uy * wing, my - uy * tail - ux * wing),
                 ],
             )
 
@@ -192,9 +253,9 @@ def gem(s, x, y):
     a("#ffe59c", (0, -11), (7, -1), (0, 9), (-7, -1))
 
 
-def rock(s, x, y, rand):
+def rock(s, x, y, rand, scale=1.0):
     """组合石块切面和矿脉，随机变化只影响外观。"""
-    a, o = art(s, x, y, rand.randint(17, 21))
+    a, o = art(s, x, y, max(10, round(rand.randint(17, 21) * scale)))
     a("#0d1720", (-19, 9), (-10, -7), (10, -8), (19, 9), (11, 16), (-9, 16))
     a("#526070", (-17, 7), (-13, -8), (-3, -15), (9, -11), (16, 5), (6, 12), (-8, 12))
     a("#70808b", (-13, -8), (-3, -15), (9, -11), (-2, -5))
@@ -206,19 +267,36 @@ def rock(s, x, y, rand):
         a("#c48757", (-13, -7), (-7, -9), (-9, -4), (-6, -1), (-11, -4))
 
 
-def portal(s, x, y, n):
-    """绘制向右的入口箭头，入口编号按地图中自上而下的顺序传入。"""
-    a, o = art(s, x, y, 20)
-    a("#603932", (-18, -17), (5, -17), (18, 0), (5, 17), (-18, 17))
-    a("#361f28", (-15, -14), (4, -14), (15, 0), (4, 14), (-15, 14))
-    a(ORANGE, (-16, -16), (-12, -16), (-12, 16), (-16, 16))
-    a(ORANGE, (-5, -10), (1, -10), (10, 0), (1, 10), (-5, 10), (4, 0))
-    a("#ffca8c", (-10, -6), (-6, -6), (-1, 0), (-6, 6), (-10, 6), (-5, 0))
+def _orient(pts, direction: str):
+    """将默认朝右的局部坐标按传送门方向旋转至四面边界。"""
+    if direction == "left":
+        return tuple((-px, py) for px, py in pts)
+    if direction == "down":
+        return tuple((-py, px) for px, py in pts)
+    if direction == "up":
+        return tuple((py, -px) for px, py in pts)
+    return pts
 
 
-def core(s, x, y):
+def portal(s, x, y, n, *, direction: str = "right", r: int = 20):
+    """绘制指向战场内侧的入口箭头，支持四面任意入口朝向与格长缩放。"""
+    a, _ = art(s, x, y, r)
+    a("#603932", *_orient(((-18, -17), (5, -17), (18, 0), (5, 17), (-18, 17)), direction))
+    a("#361f28", *_orient(((-15, -14), (4, -14), (15, 0), (4, 14), (-15, 14)), direction))
+    a(ORANGE, *_orient(((-16, -16), (-12, -16), (-12, 16), (-16, 16)), direction))
+    a(
+        ORANGE,
+        *_orient(((-5, -10), (1, -10), (10, 0), (1, 10), (-5, 10), (4, 0)), direction),
+    )
+    a(
+        "#ffca8c",
+        *_orient(((-10, -6), (-6, -6), (-1, 0), (-6, 6), (-10, 6), (-5, 0)), direction),
+    )
+
+
+def core(s, x, y, r: int = 20):
     """在炉心格绘制青色晶体和外侧护甲。"""
-    a, o = art(s, x, y, 20)
+    a, o = art(s, x, y, r)
     a(
         "#164557",
         (-18, -14),
@@ -290,75 +368,118 @@ def enemy(s, x, y, k, r=15):
         o("#faf0ff", 5, 0, 4)
 
 
-def jammed_badge(s, x, y):
+def jammed_badge(s, x, y, scale: float = 1.0):
     """绘制电磁干扰（EMP）标记，提示该防塔本波开火间隔 +1。"""
-    dot(s, "#120c22", (x + 12, y - 12), 8)
-    dot(s, VIOLET, (x + 12, y - 12), 8, 2)
+    dx = round(12 * scale)
+    dy = round(12 * scale)
+    rad = max(5, round(8 * scale))
+    dot(s, "#120c22", (x + dx, y - dy), rad)
+    dot(s, VIOLET, (x + dx, y - dy), rad, 2)
     poly(
         s,
         GOLD,
         [
-            (x + 13, y - 17),
-            (x + 9, y - 12),
-            (x + 12, y - 12),
-            (x + 11, y - 7),
-            (x + 15, y - 13),
-            (x + 12, y - 13),
+            (x + round(13 * scale), y - round(17 * scale)),
+            (x + round(9 * scale), y - round(12 * scale)),
+            (x + round(12 * scale), y - round(12 * scale)),
+            (x + round(11 * scale), y - round(7 * scale)),
+            (x + round(15 * scale), y - round(13 * scale)),
+            (x + round(12 * scale), y - round(13 * scale)),
         ],
     )
 
 
-def blast_ring(s, x, y, progress):
+def blast_ring(s, x, y, progress, scale: float = 1.0):
     """绘制迫击炮命中后的 1 格范围溅射冲击波。"""
     if progress >= 0.72:
         return
-    radius = max(6, round(10 + 38 * progress))
+    radius = max(5, round((10 + 38 * progress) * scale))
     dot(s, GOLD, (x, y), radius, 2)
-    if radius > 14:
-        dot(s, ORANGE, (x, y), radius - 6, 1)
+    if radius > 12:
+        dot(s, ORANGE, (x, y), radius - 5, 1)
 
 
 def background(terrain: MapLayout = CLASSIC_MAP):
-    """生成静态地形、炉心护域与坐标轴。每次切换地形时重建这张底图。"""
+    """生成静态地形、炉心护域与坐标轴。每次切换地图或地形时重建这张底图。"""
+    spec = terrain.spec
+    metrics = grid_metrics(spec.size)
+    cell = metrics.cell
+    half = metrics.half
+    scale = metrics.scale
+    tile_size = cell - 1
+    tile_rad = max(2, round(4 * scale))
+    icon_r = max(12, round(20 * scale))
+
     s = pg.Surface((W, H))
     s.fill(BG)
     # 地面纹理随机数与战斗逻辑隔离；经典地形沿用固定种子 26，随机地形跟随地形种子。
     rng = random.Random(26 if terrain.seed is None else terrain.seed)
     rect(s, PANEL, (24, 86, 700, 676), 16)
     rect(s, EDGE, (24, 86, 700, 676), 16, 1)
-    rect(s, "#0c161f", (X - 3, Y - 3, 646, 646), 6)
-    for x in range(N):
-        txt(s, x, X + 20 + 40 * x, Y - 11, 11, MUTED, False, "center")
-        txt(s, x, 44, Y + 20 + 40 * x, 12, MUTED, False, "center")
+    span = cell * spec.size
+    rect(s, "#0c161f", (metrics.x - 3, metrics.y - 3, span + 6, span + 6), 6)
+    axis_size = 11 if spec.size <= 16 else 10
+    for idx in range(spec.size):
+        txt(
+            s, idx, metrics.x + half + cell * idx, metrics.y - 11, axis_size, MUTED, False, "center"
+        )
+        txt(
+            s,
+            idx,
+            metrics.x - 20,
+            metrics.y + half + cell * idx,
+            axis_size + 1,
+            MUTED,
+            False,
+            "center",
+        )
+
+    zone_tile = pg.Surface((tile_size, tile_size), pg.SRCALPHA)
+    rect(zone_tile, (89, 226, 196, 20), (0, 0, tile_size, tile_size), tile_rad)
+    rect(zone_tile, (89, 226, 196, 66), (0, 0, tile_size, tile_size), tile_rad, 1)
+    ln(
+        zone_tile,
+        (255, 198, 119, 44),
+        (round(8 * scale), round(30 * scale)),
+        (round(30 * scale), round(8 * scale)),
+        1,
+    )
+    ln(
+        zone_tile,
+        (255, 198, 119, 32),
+        (round(16 * scale), round(33 * scale)),
+        (round(33 * scale), round(16 * scale)),
+        1,
+    )
+
     # 先铺地面和装饰，再绘制炉心护域、岩石、入口与炉心。动态单位由界面层每帧叠加。
-    for x in range(N):
-        for y in range(N):
+    for x in range(spec.size):
+        for y in range(spec.size):
             p = (x, y)
-            a, b = center(p)
+            a, b = center(p, metrics)
+            left, top = a - half + 1, b - half + 1
             color = rng.choice(["#20343e", "#20343e", "#213641", "#223742", "#233945"])
-            rect(s, color, (a - 19, b - 19, 39, 39), 4)
-            ln(s, "#2c424c", (a - 15, b - 19), (a + 15, b - 19))
+            rect(s, color, (left, top, tile_size, tile_size), tile_rad)
+            edge_pad = max(3, round(15 * scale))
+            ln(s, "#2c424c", (a - edge_pad, top), (a + edge_pad, top))
+            speck = max(6, round(15 * scale))
             for _ in range(5):
-                i, j = a + rng.randrange(-15, 15), b + rng.randrange(-15, 15)
+                i, j = a + rng.randrange(-speck, speck), b + rng.randrange(-speck, speck)
                 ln(s, rng.choice(["#293f48", "#1a303b"]), (i, j), (i + rng.randrange(3), j))
             if rng.random() < 0.18:
-                i, j = a + rng.randrange(-12, 12), b + rng.randrange(-12, 12)
+                grass = max(5, round(12 * scale))
+                i, j = a + rng.randrange(-grass, grass), b + rng.randrange(-grass, grass)
                 for offset in [-3, 0, 3]:
                     ln(s, "#345251", (i, j), (i + offset, j - rng.randint(2, 6)))
             if p in terrain.core_zone:
-                zone_tile = pg.Surface((S - 1, S - 1), pg.SRCALPHA)
-                rect(zone_tile, (89, 226, 196, 20), (0, 0, S - 1, S - 1), 4)
-                rect(zone_tile, (89, 226, 196, 66), (0, 0, S - 1, S - 1), 4, 1)
-                ln(zone_tile, (255, 198, 119, 44), (8, 30), (30, 8), 1)
-                ln(zone_tile, (255, 198, 119, 32), (16, 33), (33, 16), 1)
-                s.blit(zone_tile, (a - 19, b - 19))
+                s.blit(zone_tile, (left, top))
             if p in terrain.rocks:
-                rock(s, a, b, rng)
-    for i, g in enumerate(GATES):
-        x, y = center(g)
-        glow(s, x, y, 54, ORANGE, 115)
-        portal(s, x, y, i)
-    x, y = center(CORE)
-    glow(s, x, y, 57, TEAL, 130)
-    core(s, x, y)
+                rock(s, a, b, rng, scale=scale)
+    for i, g in enumerate(spec.gates):
+        x, y = center(g, metrics)
+        glow(s, x, y, max(32, round(54 * scale)), ORANGE, 115)
+        portal(s, x, y, i, direction=gate_direction(g, spec), r=icon_r)
+    x, y = center(spec.core, metrics)
+    glow(s, x, y, max(34, round(57 * scale)), TEAL, 130)
+    core(s, x, y, r=icon_r)
     return s

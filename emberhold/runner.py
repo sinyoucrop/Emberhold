@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .agent import plan
-from .config import BUDGET, HP, INCOME, MAX_BARRICADES, MAX_PLANS, START, TOWERS, Board, Cell
+from .config import HP, TOWERS, Board, Cell
 from .defense_memory import prefer_less_covered
 from .modifiers import NONE_MODIFIER, WaveModifier
 from .reports import Battle, save
@@ -91,7 +91,7 @@ def validate_spec(
 def run_match(
     spec: Sequence[BuildStep],
     *,
-    limit: int = MAX_PLANS,
+    limit: int | None = None,
     record: bool = True,
     terrain: MapLayout = CLASSIC_MAP,
     modifiers: Sequence[WaveModifier] | None = None,
@@ -100,29 +100,30 @@ def run_match(
     """按固定购买顺序无头运行一整局（最多六波），返回标准 Battle 列表。
 
     规则依据与边界条件：
-    - 初始状态遵循 config.HP 与 config.START；每波前按队列顺序检查资金，买不起
+    - 初始状态遵循 config.HP 与 terrain.spec.start_cash；每波前按队列顺序检查资金，买不起
       队首建筑即保留金币进入战斗，不跳过队首购买后续建筑（与 scripts/balance.py 一致）。
     - 每次落子前调用 rules.build_error() 核验，不满足建造、路障上限或连通约束时抛出 ValueError。
     - 支持传入自定义 terrain、逐波 modifiers 与随机 seed；缺省为经典固定地形无词条。
-    - 仅在守住非终局波次后发放 config.INCOME 与本波词条额外悬赏；炉心归零即结束对局。
+    - 仅在守住非终局波次后发放 terrain.spec.income 与本波词条额外悬赏；炉心归零即结束对局。
     - 参数非法时抛出 ValueError；若预演与实战损血出现偏差则抛出 RuntimeError。
     """
-    plan_limit = _require_int(limit, "推演上限 limit", 1)
+    map_spec = terrain.spec
+    plan_limit = map_spec.max_plans if limit is None else _require_int(limit, "推演上限 limit", 1)
     if type(record) is not bool:
         raise ValueError(f"record 必须是布尔值，实际为 {record!r}")
     if seed is not None and type(seed) is not int:
         raise ValueError(f"随机种子 seed 必须是整数或 None，实际为 {seed!r}")
-    if modifiers is not None and len(modifiers) < len(BUDGET):
-        raise ValueError(f"波次词条序列长度不能少于 {len(BUDGET)}")
+    if modifiers is not None and len(modifiers) < len(map_spec.budget):
+        raise ValueError(f"波次词条序列长度不能少于 {len(map_spec.budget)}")
 
     queue = validate_spec(spec, terrain=terrain)
     board: Board = {}
-    cash = START
+    cash = map_spec.start_cash
     hp = HP
     history: list[Battle] = []
     saved_rocks = None if terrain.is_classic else tuple(sorted(terrain.rocks))
 
-    for wave_idx in range(len(BUDGET)):
+    for wave_idx in range(len(map_spec.budget)):
         mod = modifiers[wave_idx] if modifiers is not None else NONE_MODIFIER
         opening = (dict(board), cash)
         while queue and cash >= TOWERS[queue[0][0]].cost:
@@ -170,13 +171,14 @@ def run_match(
                 rocks=saved_rocks,
                 modifier=mod.key,
                 seed=seed,
+                map_key=map_spec.key,
             )
         )
         hp -= result.damage
         if hp <= 0:
             break
-        if wave_idx + 1 < len(BUDGET):
-            cash += INCOME + mod.bonus_income
+        if wave_idx + 1 < len(map_spec.budget):
+            cash += map_spec.income + mod.effective_bonus_income(map_spec)
 
     return history
 
@@ -213,7 +215,7 @@ def random_layout(
             break
         if connected(placed | {cell}, terrain=terrain):
             placed.add(cell)
-            if allow_barricade and barricades < MAX_BARRICADES:
+            if allow_barricade and barricades < terrain.spec.max_barricades:
                 kind = rng.randrange(len(TOWERS))
             else:
                 kind = rng.randrange(len(TOWERS) - 1)
@@ -277,7 +279,7 @@ def evaluate_layouts(
     *,
     source: str = "custom",
     sources: Mapping[str, str] | None = None,
-    limit: int = MAX_PLANS,
+    limit: int | None = None,
     save_dir: Path | str | None = None,
     terrain: MapLayout = CLASSIC_MAP,
     modifiers: Sequence[WaveModifier] | None = None,
@@ -292,7 +294,9 @@ def evaluate_layouts(
     """
     if not isinstance(layouts, Mapping) or not layouts:
         raise ValueError("待评测的布防方案集合不能为空")
-    plan_limit = _require_int(limit, "推演上限 limit", 1)
+    plan_limit = (
+        terrain.spec.max_plans if limit is None else _require_int(limit, "推演上限 limit", 1)
+    )
     output_dir = Path(save_dir) if save_dir is not None else None
 
     records: list[EvaluationRecord] = []

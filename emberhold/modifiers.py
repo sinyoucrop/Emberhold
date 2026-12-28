@@ -3,7 +3,7 @@
 import random
 from dataclasses import dataclass
 
-from .config import BUDGET, UNITS
+from .config import BUDGET, CLASSIC_SPEC, UNITS, MapSpec
 
 
 @dataclass(frozen=True)
@@ -31,13 +31,29 @@ class WaveModifier:
         """是否为对防守方有利的正收益词条。"""
         return self.bonus_income > 0
 
-    def effective_budget(self, wave: int) -> int:
+    def effective_budget(
+        self,
+        wave: int,
+        base_budget: tuple[int, ...] = BUDGET,
+    ) -> int:
         """返回本波应用词条后的攻城总预算（向下取整）。"""
-        if type(wave) is not int or not 0 <= wave < len(BUDGET):
+        if type(wave) is not int or not 0 <= wave < len(base_budget):
             raise ValueError(f"波次索引无效: {wave!r}")
         if self.budget_scale == 1.0:
-            return BUDGET[wave]
-        return int(BUDGET[wave] * self.budget_scale)
+            return base_budget[wave]
+        return int(base_budget[wave] * self.budget_scale)
+
+    def effective_bonus_income(self, spec: MapSpec = CLASSIC_SPEC) -> int:
+        """返回本波词条在指定地图规格下的守城额外悬赏金币。"""
+        if not self.bonus_income:
+            return 0
+        return spec.bounty_bonus
+
+    def summary_for(self, spec: MapSpec = CLASSIC_SPEC) -> str:
+        """返回适配指定地图规格的词条说明文案。"""
+        if self.bonus_income:
+            return f"守住本波额外奖励 +{spec.bounty_bonus} 金币"
+        return self.summary
 
     def unit_cost(self, kind: int) -> int:
         """返回指定兵种在本波词条下的有效造价。"""

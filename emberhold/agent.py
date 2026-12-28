@@ -8,15 +8,13 @@ from time import perf_counter
 
 from .config import (
     BEAM_WIDTH,
-    BUDGET,
+    CLASSIC_SPEC,
     GA_GENERATIONS,
     GA_MUTATION_RATE,
     GA_POPULATION,
-    GATE_NAMES,
-    GATES,
-    MAX_PLANS,
     UNITS,
     Board,
+    MapSpec,
     Team,
 )
 from .modifiers import NONE_MODIFIER, WaveModifier
@@ -99,7 +97,7 @@ def plan(
     board: Board,
     w: int,
     hp: int,
-    limit: int = MAX_PLANS,
+    limit: int | None = None,
     *,
     terrain: MapLayout = CLASSIC_MAP,
     modifier: WaveModifier = NONE_MODIFIER,
@@ -116,9 +114,12 @@ def plan(
     - 当 seed 不为 None 时，在达到最高预测伤害的前 3 个同阶最优方案中按 (seed, w)
       确定性抽选，既保留最强破防能力又避免重复对局策略单一；seed=None 时完全按字典序决定。
     """
+    spec = terrain.spec
+    if limit is None:
+        limit = spec.max_plans
     if type(limit) is not int or limit < 1:
         raise ValueError("推演上限必须是正整数")
-    if type(w) is not int or not 0 <= w < len(BUDGET):
+    if type(w) is not int or not 0 <= w < len(spec.budget):
         raise ValueError("无效波次")
     if type(hp) is not int or hp <= 0:
         raise ValueError("规划时炉心生命必须为正整数")
@@ -133,7 +134,7 @@ def plan(
         shadow_paths = field.routes(pass_barricades=True)
     unique_path_count = len(set(ground_paths) | set(shadow_paths))
 
-    budget = modifier.effective_budget(w)
+    budget = modifier.effective_budget(w, spec.budget)
     unlocked = range(2 + (w >= 2))
     unit_costs = {kind: modifier.unit_cost(kind) for kind in unlocked}
     options = tuple(
@@ -255,6 +256,8 @@ def describe(team: Team) -> str:
     )
 
 
-def gates(team: Team) -> str:
+def gates(team: Team, spec: MapSpec = CLASSIC_SPEC) -> str:
     """同一入口可能派出多名单位，战报只列一次入口名称。"""
-    return "、".join(GATE_NAMES[i] for i, g in enumerate(GATES) if any(p[0] == g for _, p in team))
+    return "、".join(
+        spec.gate_names[i] for i, g in enumerate(spec.gates) if any(p[0] == g for _, p in team)
+    )
