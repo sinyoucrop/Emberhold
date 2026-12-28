@@ -6,7 +6,48 @@ from typing import NamedTuple
 Cell = tuple[int, int]
 Board = dict[Cell, int]  # 建筑格 -> 建筑编号；空地不写入字典。
 Route = tuple[Cell, ...]  # 同时包含入口、沿途格子和炉心。
-Team = tuple[tuple[int, Route], ...]  # 编队顺序决定单位编号，可用作稳定的平局判据。
+
+# 个体出生延迟与射程外集结的安全上限，防止非法超长等待或模拟死锁。
+MAX_SPAWN_DELAY = 24
+MAX_RALLY_GROUPS = 8
+MAX_RALLY_WAIT_FACTOR = 2
+
+
+class Order(NamedTuple):
+    """单个敌军单位的完整行动指令，兼容旧版 (kind, path) 二元组语义。"""
+
+    kind: int
+    path: Route
+    delay: int = 0
+    rally: int = 0
+
+
+OrderLike = Order | tuple[int, Route]
+Team = tuple[OrderLike, ...]  # 编队顺序决定单位编号，可用作稳定的平局判据。
+
+
+def normalize_order(item: OrderLike) -> Order:
+    """将旧版 (kind, path) 二元组或 Order 统一规范为 Order。
+
+    规则依据与边界条件：
+    - 二元组自动补全 delay=0、rally=0。
+    - 非法长度或类型原样抛出 ValueError，供上层校验捕获。
+    """
+    if isinstance(item, Order):
+        return item
+    if isinstance(item, tuple):
+        if len(item) == 2:
+            return Order(item[0], item[1], 0, 0)
+        if len(item) == 4:
+            return Order(item[0], item[1], item[2], item[3])
+    raise ValueError(f"非法的单位指令格式: {item!r}")
+
+
+def compact_order(kind: int, path: Route, delay: int = 0, rally: int = 0) -> OrderLike:
+    """无延迟且无集结时返回紧凑二元组 (kind, path)，否则返回完整 Order。"""
+    if delay == 0 and rally == 0:
+        return (kind, path)
+    return Order(kind, path, delay, rally)
 
 
 class Tower(NamedTuple):

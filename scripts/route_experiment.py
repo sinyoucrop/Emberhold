@@ -44,7 +44,7 @@ def compare_routes(cell: Cell, kind: int = 1) -> Trial:
     decision = plan(board, 0, HP)
     field = Field(board)
     shortest = min(field.routes(), key=lambda path: (len(path), path))
-    direct = tuple((unit, shortest) for unit, _ in decision.team)
+    direct = tuple((item[0], shortest) for item in decision.team)
     validate(board, 0, direct)
     actual = field.simulate(decision.team, record=True, hp=HP)
     if actual.damage != decision.forecast:
@@ -60,7 +60,7 @@ def describe_route(team: Team) -> str:
 
 def step_counts(team: Team) -> str:
     """全队等长时只写一个数字，否则按出兵顺序列出步数，避免被识别成日期。"""
-    lengths = [str(len(path) - 1) for _, path in team]
+    lengths = [str(len(item[1]) - 1) for item in team]
     return lengths[0] if len(set(lengths)) == 1 else "、".join(lengths)
 
 

@@ -11,13 +11,17 @@ from .config import (
     BUDGET,
     CLASSIC_SPEC,
     HP,
+    MAX_RALLY_GROUPS,
+    MAX_SPAWN_DELAY,
     TOWERS,
     UNITS,
     Board,
     Cell,
     MapSpec,
     Team,
+    compact_order,
     get_map_spec,
+    normalize_order,
 )
 from .modifiers import get_modifier
 from .rules import connected, price, validate
@@ -62,8 +66,17 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
 
     def orders(team: Team) -> list[dict]:
-        """坐标元组由 JSON 编码为数组，使用兵种名便于脱离程序直接阅读。"""
-        return [dict(unit=UNITS[k].name, path=p) for k, p in team]
+        """坐标元组由 JSON 编码为数组，仅在存在延迟或集结时追加可选字段。"""
+        items: list[dict] = []
+        for raw in team:
+            order = normalize_order(raw)
+            row: dict[str, object] = dict(unit=UNITS[order.kind].name, path=order.path)
+            if order.delay:
+                row["delay"] = order.delay
+            if order.rally:
+                row["rally"] = order.rally
+            items.append(row)
+        return items
 
     data = []
     for w, battle in enumerate(history):
@@ -221,7 +234,19 @@ def load(path: Path | str) -> list[Battle]:
             path = tuple(
                 parse_cell(cell, f"{item_label}.path[{step}]") for step, cell in enumerate(raw_path)
             )
-            entries.append((unit_ids[name], path))
+            raw_delay = order.get("delay", 0)
+            delay = (
+                0
+                if raw_delay is None
+                else require_int(raw_delay, f"{item_label}.delay", 0, MAX_SPAWN_DELAY)
+            )
+            raw_rally = order.get("rally", 0)
+            rally = (
+                0
+                if raw_rally is None
+                else require_int(raw_rally, f"{item_label}.rally", 0, MAX_RALLY_GROUPS)
+            )
+            entries.append(compact_order(unit_ids[name], path, delay, rally))
         team = tuple(entries)
         try:
             validate(board, wave_idx, team, terrain=terrain, modifier=get_modifier(mod_key))
