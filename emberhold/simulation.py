@@ -38,11 +38,13 @@ class Frame(NamedTuple):
 
 @dataclass
 class Result:
-    """单波结算。关闭记录时保留同样的伤害与突破人数，帧列表为空。"""
+    """单波结算。关闭记录时保留同样的伤害、突破数与轻量战术诊断计数，帧列表为空。"""
 
     damage: int
     leaks: int
     frames: list[Frame]
+    splash_hits: int = 0
+    desync_deaths: int = 0
 
 
 @dataclass(slots=True)
@@ -143,9 +145,30 @@ class Field:
         }
         self.cover = {p: self._shadow_cover[p] for p in self.cells}
         self.risk = {p: self._shadow_risk[p] for p in self.cells}
+        self.has_mortar = 2 in self.tower_kinds
+        # 场上存在迫击炮时额外构建迫击炮加重风险图，用于生成避开群伤溅射区的分流路线。
+        if self.has_mortar:
+            self._shadow_mortar_risk = {
+                p: self._shadow_risk[p]
+                + sum(
+                    2.5 * self.towers[i][1].damage / self.towers[i][1].interval
+                    for i in ids
+                    if self.tower_kinds[i] == 2
+                )
+                for p, ids in self._shadow_cover.items()
+            }
+            self._mortar_risk = {p: self._shadow_mortar_risk[p] for p in self.cells}
+        else:
+            self._shadow_mortar_risk = self._shadow_risk
+            self._mortar_risk = self.risk
 
     def find_route(
-        self, gate: Cell, weight: float, *, pass_barricades: bool = False
+        self,
+        gate: Cell,
+        weight: float,
+        *,
+        pass_barricades: bool = False,
+        risk_map: dict[Cell, float] | None = None,
     ) -> Route | None:
         """用 A* 找累计风险代价最低的通路。地图与战术预览共用这份搜索实现。
 
@@ -157,7 +180,11 @@ class Field:
         walkable = self.shadow_cells if pass_barricades else self.cells
         if gate not in walkable:
             return None
-        risk = self._shadow_risk if pass_barricades else self.risk
+        risk = (
+            risk_map
+            if risk_map is not None
+            else (self._shadow_risk if pass_barricades else self.risk)
+        )
         core = self.terrain.spec.core
         # 堆按 f=g+h 排序，同分按整条路径的坐标序列决定，保留稳定的重放顺序。
         heap = [(float(dist(gate, core)), (gate,), 0.0)]
@@ -183,12 +210,23 @@ class Field:
         return None
 
     def routes(self, *, pass_barricades: bool = False) -> list[Route]:
-        """对每个入口分别偏向最短路、折中和避火，去重后按坐标序列稳定排序。"""
-        candidates = (
+        """对每个入口分别偏向最短路、折中、避火及迫击炮避让分流，去重后稳定排序。"""
+        candidates = [
             self.find_route(g, k, pass_barricades=pass_barricades)
             for g in self.terrain.spec.gates
             for k in (0, 0.12, 1)
-        )
+        ]
+        if self.has_mortar:
+            mortar_risk = self._shadow_mortar_risk if pass_barricades else self._mortar_risk
+            for g in self.terrain.spec.gates:
+                candidates.append(
+                    self.find_route(
+                        g,
+                        1.0,
+                        pass_barricades=pass_barricades,
+                        risk_map=mortar_risk,
+                    )
+                )
         return sorted({p for p in candidates if p})
 
     def rally_step(self, path: Route, kind: int) -> int | None:
@@ -226,10 +264,13 @@ class Field:
         rally_wait_start: dict[int, int] = {}
         max_rally_wait = self.terrain.spec.size * MAX_RALLY_WAIT_FACTOR
 
-        damage = leaks = tick = 0
+        damage = leaks = tick = splash_hits = desync_deaths = 0
         frames: list[Frame] = []
         while live and damage < hp:
             active = [u for u in live if tick >= u.delay]
+            heavy_outside = any(
+                u.kind == 1 and (tick < u.delay or not self._shadow_cover[u.position]) for u in live
+            )
             if record:
                 shots: list[tuple[Cell, int, int, bool]] = []
                 events: list[tuple[int, int]] = []
@@ -252,6 +293,8 @@ class Field:
                     continue
                 target_pos = target.position
                 target.health -= tower.damage
+                if target.health <= 0 and target.kind != 1 and heavy_outside:
+                    desync_deaths += 1
                 if record:
                     shots.append((pos, target.index, tower.damage, target.health <= 0))
                 # 迫击炮具备范围溅射：对距主目标曼哈顿距离 <= 1 的其余在场敌军造成半额伤害。
@@ -265,6 +308,9 @@ class Field:
                                 and dist(other.position, target_pos) <= MORTAR_SPLASH_RADIUS
                             ):
                                 other.health -= splash
+                                splash_hits += 1
+                                if other.health <= 0 and other.kind != 1 and heavy_outside:
+                                    desync_deaths += 1
                                 if record:
                                     shots.append((pos, other.index, splash, other.health <= 0))
                 # 立即移除本轮阵亡单位，避免后续防塔浪费射击，也防止死兵继续移动。
@@ -333,4 +379,4 @@ class Field:
                     )
                 )
             tick += 1
-        return Result(min(damage, hp), leaks, frames)
+        return Result(min(damage, hp), leaks, frames, splash_hits, desync_deaths)
