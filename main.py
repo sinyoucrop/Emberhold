@@ -8,8 +8,8 @@ import traceback
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame as pg
 
+from emberhold.archive import DesktopGame
 from emberhold.art import BG, H, W, emblem
-from emberhold.game import Game
 
 
 def main():
@@ -32,7 +32,8 @@ def main():
     screen = pg.display.set_mode(size, pg.RESIZABLE)
     full = False
     clock = pg.time.Clock()
-    game = Game()
+    desktop = DesktopGame()
+    game = desktop
     game.draw()
     while True:
         dt = min(0.1, clock.tick(60) / 1000)
@@ -59,10 +60,12 @@ def main():
                     )
                 else:
                     game.key(e.key)
+                game = desktop.active
                 game.draw()
             if e.type == pg.MOUSEBUTTONDOWN:
                 game.mouse = point(e.pos)
                 game.click(e.button)
+                game = desktop.active
                 game.draw()
         game.update(dt)
         frame = game.draw()
