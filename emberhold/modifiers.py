@@ -133,7 +133,7 @@ def roll_modifiers(seed: int, waves: int = len(BUDGET)) -> tuple[WaveModifier, .
     规则依据与边界条件：
     - 第 1 波（索引 0）固定为常规攻势（NONE_MODIFIER），降低首波开局门槛。
     - 第 2 波起从符合解锁波次条件的词条中抽取，禁止连续两波抽到同一词条。
-    - 正收益词条（余烬悬赏）整局最多出现 1 次，保持整体攻防压迫感。
+    - 正收益词条（余烬悬赏）仅在非终局波次出现，整局最多 1 次。
     - seed 或 waves 类型/范围非法时抛出 ValueError。
     """
     if type(seed) is not int:
@@ -158,6 +158,9 @@ def roll_modifiers(seed: int, waves: int = len(BUDGET)) -> tuple[WaveModifier, .
             and not (bounty_used and mod.is_positive)
         ]
         chosen = rng.choice(pool)
+        # 只重抽原本落在末波的悬赏，保留其他种子的抽签结果及短序列前缀。
+        if wave_idx == len(BUDGET) - 1 and chosen.is_positive:
+            chosen = rng.choice([mod for mod in pool if not mod.is_positive])
         if chosen.is_positive:
             bounty_used = True
         result.append(chosen)

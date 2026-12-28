@@ -74,6 +74,8 @@ class RandomnessTests(unittest.TestCase):
                 self.assertGreaterEqual(idx, seq[idx].min_wave)
                 self.assertNotEqual(seq[idx].key, seq[idx - 1].key)
             self.assertLessEqual(sum(1 for mod in seq if mod.is_positive), 1)
+            self.assertFalse(seq[-1].is_positive)
+            self.assertEqual(roll_modifiers(seed, waves=5), seq[:5])
             distinct_sequences.add(tuple(mod.key for mod in seq))
         self.assertGreater(len(distinct_sequences), 20)
 
@@ -83,6 +85,14 @@ class RandomnessTests(unittest.TestCase):
             roll_modifiers(1, waves=0)
         with self.assertRaises(ValueError):
             get_modifier("unknown_modifier")
+
+    def test_bounty_requires_an_income_phase(self):
+        """种子 1000 曾在末波抽到悬赏，前五波与已有战报中的词条仍应有效。"""
+        mods = roll_modifiers(1000)
+        self.assertEqual([m.key for m in mods[:5]], ["none", "emp", "armored", "surge", "fog"])
+        self.assertFalse(mods[-1].is_positive)
+        self.assertNotEqual(mods[-1], mods[-2])
+        self.assertTrue(any(m.is_positive for seed in range(50) for m in roll_modifiers(seed)))
 
     def test_random_mode_report_roundtrip_and_tamper_checks(self):
         """随机地形与词条对局战报可完整存读校验，篡改地形/词条/种子均须抛出 ValueError。"""
