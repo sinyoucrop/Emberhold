@@ -4,9 +4,6 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from .config import (
-    GATE_NAMES,
-    GATES,
-    MAX_BARRICADES,
     TOWERS,
     Board,
     Cell,
@@ -106,14 +103,15 @@ def analyze_defense(
     max_risk = max(risk.values(), default=0.0)
     covered_cells = len(coverage) - len(blindspots)
 
+    spec = terrain.spec
     routes: list[GateRoute] = []
-    for idx, gate in enumerate(GATES):
+    for idx, gate in enumerate(spec.gates):
         path = field.find_route(gate, weight=1.0)
         if path is not None:
             routes.append(
                 GateRoute(
                     gate_index=idx,
-                    gate_name=GATE_NAMES[idx],
+                    gate_name=spec.gate_names[idx],
                     path=path,
                     steps=len(path) - 1,
                     exposure=route_exposure(field, path),
@@ -151,7 +149,7 @@ def preview_placement(
     """
     if cell not in terrain.buildable or cell in board or tower_kind not in range(len(TOWERS)):
         return None
-    if tower_kind == 3 and sum(1 for k in board.values() if k == 3) >= MAX_BARRICADES:
+    if tower_kind == 3 and sum(1 for k in board.values() if k == 3) >= terrain.spec.max_barricades:
         return None
     if not connected(set(board) | {cell}, terrain=terrain):
         return None

@@ -1,16 +1,26 @@
-"""可复现地形与岩石分布模块。支持经典固定地形与基于种子的随机地形生成，不依赖 pygame。"""
+"""可复现地形与岩石分布模块。支持多地图经典固定地形与基于种子的随机地形生成，不依赖 pygame。"""
 
 import random
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from .config import CORE, CORE_BUFFER, GATES, ROCKS, Cell, N, dist
+from .config import (
+    CITADEL_SPEC,
+    CLASSIC_SPEC,
+    CORE,
+    GATES,
+    ROCKS,
+    Cell,
+    MapSpec,
+    dist,
+)
+from .config import CORE_BUFFER as CORE_BUFFER
 
 # 随机地形中各入口周围的最小净空曼哈顿距离，避免出生点被天然岩石堵死。
 GATE_CLEARANCE = 2
-# 默认随机地形岩石数量（经典地形为 29 格，随机地形取 26 格以兼顾通路多样性）。
-DEFAULT_ROCK_COUNT = 26
+# 经典图默认随机地形岩石数量（向后兼容旧常量名）。
+DEFAULT_ROCK_COUNT = CLASSIC_SPEC.random_rock_count
 
 
 @dataclass(frozen=True)
@@ -23,18 +33,27 @@ class MapLayout:
     buildable: frozenset[Cell]
     adj: dict[Cell, tuple[Cell, ...]]
     seed: int | None = None
+    spec: MapSpec = CLASSIC_SPEC
 
     @property
     def is_classic(self) -> bool:
-        """当前地形是否与经典默认岩石布局完全一致。"""
-        return self.rocks == CLASSIC_ROCKS
+        """当前地形是否与所属地图的预设固定岩石布局完全一致。"""
+        return self.rocks == self.spec.classic_rocks
+
+
+def _all_cells(spec: MapSpec) -> frozenset[Cell]:
+    return frozenset((x, y) for x in range(spec.size) for y in range(spec.size))
+
+
+def _core_zone_cells(spec: MapSpec, all_cells: frozenset[Cell]) -> frozenset[Cell]:
+    return frozenset(
+        p for p in all_cells if p != spec.core and dist(p, spec.core) <= spec.core_buffer
+    )
 
 
 CLASSIC_ROCKS: frozenset[Cell] = frozenset(ROCKS)
-ALL_CELLS: frozenset[Cell] = frozenset((x, y) for x in range(N) for y in range(N))
-CORE_ZONE: frozenset[Cell] = frozenset(
-    p for p in ALL_CELLS if p != CORE and dist(p, CORE) <= CORE_BUFFER
-)
+ALL_CELLS: frozenset[Cell] = _all_cells(CLASSIC_SPEC)
+CORE_ZONE: frozenset[Cell] = _core_zone_cells(CLASSIC_SPEC, ALL_CELLS)
 PROTECTED_CELLS: frozenset[Cell] = frozenset(GATES) | {CORE} | CORE_ZONE
 
 
@@ -71,58 +90,74 @@ def check_connectivity(
     ground: frozenset[Cell],
     adj: dict[Cell, tuple[Cell, ...]],
     blocks: Iterable[Cell],
+    *,
+    core: Cell = CORE,
+    gates: tuple[Cell, ...] = GATES,
 ) -> tuple[bool, bool]:
     """核验障碍放置后的两项拓扑约束。
 
     返回 `(all_gates_reachable, two_disjoint_paths)`：
-    - `all_gates_reachable`：三座城门各自均存在通往炉心的四邻通路（防止封死单门）。
+    - `all_gates_reachable`：全部城门各自均存在通往炉心的四邻通路（防止封死单门）。
     - `two_disjoint_paths`：炉心到入口集合存在两条除炉心外不共用格子的通路（防单点瓶颈）。
     """
     cells = ground - set(blocks)
-    core_target = frozenset({CORE})
-    all_gates = all(bool(_shortest_path(gate, core_target, cells, adj)) for gate in GATES)
+    core_target = frozenset({core})
+    all_gates = all(bool(_shortest_path(gate, core_target, cells, adj)) for gate in gates)
     if not all_gates:
         return False, False
-    gate_targets = frozenset(GATES)
-    path = _shortest_path(CORE, gate_targets, cells, adj)
+    gate_targets = frozenset(gates)
+    path = _shortest_path(core, gate_targets, cells, adj)
     two_paths = bool(path) and all(
-        bool(_shortest_path(CORE, gate_targets, cells, adj, excluded=cell)) for cell in path
+        bool(_shortest_path(core, gate_targets, cells, adj, excluded=cell)) for cell in path
     )
     return True, two_paths
 
 
-def build_map(rocks: Iterable[Cell], *, seed: int | None = None) -> MapLayout:
-    """从给定岩石坐标集合构建并校验 MapLayout。
+def build_map(
+    rocks: Iterable[Cell],
+    *,
+    seed: int | None = None,
+    spec: MapSpec = CLASSIC_SPEC,
+) -> MapLayout:
+    """从给定岩石坐标集合构建并校验指定地图规格的 MapLayout。
 
     规则依据与边界条件：
     - 每个岩石坐标必须为棋盘范围内的二元整数元组，禁止以 bool 冒充 int。
-    - 岩石不得占据入口、炉心或炉心护域（距离炉心 <= CORE_BUFFER）。
-    - 岩石布局本身必须满足三门全连通与双不共格通路；非法时抛出 ValueError。
+    - 岩石不得占据入口、炉心或炉心护域（距离炉心 <= spec.core_buffer）。
+    - 岩石布局本身必须满足全部入口可达与双不共格通路；非法时抛出 ValueError。
     """
     if seed is not None and type(seed) is not int:
         raise ValueError(f"地形种子必须是整数或 None，实际为 {seed!r}")
+
+    all_cells = _all_cells(spec)
+    core_zone_all = _core_zone_cells(spec, all_cells)
+    protected = frozenset(spec.gates) | {spec.core} | core_zone_all
 
     parsed_rocks: set[Cell] = set()
     for raw in rocks:
         if not isinstance(raw, tuple) or len(raw) != 2:
             raise ValueError(f"岩石坐标必须是二元元组: {raw!r}")
         x, y = raw
-        if type(x) is not int or type(y) is not int or not (0 <= x < N and 0 <= y < N):
+        if (
+            type(x) is not int
+            or type(y) is not int
+            or not (0 <= x < spec.size and 0 <= y < spec.size)
+        ):
             raise ValueError(f"岩石坐标越界或类型非法: {raw!r}")
         cell = (x, y)
-        if cell in PROTECTED_CELLS:
+        if cell in protected:
             raise ValueError(f"岩石不能位于入口、炉心或炉心护域: {cell}")
         parsed_rocks.add(cell)
 
     rock_set = frozenset(parsed_rocks)
-    ground = ALL_CELLS - rock_set
+    ground = all_cells - rock_set
     adj = {p: tuple(sorted(q for q in ground if dist(p, q) == 1)) for p in ground}
-    all_gates, two_paths = check_connectivity(ground, adj, ())
+    all_gates, two_paths = check_connectivity(ground, adj, (), core=spec.core, gates=spec.gates)
     if not (all_gates and two_paths):
-        raise ValueError("岩石地形未满足三门全连通与双不共格通路约束")
+        raise ValueError("岩石地形未满足入口全连通与双不共格通路约束")
 
-    core_zone = CORE_ZONE & ground
-    buildable = ground - set(GATES) - {CORE} - core_zone
+    core_zone = core_zone_all & ground
+    buildable = ground - set(spec.gates) - {spec.core} - core_zone
     return MapLayout(
         rocks=rock_set,
         ground=ground,
@@ -130,63 +165,76 @@ def build_map(rocks: Iterable[Cell], *, seed: int | None = None) -> MapLayout:
         buildable=buildable,
         adj=adj,
         seed=seed,
+        spec=spec,
     )
 
 
-def generate_map(seed: int, *, rock_count: int = DEFAULT_ROCK_COUNT) -> MapLayout:
+def generate_map(
+    seed: int,
+    *,
+    rock_count: int | None = None,
+    spec: MapSpec = CLASSIC_SPEC,
+) -> MapLayout:
     """按固定整数种子确定性生成自然成簇且合法的随机地形。
 
     规则依据与边界条件：
     - seed 与 rock_count 均执行严格整数校验（拒绝 bool）。
-    - 避开三座城门 2 格净空区、炉心及炉心 2 格护域，避免开局堵门或贴核死角。
-    - 生成结果保证三门均可达炉心、存在双不共格通路，且三门最短步数处于 [14, 28]。
+    - 避开全部城门 2 格净空区、炉心及炉心护域，避免开局堵门或贴核死角。
+    - 生成结果保证全部入口均可达炉心、存在双不共格通路，且各门最短步数处于 spec.step_range。
     - 若给定 rock_count 超出可用范围或无法在有限尝试内找到合法布局，抛出 ValueError。
     """
     if type(seed) is not int:
         raise ValueError(f"随机种子必须是整数，实际为 {seed!r}")
 
-    forbidden = set(PROTECTED_CELLS)
-    for gate in GATES:
-        for cell in ALL_CELLS:
+    target_rocks = spec.random_rock_count if rock_count is None else rock_count
+    all_cells = _all_cells(spec)
+    core_zone_all = _core_zone_cells(spec, all_cells)
+    forbidden = set(spec.gates) | {spec.core} | set(core_zone_all)
+    for gate in spec.gates:
+        for cell in all_cells:
             if dist(cell, gate) <= GATE_CLEARANCE:
                 forbidden.add(cell)
-    candidates = sorted(ALL_CELLS - forbidden)
+    candidates = sorted(all_cells - forbidden)
 
-    if type(rock_count) is not int or not 0 <= rock_count <= len(candidates) // 2:
-        raise ValueError(f"岩石数量超出合法范围 [0, {len(candidates) // 2}]: {rock_count!r}")
+    if type(target_rocks) is not int or not 0 <= target_rocks <= len(candidates) // 2:
+        raise ValueError(f"岩石数量超出合法范围 [0, {len(candidates) // 2}]: {target_rocks!r}")
 
     candidate_set = set(candidates)
     rng = random.Random(seed)
-    core_target = frozenset({CORE})
+    core_target = frozenset({spec.core})
+    min_steps, max_steps = spec.step_range
+    cluster_target = max(10, round(target_rocks * 0.38))
 
     for _ in range(120):
         rocks: set[Cell] = set()
-        cluster_seeds = rng.sample(candidates, min(10, rock_count)) if rock_count else []
+        cluster_seeds = (
+            rng.sample(candidates, min(cluster_target, target_rocks)) if target_rocks else []
+        )
         for sx, sy in cluster_seeds:
-            if len(rocks) >= rock_count:
+            if len(rocks) >= target_rocks:
                 break
             rocks.add((sx, sy))
             offsets = [(1, 0), (-1, 0), (0, 1), (0, -1)]
             rng.shuffle(offsets)
             for dx, dy in offsets:
-                if len(rocks) >= rock_count:
+                if len(rocks) >= target_rocks:
                     break
                 neighbor = (sx + dx, sy + dy)
                 if neighbor in candidate_set and rng.random() < 0.55:
                     rocks.add(neighbor)
-        while len(rocks) < rock_count:
+        while len(rocks) < target_rocks:
             rocks.add(rng.choice(candidates))
 
         rock_set = frozenset(rocks)
-        ground = ALL_CELLS - rock_set
+        ground = all_cells - rock_set
         adj = {p: tuple(sorted(q for q in ground if dist(p, q) == 1)) for p in ground}
-        all_gates, two_paths = check_connectivity(ground, adj, ())
+        all_gates, two_paths = check_connectivity(ground, adj, (), core=spec.core, gates=spec.gates)
         if not (all_gates and two_paths):
             continue
-        distances = [len(_shortest_path(gate, core_target, ground, adj)) for gate in GATES]
-        if all(14 <= step_len <= 28 for step_len in distances):
-            core_zone = CORE_ZONE & ground
-            buildable = ground - set(GATES) - {CORE} - core_zone
+        distances = [len(_shortest_path(gate, core_target, ground, adj)) for gate in spec.gates]
+        if all(min_steps <= step_len <= max_steps for step_len in distances):
+            core_zone = core_zone_all & ground
+            buildable = ground - set(spec.gates) - {spec.core} - core_zone
             return MapLayout(
                 rocks=rock_set,
                 ground=ground,
@@ -194,9 +242,22 @@ def generate_map(seed: int, *, rock_count: int = DEFAULT_ROCK_COUNT) -> MapLayou
                 buildable=buildable,
                 adj=adj,
                 seed=seed,
+                spec=spec,
             )
 
     raise ValueError(f"种子 {seed} 在 120 次尝试内未能生成合法地形")
 
 
-CLASSIC_MAP: MapLayout = build_map(ROCKS, seed=None)
+CLASSIC_MAP: MapLayout = build_map(CLASSIC_SPEC.classic_rocks, seed=None, spec=CLASSIC_SPEC)
+CITADEL_MAP: MapLayout = build_map(CITADEL_SPEC.classic_rocks, seed=None, spec=CITADEL_SPEC)
+DEFAULT_MAPS: dict[str, MapLayout] = {
+    CLASSIC_SPEC.key: CLASSIC_MAP,
+    CITADEL_SPEC.key: CITADEL_MAP,
+}
+
+
+def default_map(spec: MapSpec = CLASSIC_SPEC) -> MapLayout:
+    """返回指定地图规格对应的预设固定岩石布局。"""
+    if spec.key in DEFAULT_MAPS:
+        return DEFAULT_MAPS[spec.key]
+    return build_map(spec.classic_rocks, seed=None, spec=spec)

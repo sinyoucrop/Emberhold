@@ -22,7 +22,7 @@ def main():
             pass
     pg.display.init()
     pg.font.init()
-    pg.display.set_caption("余烬要塞   Emberhold   /   16 × 16")
+    pg.display.set_caption("余烬要塞   Emberhold")
     icon = pg.Surface((64, 64), pg.SRCALPHA)
     emblem(icon, 32, 31, 30)
     pg.display.set_icon(icon)

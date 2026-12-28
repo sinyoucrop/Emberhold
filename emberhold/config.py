@@ -1,5 +1,6 @@
 """地图、经济和兵种参数。所有格子均用 (列, 行) 表示，左上角为 (0, 0)。"""
 
+from dataclasses import dataclass
 from typing import NamedTuple
 
 Cell = tuple[int, int]
@@ -25,6 +26,29 @@ class Unit(NamedTuple):
     cost: int
     health: int
     damage: int
+
+
+@dataclass(frozen=True)
+class MapSpec:
+    """单张地图的几何、防围城规则与经济基线，供经典图与新增大图共用。"""
+
+    key: str
+    name: str
+    subtitle: str
+    size: int
+    core: Cell
+    core_buffer: int
+    gates: tuple[Cell, ...]
+    gate_names: tuple[str, ...]
+    max_barricades: int
+    start_cash: int
+    income: int
+    bounty_bonus: int
+    budget: tuple[int, ...]
+    classic_rocks: frozenset[Cell]
+    random_rock_count: int
+    step_range: tuple[int, int]
+    max_plans: int
 
 
 # 入口的顺序必须与下方的名称一一对应，供战报和界面共用。
@@ -100,3 +124,89 @@ ADJ = {p: tuple(sorted(q for q in GROUND if dist(p, q) == 1)) for p in GROUND}
 GA_POPULATION = 12
 GA_GENERATIONS = 4
 GA_MUTATION_RATE = 0.5
+
+
+def _rotate_quadrants(size: int, seed_cells: tuple[Cell, ...]) -> frozenset[Cell]:
+    """将单象限预设岩石按 90 度四重旋转生成对称中心图布局。"""
+    cells: set[Cell] = set()
+    last = size - 1
+    for x, y in seed_cells:
+        cx, cy = x, y
+        for _ in range(4):
+            cells.add((cx, cy))
+            cx, cy = last - cy, cx
+    return frozenset(cells)
+
+
+CITADEL_N = 21
+CITADEL_CORE: Cell = (10, 10)
+CITADEL_GATES: tuple[Cell, ...] = ((10, 0), (20, 10), (10, 20), (0, 10))
+CITADEL_GATE_NAMES: tuple[str, ...] = ("北门", "东门", "南门", "西门")
+# 四门前方各设 3 格天然石屏引导分流，四角配内环斜墩与外围岩簇（总计 48 格）。
+CITADEL_ROCKS: frozenset[Cell] = _rotate_quadrants(
+    CITADEL_N,
+    (
+        (9, 4),
+        (10, 4),
+        (11, 4),
+        (6, 6),
+        (7, 6),
+        (6, 7),
+        (2, 3),
+        (3, 3),
+        (3, 4),
+        (5, 2),
+        (6, 2),
+        (2, 6),
+    ),
+)
+
+CLASSIC_SPEC = MapSpec(
+    key="pass",
+    name="灰壁关隘",
+    subtitle="Ashwall Pass",
+    size=N,
+    core=CORE,
+    core_buffer=CORE_BUFFER,
+    gates=GATES,
+    gate_names=GATE_NAMES,
+    max_barricades=MAX_BARRICADES,
+    start_cash=START,
+    income=INCOME,
+    bounty_bonus=12,
+    budget=BUDGET,
+    classic_rocks=frozenset(ROCKS),
+    random_rock_count=26,
+    step_range=(14, 28),
+    max_plans=MAX_PLANS,
+)
+
+CITADEL_SPEC = MapSpec(
+    key="citadel",
+    name="余烬中庭",
+    subtitle="Ember Citadel",
+    size=CITADEL_N,
+    core=CITADEL_CORE,
+    core_buffer=CORE_BUFFER,
+    gates=CITADEL_GATES,
+    gate_names=CITADEL_GATE_NAMES,
+    max_barricades=12,
+    start_cash=200,
+    income=60,
+    bounty_bonus=18,
+    budget=(72, 92, 114, 140, 170, 204),
+    classic_rocks=CITADEL_ROCKS,
+    random_rock_count=48,
+    step_range=(10, 22),
+    max_plans=600,
+)
+
+ALL_MAP_SPECS: tuple[MapSpec, ...] = (CLASSIC_SPEC, CITADEL_SPEC)
+MAP_SPECS: dict[str, MapSpec] = {spec.key: spec for spec in ALL_MAP_SPECS}
+
+
+def get_map_spec(key: str) -> MapSpec:
+    """按地图标识查找对应的 MapSpec。未知标识或非字符串时抛出 ValueError。"""
+    if not isinstance(key, str) or key not in MAP_SPECS:
+        raise ValueError(f"未知地图标识: {key!r}")
+    return MAP_SPECS[key]

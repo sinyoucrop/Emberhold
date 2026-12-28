@@ -7,11 +7,22 @@ from datetime import datetime
 from pathlib import Path
 
 from .agent import Decision
-from .config import BUDGET, HP, MAX_BARRICADES, TOWERS, UNITS, Board, Cell, Team
+from .config import (
+    BUDGET,
+    CLASSIC_SPEC,
+    HP,
+    TOWERS,
+    UNITS,
+    Board,
+    Cell,
+    MapSpec,
+    Team,
+    get_map_spec,
+)
 from .modifiers import get_modifier
 from .rules import connected, price, validate
 from .simulation import Field, Result
-from .terrain import CLASSIC_MAP, MapLayout, build_map
+from .terrain import MapLayout, build_map, default_map
 
 
 @dataclass
@@ -27,6 +38,7 @@ class Battle:
     rocks: tuple[Cell, ...] | None = None
     modifier: str = "none"
     seed: int | None = None
+    map_key: str = CLASSIC_SPEC.key
 
 
 def report_folder() -> Path:
@@ -56,6 +68,7 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
     data = []
     for w, battle in enumerate(history):
         decision = battle.decision
+        spec = get_map_spec(battle.map_key)
         mod = get_modifier(battle.modifier)
         # 波次在文件里从 1 开始。记录预演和实战两栏，方便排查两者不一致的问题。
         entry: dict[str, object] = dict(
@@ -63,7 +76,7 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
             hp=battle.hp,
             coins=battle.cash,
             towers=[(p, TOWERS[k].name) for p, k in battle.board.items()],
-            budget=mod.effective_budget(w),
+            budget=mod.effective_budget(w, spec.budget),
             orders=orders(decision.team),
             cost=price(decision.team, mod),
             forecast=decision.forecast,
@@ -75,9 +88,11 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
             paths=decision.paths,
             ms=decision.ms,
         )
+        if spec.key != CLASSIC_SPEC.key:
+            entry["map"] = spec.key
         if battle.seed is not None:
             entry["seed"] = battle.seed
-        if battle.rocks is not None and frozenset(battle.rocks) != CLASSIC_MAP.rocks:
+        if battle.rocks is not None and frozenset(battle.rocks) != spec.classic_rocks:
             entry["rocks"] = [list(cell) for cell in sorted(battle.rocks)]
         if not mod.is_none:
             entry["modifier"] = mod.key
@@ -133,11 +148,15 @@ def load(path: Path | str) -> list[Battle]:
         return (require_int(raw[0], f"{label}[0]"), require_int(raw[1], f"{label}[1]"))
 
     def parse_terrain(entry: dict, wave_no: int) -> tuple[MapLayout, int | None]:
+        raw_map = entry.get("map", CLASSIC_SPEC.key)
+        if raw_map is None:
+            raw_map = CLASSIC_SPEC.key
+        spec: MapSpec = get_map_spec(raw_map)
         raw_seed = entry.get("seed")
         if raw_seed is not None and type(raw_seed) is not int:
             raise ValueError(f"第 {wave_no} 波 seed 必须是整数")
         if "rocks" not in entry or entry["rocks"] is None:
-            return CLASSIC_MAP, raw_seed
+            return default_map(spec), raw_seed
         raw_rocks = entry["rocks"]
         if not isinstance(raw_rocks, list):
             raise ValueError(f"第 {wave_no} 波 rocks 必须是列表")
@@ -149,11 +168,12 @@ def load(path: Path | str) -> list[Battle]:
                 raise ValueError(f"第 {wave_no} 波 rocks 包含重复坐标: {cell}")
             seen.add(cell)
             parsed.append(cell)
-        return build_map(parsed, seed=raw_seed), raw_seed
+        return build_map(parsed, seed=raw_seed, spec=spec), raw_seed
 
     def parse_board(raw: object, wave_no: int, terrain: MapLayout) -> Board:
         if not isinstance(raw, list):
             raise ValueError(f"第 {wave_no} 波 towers 必须是列表")
+        spec = terrain.spec
         board: Board = {}
         barricades = 0
         for idx, item in enumerate(raw):
@@ -169,11 +189,11 @@ def load(path: Path | str) -> list[Battle]:
             kind = tower_ids[name]
             if kind == 3:
                 barricades += 1
-                if barricades > MAX_BARRICADES:
-                    raise ValueError(f"第 {wave_no} 波路障数量超过上限 {MAX_BARRICADES}")
+                if barricades > spec.max_barricades:
+                    raise ValueError(f"第 {wave_no} 波路障数量超过上限 {spec.max_barricades}")
             board[cell] = kind
         if not connected(set(board), terrain=terrain):
-            raise ValueError(f"第 {wave_no} 波防线未满足三门全连通与双不共格通路约束")
+            raise ValueError(f"第 {wave_no} 波防线未满足入口全连通与双不共格通路约束")
         return board
 
     def parse_team(
@@ -215,6 +235,7 @@ def load(path: Path | str) -> list[Battle]:
 
     history: list[Battle] = []
     prev_remaining: int | None = None
+    match_map_key: str | None = None
     match_rocks: frozenset[Cell] | None = None
     match_seed: int | None = None
     for w, entry in enumerate(raw_data):
@@ -230,10 +251,14 @@ def load(path: Path | str) -> list[Battle]:
             raise ValueError(f"第 {wave_no} 波编号不连续: {entry['wave']}")
 
         terrain, wave_seed = parse_terrain(entry, wave_no)
+        spec = terrain.spec
         if match_rocks is None:
+            match_map_key = spec.key
             match_rocks = terrain.rocks
             match_seed = wave_seed
         else:
+            if spec.key != match_map_key:
+                raise ValueError(f"第 {wave_no} 波地图类型与前序波次不一致")
             if terrain.rocks != match_rocks:
                 raise ValueError(f"第 {wave_no} 波地形岩石布局与前序波次不一致")
             if wave_seed != match_seed:
@@ -251,7 +276,7 @@ def load(path: Path | str) -> list[Battle]:
             raise ValueError(f"第 {wave_no} 波 hp={hp} 与上一波剩余 {prev_remaining} 不一致")
         cash = require_int(entry["coins"], f"第 {wave_no} 波 coins", 0)
         budget = require_int(entry["budget"], f"第 {wave_no} 波 budget", 0)
-        expected_budget = mod.effective_budget(w)
+        expected_budget = mod.effective_budget(w, spec.budget)
         if budget != expected_budget:
             raise ValueError(f"第 {wave_no} 波预算 {budget} 与当前配置 {expected_budget} 不一致")
         board = parse_board(entry["towers"], wave_no, terrain)
@@ -302,6 +327,7 @@ def load(path: Path | str) -> list[Battle]:
                 rocks=saved_rocks,
                 modifier=mod.key,
                 seed=wave_seed,
+                map_key=spec.key,
             )
         )
         prev_remaining = remaining

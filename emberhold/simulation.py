@@ -5,8 +5,6 @@ from heapq import heappop, heappush
 from typing import NamedTuple
 
 from .config import (
-    CORE,
-    GATES,
     HP,
     MORTAR_SPLASH_RADIUS,
     MORTAR_SPLASH_RATIO,
@@ -86,8 +84,9 @@ class Field:
         ]
         jammed: set[Cell] = set()
         if modifier.emp_count > 0 and raw_towers:
+            core = terrain.spec.core
             nearest = sorted(
-                raw_towers, key=lambda item: (dist(item[0], CORE), item[0][1], item[0][0])
+                raw_towers, key=lambda item: (dist(item[0], core), item[0][1], item[0][0])
             )
             jammed = {item[0] for item in nearest[: modifier.emp_count]}
         self.jammed_towers: frozenset[Cell] = frozenset(jammed)
@@ -131,15 +130,16 @@ class Field:
         if gate not in walkable:
             return None
         risk = self._shadow_risk if pass_barricades else self.risk
+        core = self.terrain.spec.core
         # 堆按 f=g+h 排序，同分按整条路径的坐标序列决定，保留稳定的重放顺序。
-        heap = [(float(dist(gate, CORE)), (gate,), 0.0)]
+        heap = [(float(dist(gate, core)), (gate,), 0.0)]
         best = {gate: (0.0, (gate,))}
         while heap:
             _, path, cost = heappop(heap)
             cell = path[-1]
             if best[cell] != (cost, path):
                 continue
-            if cell == CORE:
+            if cell == core:
                 return path
             # 先射击后移动，计入离开格的风险；代价相同时保留字典序较小的路径。
             new_cost = cost + 1.0 + weight * risk[cell]
@@ -151,14 +151,14 @@ class Field:
                 if neighbor in best and best[neighbor] <= candidate:
                     continue
                 best[neighbor] = candidate
-                heappush(heap, (new_cost + dist(neighbor, CORE), new_path, new_cost))
+                heappush(heap, (new_cost + dist(neighbor, core), new_path, new_cost))
         return None
 
     def routes(self, *, pass_barricades: bool = False) -> list[Route]:
         """对每个入口分别偏向最短路、折中和避火，去重后按坐标序列稳定排序。"""
         candidates = (
             self.find_route(g, k, pass_barricades=pass_barricades)
-            for g in GATES
+            for g in self.terrain.spec.gates
             for k in (0, 0.12, 1)
         )
         return sorted({p for p in candidates if p})
