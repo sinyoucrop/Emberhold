@@ -34,6 +34,43 @@ class ArchiveTests(unittest.TestCase):
         view.mouse = next(area.center for area, action in view.buttons if action == key)
         view.click(1)
 
+    def test_archived_removal_review_is_read_only(self):
+        """档案中重算单塔结果和返回战报，均不影响当前防线和原战报文件。"""
+        source = DesktopGame(seed=42)
+        source.edit((4, 8))
+        source.edit((5, 6))
+        source.launch()
+        path = save(source.history, self.root)
+        original = path.read_bytes()
+        before = dict(self.live.board), self.live.cash, list(self.live.undo)
+        self.click("archive")
+        self.click(0)
+        view = self.live.active
+        self.click("advisor")
+        self.click("replan")
+        view.update(0.016)
+        view.draw()
+        self.assertEqual(view.advisor.alternative.damage, 7)
+        self.assertTrue(view.advisor.alternate)
+        self.assertEqual(view.battle.board, source.board)
+        self.assertFalse({"retry", "challenge", "buy", "list"} & {k for _, k in view.buttons})
+        view.action("challenge")
+        self.assertIsNone(view.target)
+        self.click("forward")
+        self.assertFalse(view.advisor.alternate)
+        self.click("close")
+        self.assertIs(view, self.live.active)
+        self.assertEqual(view.mode, "report")
+        self.assertIsNone(view.advisor)
+        view.key(pg.K_b)
+        view.key(pg.K_ESCAPE)
+        self.assertIsNone(view.advisor)
+        self.assertEqual(view.mode, "report")
+        self.click("close")
+        self.assertIs(self.live.active, self.live)
+        self.assertEqual((self.live.board, self.live.cash, self.live.undo), before)
+        self.assertEqual(path.read_bytes(), original)
+
     def test_empty_and_seed_challenge(self):
         self.click("archive")
         a = self.live.active

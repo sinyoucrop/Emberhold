@@ -31,6 +31,7 @@ PAGE_SIZE = 6
 DIGITS = {pg.K_0 + i: str(i) for i in range(10)}
 DIGITS.update({getattr(pg, f"K_KP{i}"): str(i) for i in range(10)})
 PLAYBACK = {
+    "advisor",
     "stats",
     "prev",
     "next",
@@ -166,6 +167,10 @@ class Archive(Game):
                 self.live.reset(classic=classic, seed=seed, map_key=self.target_map)
                 self.live.archive = None
             return
+        if self.advisor:
+            # 复盘面板的 close 只返回战报，不能直接关闭档案或触发同图挑战。
+            self.advisor_action(a)
+            return
         if self.modal:
             if a in {"stats", "prev", "next", "quitmodal"}:
                 super().action(a)
@@ -233,6 +238,7 @@ class Archive(Game):
         """复用现有按钮样式，隐藏对局编辑、重试和开战入口。"""
         if (
             key in PLAYBACK
+            or (self.advisor and key in {"replan", "back", "forward"})
             or key in {"list", "challenge", "close", "cancel", "confirm"}
             or self.mode == "library"
         ):
@@ -242,7 +248,8 @@ class Archive(Game):
         """沿用回放生命和金币，标明只读状态。"""
         super().header()
         txt(self.s, "只读回放", 915, 36, 17, GOLD, True, "center")
-        self.btn(993, 16, 183, 40, "档案列表   Esc", "list")
+        if not self.advisor:
+            self.btn(993, 16, 183, 40, "档案列表   Esc", "list")
 
     def action_panel(self):
         """战报下方提供同图新局，保留逐拍播放及统计入口。"""

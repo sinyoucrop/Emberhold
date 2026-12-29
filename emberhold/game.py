@@ -6,7 +6,9 @@ import time
 
 import pygame as pg
 
-from .agent import describe, gates, plan, tactics_tags
+from .advisor import preview_purchase
+from .advisor_panel import AdvisorPanel
+from .agent import describe, gates, tactics_tags
 from .analytics import build_wave_analytics, seek_tick_from_x
 from .art import (
     COLORS,
@@ -56,9 +58,10 @@ from .config import (
     dist,
     get_map_spec,
 )
-from .defense_memory import prefer_less_covered
+from .defense_review import plan_wave
 from .modifiers import NONE_MODIFIER, WaveModifier, get_modifier, roll_modifiers
 from .reports import Battle, save
+from .review_panel import ReviewPanel
 from .rules import build_error, price
 from .simulation import Field
 from .tactics import analyze_defense, preview_placement, risk_level
@@ -135,6 +138,7 @@ class Game:
         self.index = 0
         self.tool = 1
         self.modal = ""
+        self.advisor: AdvisorPanel | ReviewPanel | None = None
         self.message = ""
         self.alternate = False
         self.frame = 0
@@ -221,7 +225,7 @@ class Game:
 
     def edit(self, p):
         """执行一次建造或出售。先校验位置、资金与通路，再原子地更新余额和建筑。"""
-        if not self.prep or self.pending:
+        if not self.prep or self.pending or self.modal:
             return
         if self.tool == 4:
             if p not in self.board:
@@ -247,16 +251,7 @@ class Game:
         """锁定防线，让智能体选兵和选路，再记录一份可回放的正式结算。"""
         w = len(self.history)
         mod = self.modifiers[w]
-        d = plan(
-            self.board,
-            w,
-            self.hp,
-            terrain=self.terrain,
-            modifier=mod,
-            seed=self.seed,
-        )
-        if w and not self.terrain.is_classic:
-            d = prefer_less_covered(d, (b.board for b in self.history))
+        d = plan_wave(self.board, self.hp, self.history, self.terrain, mod, self.seed)
         result = Field(self.board, terrain=self.terrain, modifier=mod).simulate(
             d.team, True, self.hp
         )
@@ -309,14 +304,48 @@ class Game:
 
     def update(self, dt):
         """按实际帧间隔推进动画，一倍速时每个逻辑拍播放 0.385 秒。"""
+        if self.advisor:
+            self.advisor.advance()
+            return
         if self.mode == "play" and not self.modal and not self.paused:
             self.frame += dt * self.speed / 0.385
             if self.frame >= len(self.battle.result.frames):
                 self.report(self.index)
 
+    def advisor_action(self, key):
+        """只在当前快照有效时购买。双塔共用一次撤销，任何失败都不扣钱。"""
+        panel = self.advisor
+        if key == "buy" and isinstance(panel, AdvisorPanel):
+            choice = panel.choice
+            if panel.busy or not choice or not choice.useful:
+                return
+            if not panel.matches(self):
+                self.toast("防线已变化，请重新打开布防参谋")
+            else:
+                try:
+                    board, cash = preview_purchase(
+                        self.board, self.cash, choice.builds, self.terrain
+                    )
+                except ValueError as exc:
+                    self.toast(str(exc))
+                else:
+                    self.undo.append((dict(self.board), self.cash))
+                    self.board, self.cash = board, cash
+                    self.toast(f"已建造 {len(choice.builds)} 座，花费 {choice.cost} 金币    Z 撤销")
+        elif key != "close":
+            if isinstance(key, str):
+                panel.action(key)
+            return
+        self.advisor = None
+        self.modal = ""
+        self.buttons = []
+
     def action(self, a):
         """统一处理按钮与键盘事件。工具编号、界面操作名共用一个入口。"""
         if self.pending:
+            return
+        if self.advisor:
+            self.advisor_action(a)
             return
         if a == "quitmodal":
             self.modal = ""
@@ -345,6 +374,10 @@ class Game:
             return
         elif a == "help":
             self.modal = "help"
+        elif a == "advisor" and ((self.prep and not self.end) or self.mode == "report"):
+            self.advisor = AdvisorPanel(self) if self.prep else ReviewPanel(self)
+            self.modal = "advisor"
+            self.buttons = []
         elif a == "mode_switch":
             if self.prep and not self.history and not self.board:
                 if self.classic:
@@ -427,7 +460,9 @@ class Game:
         if self.pending:
             return
         if button == 3:
-            if self.modal:
+            if self.advisor:
+                self.action("close")
+            elif self.modal:
                 self.modal = ""
             elif self.prep:
                 self.tool = None
@@ -437,6 +472,10 @@ class Game:
             if r.collidepoint(self.mouse):
                 self.action(k)
                 return
+        if self.advisor:
+            if self.cell in self.terrain.ground or self.cell in self.terrain.rocks:
+                self.advisor.pick(self.cell)
+            return
         if (
             not self.modal
             and self.mode == "play"
@@ -459,6 +498,12 @@ class Game:
 
     def key(self, k):
         """同一按键按当前阶段分派，避免回放时误触发下一波。"""
+        if self.advisor:
+            if k in (pg.K_ESCAPE, pg.K_b):
+                self.action("close")
+            else:
+                self.advisor.key(k)
+            return
         if self.modal:
             if k in (pg.K_ESCAPE, pg.K_F1):
                 self.modal = ""
@@ -486,6 +531,8 @@ class Game:
                 self.action("undo")
             if k == pg.K_h:
                 self.action("overlay")
+            if k == pg.K_b:
+                self.action("advisor")
             if k == pg.K_r:
                 self.action("routes_preview")
             if k in (pg.K_SPACE, pg.K_RETURN):
@@ -498,6 +545,8 @@ class Game:
             if k == pg.K_LEFT:
                 self.action("left")
         else:
+            if k == pg.K_b:
+                self.action("advisor")
             if k == pg.K_TAB:
                 self.action("stats")
             if k == pg.K_SPACE and not self.end:
@@ -529,7 +578,7 @@ class Game:
         ln(s, EDGE, (0, 71), (W, 71))
         emblem(s, 48, 35, 27)
         txt(s, "余烬要塞", 88, 25, 24, INK, True)
-        txt(s, "E M B E R H O L D", 90, 52, 12, GOLD, True)
+        txt(s, "E M B E R H O L D", 90, 52, 12, GOLD, True, maxw=95)
         for x in (263, 487, 695):
             ln(s, EDGE, (x, 17), (x, 56))
         hp = self.hp
@@ -611,9 +660,17 @@ class Game:
         icon_r = max(12, round(20 * m.scale))
         p = self.cell
         board = self.shown
+        if isinstance(self.advisor, ReviewPanel) and self.advisor.alternate:
+            # 重算路线下要同步更新电磁干扰标记，不能只抹去建筑图标。
+            board = board.copy()
+            del board[self.advisor.choice.cell]
         mod = self.current_modifier
         tip = ""
-        defense = self.defense_map() if self.prep and self.overlay_mode >= 1 else None
+        defense = (
+            self.defense_map()
+            if self.prep and self.overlay_mode >= 1 and not self.advisor
+            else None
+        )
         jammed = (
             defense.jammed_towers
             if defense is not None
@@ -638,7 +695,7 @@ class Game:
             for i, g in enumerate(spec.gates):
                 portal(s, *center(g, m), i, direction=gate_direction(g, spec), r=icon_r)
             core(s, *center(spec.core, m), r=icon_r)
-        if self.mode == "report":
+        if self.mode == "report" and not self.advisor:
             d = self.battle.decision
             self.routes(d.rival if self.alternate else d.team, CYAN if self.alternate else ORANGE)
         if p in self.terrain.ground | self.terrain.rocks and not self.modal:
@@ -724,6 +781,8 @@ class Game:
             tower(s, cx, cy, k, icon_r)
             if q in jammed:
                 jammed_badge(s, cx, cy, scale=m.scale)
+        if self.advisor:
+            return
         if self.mode == "play":
             self.animate()
         if self.message and time.monotonic() < self.until and self.prep:
@@ -910,8 +969,9 @@ class Game:
             ("热力  H", "main"),
             ("热力+路 H", "gold"),
         )[self.overlay_mode]
-        self.btn(938, 102, 118, 35, overlay_label, "overlay", overlay_style, n=14)
-        self.btn(1064, 102, 92, 35, "撤销  Z", "undo", n=14, enabled=bool(self.undo))
+        self.btn(866, 102, 94, 35, "参谋  B", "advisor", "gold", 14, enabled=not self.pending)
+        self.btn(968, 102, 99, 35, overlay_label, "overlay", overlay_style, n=14)
+        self.btn(1075, 102, 81, 35, "撤销  Z", "undo", n=14, enabled=bool(self.undo))
         barricades_used = sum(1 for kind in self.board.values() if kind == 3)
         mod = self.current_modifier
         spec = self.spec
@@ -1173,9 +1233,10 @@ class Game:
             why = "所有试算方案都被拦截，本波未能破防。"
         txt(s, why, 766, 516, 15, MUTED, maxw=385)
         self.btn(
-            764, 553, 190, 47, "显示实际路线" if self.alternate else "对比备选路线", "compare", n=15
+            764, 553, 137, 47, "显示实际路线" if self.alternate else "对比备选路线", "compare", n=15
         )
-        self.btn(965, 553, 191, 47, "回放本波", "replay", n=15)
+        self.btn(910, 553, 112, 47, "回放本波", "replay", n=15)
+        self.btn(1031, 553, 125, 47, "布防复盘  B", "advisor", "gold", n=15)
         bonus_income = mod.effective_bonus_income(spec)
         income_text = f"+{spec.income}" + (f" (+{bonus_income} 悬赏)" if bonus_income else "")
         summary = f"炉心 {b.hp} → {b.hp - b.result.damage}     守城收入 {income_text} 金币"
@@ -1463,7 +1524,7 @@ class Game:
                 ),
                 (
                     "建筑与溅射",
-                    "按 1–4 建造，5 出售，Z 撤销，H/R 看态势。迫击炮具备 1 格 50% 溅射伤害。",
+                    "按 1–4 建造，5 出售，Z 撤销，B 打开参谋，H/R 看态势。迫击炮有 1 格 50% 溅射。",
                 ),
                 (
                     "攻城决策",
@@ -1505,6 +1566,9 @@ class Game:
         self.s.blit(self.bg, (0, 0))
         self.header()
         self.grid()
+        if self.advisor:
+            self.advisor.draw(self)
+            return self.s
         if self.prep:
             self.prep_panel()
         else:
