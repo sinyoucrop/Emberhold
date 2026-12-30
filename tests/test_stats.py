@@ -4,9 +4,10 @@ import dataclasses
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from emberhold.agent import Decision, plan
-from emberhold.config import BUDGET, GATES, HP, INCOME, START, TOWERS, UNITS
+from emberhold.config import BUDGET, CLASSIC_SPEC, GATES, HP, INCOME, START, TOWERS, UNITS
 from emberhold.reports import Battle, load, save
 from emberhold.simulation import Field, Frame, Result
 from emberhold.stats import summarize_match, summarize_wave
@@ -251,6 +252,21 @@ class StatsTests(unittest.TestCase):
             self.assertEqual(sum(t.shots for t in wave_sum.towers), expected_shots)
             self.assertEqual(sum(t.kills for t in wave_sum.towers), wave_sum.kills)
         self.assertEqual(sum(w.kills for w in match_sum.waves), match_sum.total_kills)
+
+    def test_summarize_match_uses_spec_budget(self):
+        """summarize_match 按地图规格 budget 长度判定通关与上限，并拒绝混用地图。"""
+        short_spec = dataclasses.replace(CLASSIC_SPEC, budget=BUDGET[:2])
+        win_history = _build_match(LAYOUTS["双狙"])
+        with patch("emberhold.stats.get_map_spec", return_value=short_spec):
+            summary = summarize_match(win_history[:2])
+            self.assertTrue(summary.complete)
+            self.assertTrue(summary.won)
+            with self.assertRaises(ValueError):
+                summarize_match(win_history[:3])
+
+        mixed = [win_history[0], dataclasses.replace(win_history[1], map_key="citadel")]
+        with self.assertRaises(ValueError):
+            summarize_match(mixed)
 
 
 if __name__ == "__main__":

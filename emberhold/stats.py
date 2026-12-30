@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .config import BUDGET, TOWERS, UNITS, Cell, get_map_spec
+from .config import TOWERS, UNITS, Cell, get_map_spec
 from .modifiers import get_modifier
 from .reports import Battle
 from .rules import price
@@ -140,16 +140,22 @@ def summarize_wave(battle: Battle, wave: int) -> WaveSummary:
 def summarize_match(history: list[Battle]) -> MatchSummary:
     """汇总整局或阶段性战报序列。
 
-    输入长度须位于 1–6 波之间，且各波生命链须严格衔接（上一波归零后不得再有后续波次）。
-    won 仅在打满全部波次且 final_hp > 0 时为 True；局部对局 complete 与 won 均为 False。
+    输入长度须位于 1 到对应地图总波数之间，且地图标识与生命链须前后衔接（归零后不得再有后续波次）。
+    won 仅在打满该地图全部波次且 final_hp > 0 时为 True；局部对局 complete 与 won 均为 False。
     mean_ms 保留原始浮点均值，供调用方按需格式化。
     """
-    if not 1 <= len(history) <= len(BUDGET):
-        raise ValueError(f"战报波数须为 1–{len(BUDGET)}，实际为 {len(history)}")
+    if not history:
+        raise ValueError("战报波数不能为空")
+    spec = get_map_spec(history[0].map_key)
+    total_waves = len(spec.budget)
+    if len(history) > total_waves:
+        raise ValueError(f"战报波数须为 1–{total_waves}，实际为 {len(history)}")
 
     waves: list[WaveSummary] = []
     prev_hp_after: int | None = None
     for wave_idx, battle in enumerate(history):
+        if battle.map_key != spec.key:
+            raise ValueError(f"第 {wave_idx + 1} 波地图类型与前序波次不一致")
         if prev_hp_after == 0:
             raise ValueError(f"第 {wave_idx} 波炉心已归零，不应存在第 {wave_idx + 1} 波")
         summary = summarize_wave(battle, wave_idx)
@@ -165,8 +171,8 @@ def summarize_match(history: list[Battle]) -> MatchSummary:
     return MatchSummary(
         waves_played=len(waves),
         waves_cleared=sum(1 for wave in waves if wave.hp_after > 0),
-        complete=final_hp == 0 or len(waves) == len(BUDGET),
-        won=len(waves) == len(BUDGET) and final_hp > 0,
+        complete=final_hp == 0 or len(waves) == total_waves,
+        won=len(waves) == total_waves and final_hp > 0,
         final_hp=final_hp,
         total_damage=sum(wave.damage for wave in waves),
         total_kills=sum(wave.kills for wave in waves),

@@ -58,6 +58,7 @@ from .art import (
     tower,
     txt,
 )
+from .audio import SoundBank
 from .config import (
     ALL_MAP_SPECS,
     CLASSIC_SPEC,
@@ -87,12 +88,15 @@ class Game:
         seed: int | None = None,
         map_key: str = CLASSIC_SPEC.key,
         ai_mode: str = DEFAULT_AI_MODE,
+        muted: bool = False,
     ):
         """创建逻辑画布并初始化对局；默认进入随机模式与完全体协同 AI。"""
         self.s = pg.Surface((W, H))
         self.mouse = (-1, -1)
         self.buttons = []
         self.speed = 1
+        self.audio = SoundBank(muted=muted)
+        self._last_sound_tick: int | None = None
         self.classic = classic
         self.map_key = get_map_spec(map_key).key
         self._modal_map_key = self.map_key
@@ -167,6 +171,7 @@ class Game:
         self._preview_key = None
         self._preview_cache = None
         self.timeline_rect = None
+        self._last_sound_tick = None
 
     @property
     def current_modifier(self) -> WaveModifier:
@@ -258,10 +263,12 @@ class Game:
         if self.tool == 4:
             self.cash += value
             self.toast(f"已出售 {TOWERS[self.board.pop(p)].name}，返还 {value} 金币")
+            self.audio.play("sell")
         else:
             self.board[p] = self.tool
             self.cash -= TOWERS[self.tool].cost
             self.message = ""
+            self.audio.play("build")
 
     def launch(self):
         """锁定防线，让智能体选兵和选路，再记录一份可回放的正式结算。"""
@@ -319,6 +326,25 @@ class Game:
         self.paused = False
         self.mode = "play"
         self.alternate = False
+        self._last_sound_tick = None
+        self.audio.reset_playback()
+
+    def _play_tick_sounds(self, tick: int) -> None:
+        """按当前逻辑拍的新增事件播放一次性开火与突破音效。"""
+        frame = self.battle.result.frames[tick]
+        board = self.battle.board
+        if frame.events:
+            self.audio.play("leak", tick=tick)
+        shot_map = {0: "shot_mg", 1: "shot_sniper", 2: "shot_mortar"}
+        for pos, _, _, _ in frame.shots:
+            event = shot_map.get(board.get(pos))
+            if event:
+                self.audio.play(event, tick=tick)
+
+    def _play_wave_end_sound(self) -> None:
+        """根据本波结束时炉心是否存活播放守波成功或失守音效。"""
+        hp_after = self.battle.hp - self.battle.result.damage
+        self.audio.play("defeat" if hp_after <= 0 else "victory")
 
     def report(self, i):
         """切换到指定波次的战报，默认显示真实进攻路线。"""
@@ -333,8 +359,15 @@ class Game:
             return
         if self.mode == "play" and not self.modal and not self.paused:
             self.frame += dt * self.speed / 0.385
-            if self.frame >= len(self.battle.result.frames):
+            frames = self.battle.result.frames
+            if self.frame >= len(frames):
+                self._play_wave_end_sound()
                 self.report(self.index)
+            else:
+                cur_tick = int(self.frame)
+                if cur_tick != self._last_sound_tick:
+                    self._last_sound_tick = cur_tick
+                    self._play_tick_sounds(cur_tick)
 
     def advisor_action(self, key):
         """只在当前快照有效时购买。双塔共用一次撤销，任何失败都不扣钱。"""
@@ -356,6 +389,7 @@ class Game:
                     self.undo.append((dict(self.board), self.cash))
                     self.board, self.cash = board, cash
                     self.toast(f"已建造 {len(choice.builds)} 座，花费 {choice.cost} 金币    Z 撤销")
+                    self.audio.play("build")
         elif key != "close":
             if isinstance(key, str):
                 panel.action(key)
@@ -373,6 +407,11 @@ class Game:
             return
         if a == "quitmodal":
             self.modal = ""
+        elif a == "mute":
+            muted = self.audio.toggle_mute()
+            if not muted:
+                self.audio.play("click")
+            self.toast("音效已静音 [M]" if muted else "音效已开启 [M]")
         elif a == "reset":
             self.reset()
         elif a == "reset_random":
@@ -489,6 +528,7 @@ class Game:
                 )
                 + 0.32
             )
+            self._last_sound_tick = int(self.frame)
 
     def click(self, button):
         """先响应上层按钮，再处理棋盘点选；右键取消工具或关闭弹窗。"""
@@ -527,6 +567,7 @@ class Game:
                 )
                 self.paused = True
                 self.frame = tick + 0.32
+                self._last_sound_tick = tick
             return
         if not self.modal and self.cell in self.terrain.ground | self.terrain.rocks:
             self.edit(self.cell)
@@ -552,6 +593,8 @@ class Game:
             return
         if k == pg.K_F1:
             self.action("help")
+        if k == pg.K_m:
+            self.action("mute")
         if k == pg.K_ESCAPE:
             if self.prep:
                 self.tool = None
@@ -684,6 +727,62 @@ class Game:
             portal(s, *center(g, m), i, direction=gate_direction(g, self.spec), r=icon_r)
         core(s, *center(self.spec.core, m), r=icon_r)
 
+    def _hover_enemy_tip(self, p) -> str:
+        """返回战斗播放或暂停阶段悬停格 p 的敌军与待入场城门详情。"""
+        if self.mode != "play" or not self.history:
+            return ""
+        b = self.battle
+        frames = b.result.frames
+        if not frames:
+            return ""
+        t = max(0, min(int(self.frame), len(frames) - 1))
+        f = self.frame - t
+        frame = frames[t]
+        mod = get_modifier(b.modifier)
+        before_steps = frame.before_steps or {}
+
+        occupants: list[tuple[int, int, int, bool]] = []
+        for i, k, before_cell, hp_before in frame.before:
+            if f <= 0.24:
+                cell_now, hp_now = before_cell, hp_before
+            else:
+                if i not in frame.after:
+                    continue
+                path = b.decision.team[i][1]
+                idx = before_steps.get(i, path.index(before_cell))
+                end = len(path) - 1 - frame.after[i][2]
+                m_idx = idx + (end - idx) * min(1.0, (f - 0.24) / 0.67)
+                cell_now = path[min(end, round(m_idx))]
+                hp_now = frame.after[i][1]
+            if cell_now == p:
+                occupants.append((i, k, hp_now, i in frame.waiting))
+
+        parts: list[str] = []
+        if occupants:
+            if len(occupants) == 1:
+                _, k, hp_now, waiting = occupants[0]
+                max_hp = mod.unit_health(k)
+                parts.append(f"{UNITS[k].name}  血量 {hp_now}/{max_hp}")
+            else:
+                by_kind: dict[int, int] = {}
+                total_hp = 0
+                total_max = 0
+                min_hp: int | None = None
+                for _, k, hp_now, _ in occupants:
+                    by_kind[k] = by_kind.get(k, 0) + 1
+                    total_hp += hp_now
+                    total_max += mod.unit_health(k)
+                    min_hp = hp_now if min_hp is None else min(min_hp, hp_now)
+                roster = "、".join(f"{UNITS[k].name}×{cnt}" for k, cnt in sorted(by_kind.items()))
+                parts.append(
+                    f"{len(occupants)} 名（{roster}）  残血 {min_hp}  总血 {total_hp}/{total_max}"
+                )
+            if any(w_flag for _, _, _, w_flag in occupants):
+                parts.append("[射程外集结]")
+        if p in frame.pending_gates:
+            parts.append("[分批待入场]")
+        return "  ".join(parts)
+
     def grid(self):
         """叠加射程预览、火力热力图、建筑、干扰标记、回放与底部提示，不修改实际棋盘。"""
         s = self.s
@@ -735,6 +834,7 @@ class Game:
             self.routes(d.rival if self.alternate else d.team, CYAN if self.alternate else ORANGE)
         if p in self.terrain.ground | self.terrain.rocks and not self.modal:
             a, b = center(p, m)
+            enemy_tip = self._hover_enemy_tip(p) if not self.advisor else ""
             k = board.get(p, self.tool if self.prep else None)
             valid = p in self.terrain.buildable and p not in board
             if k is not None and k < 3 and (valid or p in board):
@@ -769,6 +869,13 @@ class Game:
                     tip += "    阻挡步兵（幽影可穿行）"
                 if p in jammed:
                     tip += "    [电磁干扰]"
+                if enemy_tip:
+                    tip += f"  |  {enemy_tip}"
+            elif enemy_tip:
+                if p in spec.gates:
+                    tip = f"{spec.gate_names[spec.gates.index(p)]}  {enemy_tip}"
+                else:
+                    tip = enemy_tip
             elif p in spec.gates:
                 tip = spec.gate_names[spec.gates.index(p)] + "    敌军入口，不可建造"
             elif p == spec.core:
@@ -809,7 +916,9 @@ class Game:
                     if cur_cov > 0
                     else "火力盲区（0 塔覆盖）"
                 )
-            outline = TEAL if valid or p in board else RED
+            outline = (
+                CYAN if (enemy_tip and p not in board) else (TEAL if valid or p in board else RED)
+            )
             rect(s, outline, (a - half + 1, b - half + 1, tile_size, tile_size), tile_rad + 1, 2)
         for q, k in board.items():
             cx, cy = center(q, m)
@@ -820,12 +929,12 @@ class Game:
             return
         if self.mode == "play":
             self.animate()
-        if self.message and time.monotonic() < self.until and self.prep:
+        if self.message and time.monotonic() < self.until:
             tip = self.message
-            txt(s, tip, 374, 784, 16, GOLD, True, "center")
+            txt(s, tip, 324, 784, 15, GOLD, True, "center", 580)
         elif tip:
             txt(s, f"({p[0]}, {p[1]})", 30, 784, 15, TEAL, True)
-            txt(s, tip, 130, 784, 15, INK, False, "left", 578)
+            txt(s, tip, 114, 784, 15, INK, False, "left", 506)
         elif defense is not None:
             for x, level, label_text in [
                 (34, 0, "盲区"),
@@ -841,17 +950,37 @@ class Game:
             summary = f"覆盖 {ratio}%"
             if weak is not None:
                 summary += f"   最弱入口：{weak.gate_name}（暴露 {weak.exposure:.0f}）"
-            txt(s, summary, 718, 784, 14, GOLD if self.overlay_mode == 2 else TEAL, True, "right")
+            txt(
+                s,
+                summary,
+                622,
+                784,
+                14,
+                GOLD if self.overlay_mode == 2 else TEAL,
+                True,
+                "right",
+                282,
+            )
         else:
             for x, c, m_text in [
-                (34, ORANGE, "敌军入口"),
-                (132, TEAL, f"炉心·{spec.name}"),
-                (288, GOLD, "炉心护域(禁建)"),
-                (434, "#8596a6", "岩石"),
-                (504, CYAN, "悬停查看射程与详情"),
+                (32, ORANGE, "敌军入口"),
+                (118, TEAL, f"炉心·{spec.name}"),
+                (250, GOLD, "炉心护域"),
+                (338, "#8596a6", "岩石"),
+                (396, CYAN, "悬停查射程与敌军详情"),
             ]:
                 dot(s, c, (x, 784), 5)
-                txt(s, m_text, x + 13, 784, 15, MUTED)
+                txt(s, m_text, x + 11, 784, 14, MUTED)
+        self.btn(
+            634,
+            770,
+            90,
+            28,
+            "静音 M" if self.audio.muted else "音效 M",
+            "mute",
+            "gold" if self.audio.muted else "normal",
+            n=13,
+        )
 
     def animate(self):
         """根据整数拍取快照，再用小数部分绘制开火、等待、移动、击杀和扣血。"""
@@ -859,6 +988,7 @@ class Game:
         m = self.metrics
         scale = m.scale
         b = self.battle
+        mod = get_modifier(b.modifier)
         t = int(self.frame)
         f = self.frame - t
         frame = b.result.frames[t]
@@ -955,6 +1085,7 @@ class Game:
                 for (dx, dy), (_, k, hp, _) in zip(spread_offsets[len(units)], units):
                     ux, uy = x + dx, y + dy
                     enemy(s, ux, uy, k, sub_r)
+                    ratio = min(1.0, max(0.0, hp / mod.unit_health(k)))
                     rect(s, "#0a121b", (ux - sub_bar_w // 2, uy - sub_bar_y, sub_bar_w, 3), 1)
                     rect(
                         s,
@@ -962,7 +1093,7 @@ class Game:
                         (
                             ux - sub_bar_w // 2,
                             uy - sub_bar_y,
-                            max(1, int(sub_bar_w * hp / UNITS[k].health)),
+                            max(1, int(sub_bar_w * ratio)),
                             3,
                         ),
                         1,
@@ -982,11 +1113,12 @@ class Game:
                     True,
                     "center",
                 )
+            ratio = min(1.0, max(0.0, hp / mod.unit_health(k)))
             rect(s, "#0a121b", (x - bar_w // 2, y - bar_y_off, bar_w, 4), 1)
             rect(
                 s,
                 ENEMY[k],
-                (x - bar_w // 2, y - bar_y_off, max(1, int(bar_w * hp / UNITS[k].health)), 4),
+                (x - bar_w // 2, y - bar_y_off, max(1, int(bar_w * ratio)), 4),
                 1,
             )
         if events and f > 0.74:
@@ -1614,7 +1746,7 @@ class Game:
             lines = [
                 (
                     "胜负条件",
-                    f"守住 {len(spec.budget)} 波且炉心存活即胜。前五波守住各得 {spec.income} 金币，炉心不回血。",
+                    f"守住 {len(spec.budget)} 波且炉心存活即胜。前 {len(spec.budget) - 1} 波守住各得 {spec.income} 金币，炉心不回血。",
                 ),
                 (
                     "防堵规则",
@@ -1626,17 +1758,24 @@ class Game:
                 ),
                 (
                     "建筑与溅射",
-                    "按 1–4 建造，5 出售，Z 撤销，B 打开参谋，H/R 看态势。迫击炮有 1 格 50% 溅射。",
+                    "1–4 建造，5 出售，Z 撤销，B 参谋，H/R 态势；迫击炮 1 格 50% 溅射。",
                 ),
                 (
                     "攻城决策",
                     "A* 寻路、束搜索与遗传协同，支持分兵错峰防溅射与射程外等慢兵集结强冲。",
                 ),
-                ("回放控制", "空格暂停，方向键/点进度条跳转，战报按 Tab 看统计，F11 全屏。"),
+                (
+                    "回放与复盘",
+                    "空格暂停，方向键/进度条跳转；战报 Tab 统计、B 逐塔复盘、F11 全屏。",
+                ),
+                (
+                    "战报档案",
+                    "按 F2 打开战报档案，支持本地只读回放、按种子开局与同图挑战。",
+                ),
             ]
             for j, (key, val) in enumerate(lines):
-                txt(s, key, 251, 177 + j * 48, 16, TEAL, True)
-                txt(s, val, 352, 177 + j * 48, 16, INK, maxw=594)
+                txt(s, key, 251, 173 + j * 42, 16, TEAL, True)
+                txt(s, val, 352, 173 + j * 42, 16, INK, maxw=594)
             ln(s, EDGE, (250, 457), (950, 457))
             for j, (name, cost, hp, dmg) in enumerate(UNITS):
                 y = 491 + j * 43
