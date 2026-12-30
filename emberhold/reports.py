@@ -9,6 +9,7 @@ from pathlib import Path
 from .agent import Decision
 from .config import (
     CLASSIC_SPEC,
+    DEFAULT_DIFFICULTY,
     HP,
     MAX_RALLY_GROUPS,
     MAX_SPAWN_DELAY,
@@ -21,6 +22,7 @@ from .config import (
     compact_order,
     get_map_spec,
     normalize_order,
+    validate_difficulty,
 )
 from .modifiers import get_modifier
 from .rules import connected, price, valid_tower_spacing, validate
@@ -42,6 +44,7 @@ class Battle:
     modifier: str = "none"
     seed: int | None = None
     map_key: str = CLASSIC_SPEC.key
+    difficulty: str = DEFAULT_DIFFICULTY
 
 
 def report_folder() -> Path:
@@ -80,7 +83,8 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
     data = []
     for w, battle in enumerate(history):
         decision = battle.decision
-        spec = get_map_spec(battle.map_key)
+        difficulty = validate_difficulty(battle.difficulty)
+        spec = get_map_spec(battle.map_key, difficulty)
         mod = get_modifier(battle.modifier)
         # 波次在文件里从 1 开始。记录预演和实战两栏，方便排查两者不一致的问题。
         entry: dict[str, object] = dict(
@@ -102,6 +106,8 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
         )
         if spec.key != CLASSIC_SPEC.key:
             entry["map"] = spec.key
+        if difficulty != DEFAULT_DIFFICULTY:
+            entry["difficulty"] = difficulty
         if battle.seed is not None:
             entry["seed"] = battle.seed
         if battle.rocks is not None and frozenset(battle.rocks) != spec.classic_rocks:
@@ -159,16 +165,20 @@ def load(path: Path | str) -> list[Battle]:
             raise ValueError(f"{label} 必须是二元坐标数组")
         return (require_int(raw[0], f"{label}[0]"), require_int(raw[1], f"{label}[1]"))
 
-    def parse_terrain(entry: dict, wave_no: int) -> tuple[MapLayout, int | None]:
+    def parse_terrain(entry: dict, wave_no: int) -> tuple[MapLayout, int | None, str]:
         raw_map = entry.get("map", CLASSIC_SPEC.key)
         if raw_map is None:
             raw_map = CLASSIC_SPEC.key
-        spec: MapSpec = get_map_spec(raw_map)
+        raw_diff = entry.get("difficulty", DEFAULT_DIFFICULTY)
+        if raw_diff is None:
+            raw_diff = DEFAULT_DIFFICULTY
+        difficulty = validate_difficulty(raw_diff)
+        spec: MapSpec = get_map_spec(raw_map, difficulty)
         raw_seed = entry.get("seed")
         if raw_seed is not None and type(raw_seed) is not int:
             raise ValueError(f"第 {wave_no} 波 seed 必须是整数")
         if "rocks" not in entry or entry["rocks"] is None:
-            return default_map(spec), raw_seed
+            return default_map(spec), raw_seed, difficulty
         raw_rocks = entry["rocks"]
         if not isinstance(raw_rocks, list):
             raise ValueError(f"第 {wave_no} 波 rocks 必须是列表")
@@ -180,7 +190,7 @@ def load(path: Path | str) -> list[Battle]:
                 raise ValueError(f"第 {wave_no} 波 rocks 包含重复坐标: {cell}")
             seen.add(cell)
             parsed.append(cell)
-        return build_map(parsed, seed=raw_seed, spec=spec), raw_seed
+        return build_map(parsed, seed=raw_seed, spec=spec), raw_seed, difficulty
 
     def parse_board(raw: object, wave_no: int, terrain: MapLayout) -> Board:
         if not isinstance(raw, list):
@@ -264,6 +274,7 @@ def load(path: Path | str) -> list[Battle]:
     history: list[Battle] = []
     prev_remaining: int | None = None
     match_map_key: str | None = None
+    match_difficulty: str | None = None
     match_rocks: frozenset[Cell] | None = None
     match_seed: int | None = None
     for w, entry in enumerate(raw_data):
@@ -278,10 +289,11 @@ def load(path: Path | str) -> list[Battle]:
         if require_int(entry["wave"], f"第 {wave_no} 波 wave", 1) != wave_no:
             raise ValueError(f"第 {wave_no} 波编号不连续: {entry['wave']}")
 
-        terrain, wave_seed = parse_terrain(entry, wave_no)
+        terrain, wave_seed, wave_difficulty = parse_terrain(entry, wave_no)
         spec = terrain.spec
         if match_rocks is None:
             match_map_key = spec.key
+            match_difficulty = wave_difficulty
             match_rocks = terrain.rocks
             match_seed = wave_seed
             if len(raw_data) > len(spec.budget):
@@ -291,6 +303,8 @@ def load(path: Path | str) -> list[Battle]:
         else:
             if spec.key != match_map_key:
                 raise ValueError(f"第 {wave_no} 波地图类型与前序波次不一致")
+            if wave_difficulty != match_difficulty:
+                raise ValueError(f"第 {wave_no} 波难度档位与前序波次不一致")
             if terrain.rocks != match_rocks:
                 raise ValueError(f"第 {wave_no} 波地形岩石布局与前序波次不一致")
             if wave_seed != match_seed:
@@ -360,6 +374,7 @@ def load(path: Path | str) -> list[Battle]:
                 modifier=mod.key,
                 seed=wave_seed,
                 map_key=spec.key,
+                difficulty=wave_difficulty,
             )
         )
         prev_remaining = remaining

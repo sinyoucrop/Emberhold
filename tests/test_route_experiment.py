@@ -14,14 +14,20 @@ from scripts.route_experiment import compare_routes, main, run_trials, step_coun
 class RouteTests(unittest.TestCase):
     def test_moving_sniper_switches_gate(self):
         """大纲第 4 节的两次实验均以中门 17 步路线为对照。"""
-        for y, gate, steps in [(6, 2, 24), (12, 1, 19)]:
+        cases = [
+            (6, ((0, GATES[2], 24), (1, GATES[2], 20))),
+            (12, ((0, GATES[0], 21), (1, GATES[1], 19))),
+        ]
+        for y, expected in cases:
             with self.subTest(y=y):
                 trial = compare_routes((4, y))
-                self.assertEqual((trial.damage, trial.direct_damage, trial.gain), (9, 3, 6))
-                self.assertEqual(len(trial.team), 3)
-                for (kind, path), (other, direct) in zip(trial.team, trial.direct, strict=True):
-                    self.assertEqual((kind, other), (0, 0))
-                    self.assertEqual((path[0], len(path) - 1), (GATES[gate], steps))
+                self.assertEqual((trial.damage, trial.direct_damage, trial.gain), (6, 0, 6))
+                self.assertEqual(len(trial.team), len(expected))
+                for (kind, path), (other, direct), exp in zip(
+                    trial.team, trial.direct, expected, strict=True
+                ):
+                    self.assertEqual((kind, other), (exp[0], exp[0]))
+                    self.assertEqual((path[0], len(path) - 1), (exp[1], exp[2]))
                     self.assertEqual((direct[0], len(direct) - 1), (GATES[1], 17))
 
     def test_rejects_invalid_builds(self):
@@ -54,7 +60,7 @@ class RouteTests(unittest.TestCase):
                 rows = list(csv.DictReader(stream))
             self.assertEqual(len(rows), 6)
             self.assertEqual((rows[1]["列"], rows[1]["行"], rows[1]["塔型"]), ("4", "6", "狙击塔"))
-            self.assertEqual((rows[1]["智能入口"], rows[1]["智能步数"]), ("南门", "24"))
+            self.assertEqual((rows[1]["智能入口"], rows[1]["智能步数"]), ("南门", "24、20"))
             self.assertEqual((rows[4]["最短路步数"], rows[4]["损血差"]), ("17", "6"))
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main(["--csv", str(path)])
@@ -62,4 +68,4 @@ class RouteTests(unittest.TestCase):
 
     def test_split_routes_keep_unit_order(self):
         trial = compare_routes((4, 6))
-        self.assertEqual(step_counts((trial.team[0], trial.direct[0], trial.team[1])), "24、17、24")
+        self.assertEqual(step_counts((trial.team[0], trial.direct[0], trial.team[1])), "24、17、20")

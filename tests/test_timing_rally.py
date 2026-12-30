@@ -45,7 +45,7 @@ class TimingAndRallyTests(unittest.TestCase):
 
         valid_team = (Order(0, path, delay=0, rally=1), Order(0, path, delay=2, rally=1))
         validate({}, 0, valid_team)
-        self.assertEqual(price(valid_team), 24)
+        self.assertEqual(price(valid_team), 14)
 
         bad_orders = [
             Order(0, path, delay=-1, rally=0),

@@ -51,7 +51,7 @@ class DefenseMemoryTests(unittest.TestCase):
             d = g.history[-1].decision
             self.assertEqual((d.team, d.rival), (single.rival, single.team))
             self.assertEqual(
-                (gates(d.team), d.count, d.forecast, g.hp), ("中门", single.count, 10, 11)
+                (gates(d.team), d.count, d.forecast, g.hp), ("中门", single.count, 7, 17)
             )
             g.report(1)
             g.action("retry")
@@ -67,5 +67,5 @@ class DefenseMemoryTests(unittest.TestCase):
         raw = plan(last.board, 5, last.hp, terrain=terrain, modifier=mods[5], seed=1041)
         self.assertNotEqual(last.decision.team, raw.team)
         self.assertEqual(gates(last.decision.team), "中门")
-        self.assertEqual(gates(last.decision.rival), "中门、南门")
-        self.assertEqual([b.result.damage for b in history], [0, 0, 8, 9, 12, 1])
+        self.assertEqual(gates(last.decision.rival), "北门、中门")
+        self.assertEqual([b.result.damage for b in history], [0, 0, 6, 6, 10, 8])

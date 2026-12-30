@@ -3,12 +3,19 @@
 import argparse
 
 from emberhold.agent import plan
-from emberhold.config import HP, TOWERS
+from emberhold.config import (
+    DEFAULT_DIFFICULTY,
+    DIFFICULTIES,
+    DIFFICULTY_LABELS,
+    HP,
+    TOWERS,
+    get_map_spec,
+)
 from emberhold.defense_memory import prefer_less_covered
 from emberhold.modifiers import NONE_MODIFIER, WaveModifier
 from emberhold.rules import build_error
 from emberhold.simulation import Field
-from emberhold.terrain import CITADEL_MAP, CLASSIC_MAP, MapLayout
+from emberhold.terrain import CLASSIC_MAP, MapLayout, default_map
 
 # 每个三元组依次为建筑编号、列、行。编号从 0 开始，对应配置表中的顺序。
 # 所有坐标均位于炉心禁建护域之外，且攻击塔之间满足 8 邻禁贴（路障可贴邻衔接）。
@@ -164,14 +171,21 @@ if __name__ == "__main__":
         default="pass",
         help="选择评测地图：pass（灰壁关隘，默认）、citadel（余烬中庭）或 all。",
     )
+    parser.add_argument(
+        "--difficulty",
+        choices=(*DIFFICULTIES, "all"),
+        default=DEFAULT_DIFFICULTY,
+        help="选择难度档位：standard（标准攻势，默认）、hard（高压攻势）或 all。",
+    )
     args = parser.parse_args()
-    if args.map in ("pass", "all"):
-        if args.map == "all":
-            print("== 灰壁关隘 (16×16) ==")
-        for name, spec in LAYOUTS.items():
-            print(name, *evaluate_layout(spec, terrain=CLASSIC_MAP))
-    if args.map in ("citadel", "all"):
-        if args.map == "all":
-            print("== 余烬中庭 (21×21) ==")
-        for name, spec in CITADEL_LAYOUTS.items():
-            print(name, *evaluate_layout(spec, terrain=CITADEL_MAP))
+    diffs = DIFFICULTIES if args.difficulty == "all" else (args.difficulty,)
+    maps = ("pass", "citadel") if args.map == "all" else (args.map,)
+    for diff in diffs:
+        for map_key in maps:
+            spec = get_map_spec(map_key, diff)
+            terrain = default_map(spec)
+            layouts = LAYOUTS if map_key == "pass" else CITADEL_LAYOUTS
+            if len(maps) > 1 or len(diffs) > 1 or diff != DEFAULT_DIFFICULTY:
+                print(f"== {spec.name} ({spec.size}×{spec.size}) · {DIFFICULTY_LABELS[diff]} ==")
+            for name, build_spec in layouts.items():
+                print(name, *evaluate_layout(build_spec, terrain=terrain))

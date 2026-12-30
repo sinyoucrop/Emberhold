@@ -172,6 +172,7 @@ def run_match(
                 modifier=mod.key,
                 seed=seed,
                 map_key=map_spec.key,
+                difficulty=map_spec.difficulty,
             )
         )
         hp -= result.damage

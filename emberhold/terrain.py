@@ -319,8 +319,17 @@ DEFAULT_MAPS: dict[str, MapLayout] = {
 }
 
 
+_DEFAULT_MAP_CACHE: dict[MapSpec, MapLayout] = {
+    CLASSIC_SPEC: CLASSIC_MAP,
+    CITADEL_SPEC: CITADEL_MAP,
+}
+
+
 def default_map(spec: MapSpec = CLASSIC_SPEC) -> MapLayout:
-    """返回指定地图规格对应的预设固定岩石布局。"""
-    if spec.key in DEFAULT_MAPS:
-        return DEFAULT_MAPS[spec.key]
-    return build_map(spec.classic_rocks, seed=None, spec=spec)
+    """返回指定地图规格对应的预设固定岩石布局（保留难度等完整 MapSpec 配置）。"""
+    cached = _DEFAULT_MAP_CACHE.get(spec)
+    if cached is not None:
+        return cached
+    built = build_map(spec.classic_rocks, seed=None, spec=spec)
+    _DEFAULT_MAP_CACHE[spec] = built
+    return built

@@ -1,4 +1,4 @@
-"""桌面启动入口。在仓库根目录运行 python main.py，也支持 --map/--seed/--classic/--replay/--mute。"""
+"""桌面启动入口。在仓库根目录运行 python main.py，也支持 --map/--difficulty/--seed/--classic/--replay/--mute。"""
 
 import argparse
 import ctypes
@@ -13,7 +13,7 @@ import pygame as pg
 
 from emberhold.archive import Archive, DesktopGame
 from emberhold.art import BG, H, W, emblem
-from emberhold.config import ALL_MAP_SPECS, CLASSIC_SPEC
+from emberhold.config import ALL_MAP_SPECS, CLASSIC_SPEC, DEFAULT_DIFFICULTY, DIFFICULTIES
 from emberhold.reports import load as load_report
 
 
@@ -39,6 +39,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         choices=[spec.key for spec in ALL_MAP_SPECS],
         default=CLASSIC_SPEC.key,
         help="选择地图（默认 pass）",
+    )
+    parser.add_argument(
+        "--difficulty",
+        choices=list(DIFFICULTIES),
+        default=DEFAULT_DIFFICULTY,
+        help="选择难度档位：standard（标准攻势，默认）或 hard（高压攻势）",
     )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(
@@ -89,6 +95,7 @@ def build_desktop_game(args: argparse.Namespace) -> DesktopGame:
         classic=args.classic,
         seed=args.seed,
         map_key=args.map,
+        difficulty=args.difficulty,
         muted=args.mute,
     )
 

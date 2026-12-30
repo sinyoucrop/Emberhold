@@ -73,7 +73,7 @@ def analyze(
     if top is not None and top < 1:
         raise ValueError("每波导出数量应为正整数")
     first = history[0]
-    spec = get_map_spec(first.map_key)
+    spec = get_map_spec(first.map_key, first.difficulty)
     terrain = (
         default_map(spec)
         if first.rocks is None

@@ -123,7 +123,10 @@ class AntiTurtlingAndMechanicsTests(unittest.TestCase):
         expected_splash = int(expected_direct * MORTAR_SPLASH_RATIO)
         self.assertEqual(len(first_shots), 2)
         self.assertEqual(first_shots[0], ((2, 8), 0, expected_direct, True))
-        self.assertEqual(first_shots[1], ((2, 8), 1, expected_splash, False))
+        # 斥候 18 血恰好被迫击炮 65%（19 点）溅射一发清群；幽影 24 血则可抗住一次溅射。
+        self.assertEqual(first_shots[1], ((2, 8), 1, expected_splash, True))
+        shadow_res = Field(board).simulate(((2, mid_route), (2, mid_route)), record=True)
+        self.assertEqual(shadow_res.frames[0].shots[1], ((2, 8), 1, expected_splash, False))
 
         # 汇总统计应准确计入迫击炮的溅射伤害与总击杀。
         decision = Decision(team, result.damage, team, result.damage, 1, len(routes), 1)

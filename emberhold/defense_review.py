@@ -70,7 +70,11 @@ class DefenseReview:
             raise ValueError("请选择已结算的波次")
         battle = history[index]
         rocks = terrain.spec.classic_rocks if battle.rocks is None else frozenset(battle.rocks)
-        if battle.map_key != terrain.spec.key or rocks != terrain.rocks:
+        if (
+            battle.map_key != terrain.spec.key
+            or battle.difficulty != terrain.spec.difficulty
+            or rocks != terrain.rocks
+        ):
             raise ValueError("战报与地图不匹配")
         self.terrain = terrain
         self.modifier = get_modifier(battle.modifier)

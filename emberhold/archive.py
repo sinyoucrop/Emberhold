@@ -22,7 +22,7 @@ from .art import (
     rect,
     txt,
 )
-from .config import ALL_MAP_SPECS, HP, get_map_spec
+from .config import ALL_MAP_SPECS, DEFAULT_DIFFICULTY, DIFFICULTY_LABELS, HP, get_map_spec
 from .game import Game
 from .reports import Battle, load, report_folder
 from .terrain import build_map, default_map, generate_map
@@ -91,6 +91,7 @@ class Archive(Game):
         self.error = ""
         self.target: tuple[bool, int | None] | None = None
         self.target_map: str = live.map_key
+        self.target_difficulty: str = live.difficulty
         self.seed_map: str = live.map_key
         try:
             self.files = sorted(
@@ -117,13 +118,14 @@ class Archive(Game):
             self.rows.append((file, history))
 
     def _open(self, history: list[Battle]):
-        """按存档地图与岩石重建底图，保留原始词条和帧，不从种子推测旧版地形。"""
+        """按存档地图、难度与岩石重建底图，保留原始词条和帧，不从种子推测旧版地形。"""
         first, last = history[0], history[-1]
-        spec = get_map_spec(first.map_key)
+        spec = get_map_spec(first.map_key, first.difficulty)
         self.history = history
         self.hp = last.hp - last.result.damage
         self.seed = first.seed
         self.map_key = spec.key
+        self.difficulty = spec.difficulty
         self.classic = first.rocks is None
         self.terrain = (
             default_map(spec) if self.classic else build_map(first.rocks, seed=self.seed, spec=spec)
@@ -135,10 +137,12 @@ class Archive(Game):
     def _challenge(self, *, typed: bool = False):
         """先验证当前生成器能否还原地形。失败时保留原局，旧版自定义地图仍可查看。"""
         map_key = self.seed_map if typed else self.map_key
-        spec = get_map_spec(map_key)
+        difficulty = self.live.difficulty if typed else self.difficulty
+        spec = get_map_spec(map_key, difficulty)
         if not typed and self.classic:
             self.target = (True, None)
             self.target_map = spec.key
+            self.target_difficulty = spec.difficulty
             return
         seed = int(self.digits) if typed else self.seed
         if seed is not None:
@@ -151,6 +155,7 @@ class Archive(Game):
             if typed or terrain.rocks == self.terrain.rocks:
                 self.target = (False, seed)
                 self.target_map = spec.key
+                self.target_difficulty = spec.difficulty
                 return
         self.error = "此战报的地图无法用当前种子还原，仅支持回放"
         self.mode = "library"
@@ -166,7 +171,12 @@ class Archive(Game):
                 self.target = None
             elif a == "confirm":
                 classic, seed = self.target
-                self.live.reset(classic=classic, seed=seed, map_key=self.target_map)
+                self.live.reset(
+                    classic=classic,
+                    seed=seed,
+                    map_key=self.target_map,
+                    difficulty=self.target_difficulty,
+                )
                 self.live.archive = None
             return
         if self.advisor:
@@ -339,13 +349,18 @@ class Archive(Game):
                 txt(s, "文件损坏或版本不兼容", 355, y + 32, 16, RED)
                 continue
             first, last = history[0], history[-1]
-            spec = get_map_spec(first.map_key)
+            spec = get_map_spec(first.map_key, first.difficulty)
+            diff_tag = (
+                f"·{DIFFICULTY_LABELS[first.difficulty][:2]}"
+                if first.difficulty != DEFAULT_DIFFICULTY
+                else ""
+            )
             name = (
-                f"{spec.name}·经典"
+                f"{spec.name}·经典{diff_tag}"
                 if first.rocks is None
-                else f"{spec.name}·自定义"
+                else f"{spec.name}·自定义{diff_tag}"
                 if first.seed is None
-                else f"{spec.name} #{first.seed}"
+                else f"{spec.name} #{first.seed}{diff_tag}"
             )
             txt(s, name, 355, y + 32, 17, GOLD, True, maxw=185)
             hp = last.hp - last.result.damage

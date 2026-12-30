@@ -1,6 +1,6 @@
 """地图、经济和兵种参数。所有格子均用 (列, 行) 表示，左上角为 (0, 0)。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 Cell = tuple[int, int]
@@ -69,6 +69,25 @@ class Unit(NamedTuple):
     damage: int
 
 
+DIFFICULTIES: tuple[str, ...] = ("standard", "hard")
+DEFAULT_DIFFICULTY = "standard"
+DIFFICULTY_LABELS: dict[str, str] = {
+    "standard": "标准攻势",
+    "hard": "高压攻势",
+}
+DIFFICULTY_DESCRIPTIONS: dict[str, str] = {
+    "standard": "默认大波次节奏，均衡混搭稳健通关。",
+    "hard": "每波攻城预算更高，高密度强压挑战。",
+}
+
+
+def validate_difficulty(difficulty: str) -> str:
+    """校验并返回合法难度档位标识；非法类型或未知档位抛出 ValueError。"""
+    if not isinstance(difficulty, str) or difficulty not in DIFFICULTY_LABELS:
+        raise ValueError(f"未知难度档位: {difficulty!r}，可选值为 {', '.join(DIFFICULTIES)}")
+    return difficulty
+
+
 @dataclass(frozen=True)
 class MapSpec:
     """单张地图的几何、防围城规则与经济基线，供经典图与新增大图共用。"""
@@ -92,6 +111,18 @@ class MapSpec:
     max_plans: int
     min_disjoint_paths: int = 2
     emp_targets: int = 1
+    hard_budget: tuple[int, ...] = ()
+    difficulty: str = DEFAULT_DIFFICULTY
+
+    def with_difficulty(self, difficulty: str = DEFAULT_DIFFICULTY) -> "MapSpec":
+        """返回应用指定难度后的地图规格；standard 保持默认预算，hard 切换至高压预算。"""
+        checked = validate_difficulty(difficulty)
+        if checked == self.difficulty:
+            return self
+        if checked == "hard":
+            return replace(self, budget=self.hard_budget or self.budget, difficulty="hard")
+        base = MAP_SPECS.get(self.key)
+        return base if base is not None else replace(self, difficulty="standard")
 
 
 # 入口的顺序必须与下方的名称一一对应，供战报和界面共用。
@@ -154,8 +185,9 @@ TOWERS = (
     Tower("迫击炮", 56, 5, 30, 3),
     Tower("路障", 12, 0, 0, 1),
 )
-UNITS = (Unit("斥候", 12, 30, 3), Unit("重甲", 26, 110, 7), Unit("幽影", 20, 24, 4))
-BUDGET = (36, 42, 50, 60, 70, 80)  # 每波攻城方独立预算，剩余部分不结转。
+UNITS = (Unit("斥候", 7, 18, 1), Unit("重甲", 22, 96, 5), Unit("幽影", 17, 24, 3))
+BUDGET = (35, 42, 51, 60, 70, 82)  # 每波攻城方独立预算（标准攻势），剩余部分不结转。
+HARD_BUDGET = (42, 49, 56, 66, 77, 89)  # 高压攻势每波独立预算。
 HP = 30  # 炉心初始生命
 START = 140  # 初始金币
 INCOME = 44  # 仅成功守住非终局波次时发放
@@ -220,6 +252,7 @@ CLASSIC_SPEC = MapSpec(
     income=INCOME,
     bounty_bonus=14,
     budget=BUDGET,
+    hard_budget=HARD_BUDGET,
     classic_rocks=frozenset(ROCKS),
     random_rock_count=26,
     step_range=(14, 28),
@@ -241,7 +274,8 @@ CITADEL_SPEC = MapSpec(
     start_cash=220,
     income=74,
     bounty_bonus=20,
-    budget=(60, 76, 94, 114, 136, 162),
+    budget=(63, 77, 94, 112, 132, 154),
+    hard_budget=(70, 84, 102, 120, 142, 166),
     classic_rocks=CITADEL_ROCKS,
     random_rock_count=48,
     step_range=(10, 22),
@@ -254,8 +288,8 @@ ALL_MAP_SPECS: tuple[MapSpec, ...] = (CLASSIC_SPEC, CITADEL_SPEC)
 MAP_SPECS: dict[str, MapSpec] = {spec.key: spec for spec in ALL_MAP_SPECS}
 
 
-def get_map_spec(key: str) -> MapSpec:
-    """按地图标识查找对应的 MapSpec。未知标识或非字符串时抛出 ValueError。"""
+def get_map_spec(key: str, difficulty: str = DEFAULT_DIFFICULTY) -> MapSpec:
+    """按地图标识与难度档位查找对应的 MapSpec。未知标识、难度或非字符串时抛出 ValueError。"""
     if not isinstance(key, str) or key not in MAP_SPECS:
         raise ValueError(f"未知地图标识: {key!r}")
-    return MAP_SPECS[key]
+    return MAP_SPECS[key].with_difficulty(difficulty)
