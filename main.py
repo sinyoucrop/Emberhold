@@ -1,4 +1,4 @@
-"""桌面启动入口。在仓库根目录运行 python main.py，也支持 --map/--difficulty/--seed/--classic/--replay/--mute。"""
+"""桌面启动入口。支持 --map/--difficulty/--ai-mode/--seed/--classic/--replay/--mute/--direct。"""
 
 import argparse
 import ctypes
@@ -11,10 +11,12 @@ from pathlib import Path
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame as pg
 
+from emberhold.agent import AI_MODES, DEFAULT_AI_MODE
 from emberhold.archive import Archive, DesktopGame
 from emberhold.art import BG, H, W, emblem
 from emberhold.config import ALL_MAP_SPECS, CLASSIC_SPEC, DEFAULT_DIFFICULTY, DIFFICULTIES
 from emberhold.reports import load as load_report
+from emberhold.settings import UserSettings, load_settings, userdata_folder
 
 
 def _non_negative_int(value: str) -> int:
@@ -46,6 +48,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_DIFFICULTY,
         help="选择难度档位：standard（标准攻势，默认）或 hard（高压攻势）",
     )
+    parser.add_argument(
+        "--ai-mode",
+        choices=list(AI_MODES),
+        default=DEFAULT_AI_MODE,
+        help="选择攻城 AI 策略档位：basic（基础直攻）、standard（标准混合）或 tactical（完全体协同，默认）",
+    )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(
         "--seed",
@@ -70,10 +78,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="启动时默认静音",
     )
+    parser.add_argument(
+        "--direct",
+        action="store_true",
+        help="跳过主标题菜单，直接进入对局",
+    )
     return parser.parse_args(argv)
 
 
-def build_desktop_game(args: argparse.Namespace) -> DesktopGame:
+def build_desktop_game(
+    args: argparse.Namespace,
+    *,
+    settings: UserSettings | None = None,
+    persist_settings: bool = False,
+    enable_title: bool = False,
+) -> DesktopGame:
     """根据已解析的命令行参数创建桌面对局或直接挂载指定战报的只读档案视图。
 
     当指定 --replay 且文件不存在或校验失败时，抛出带清晰中文说明的 ValueError。
@@ -86,7 +105,12 @@ def build_desktop_game(args: argparse.Namespace) -> DesktopGame:
             raise ValueError(f"战报文件不存在：{replay_path}") from exc
         except (OSError, ValueError, RecursionError) as exc:
             raise ValueError(f"战报文件读取或校验失败（{replay_path}）：{exc}") from exc
-        desktop = DesktopGame(muted=args.mute)
+        desktop = DesktopGame(
+            muted=args.mute,
+            settings=settings,
+            persist_settings=persist_settings,
+            enable_title=enable_title,
+        )
         archive = Archive(desktop, replay_path.parent)
         archive._open(history)
         desktop.archive = archive
@@ -95,8 +119,12 @@ def build_desktop_game(args: argparse.Namespace) -> DesktopGame:
         classic=args.classic,
         seed=args.seed,
         map_key=args.map,
+        ai_mode=args.ai_mode,
         difficulty=args.difficulty,
         muted=args.mute,
+        settings=settings,
+        persist_settings=persist_settings,
+        enable_title=enable_title,
     )
 
 
@@ -110,12 +138,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         except OSError:
             pass
     pg.font.init()
+    settings = load_settings(userdata_folder())
     try:
-        desktop = build_desktop_game(args)
+        desktop = build_desktop_game(
+            args,
+            settings=settings,
+            persist_settings=True,
+            enable_title=True,
+        )
     except ValueError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         pg.quit()
         return 1
+    if args.replay is None and args.seed is None and not args.classic and not args.direct:
+        desktop.open_title()
     pg.display.init()
     pg.display.set_caption("余烬要塞   Emberhold")
     icon = pg.Surface((64, 64), pg.SRCALPHA)
@@ -144,6 +180,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         game.mouse = point(pg.mouse.get_pos())
         for e in pg.event.get():
             if e.type == pg.QUIT:
+                desktop.autosave_if_active()
                 pg.quit()
                 return 0
             if e.type == pg.KEYDOWN:
@@ -153,14 +190,65 @@ def main(argv: Sequence[str] | None = None) -> int:
                         (dw, dh) if full else size, pg.FULLSCREEN if full else pg.RESIZABLE
                     )
                 else:
-                    game.key(e.key)
-                game = desktop.active
-                game.draw()
-            if e.type == pg.MOUSEBUTTONDOWN:
+                    editing_fn = getattr(game, "is_text_editing", None)
+                    editing_text = bool(editing_fn()) if callable(editing_fn) else False
+                    if not editing_text or e.key in (
+                        pg.K_RETURN,
+                        pg.K_KP_ENTER,
+                        pg.K_BACKSPACE,
+                        pg.K_DELETE,
+                        pg.K_ESCAPE,
+                        pg.K_LEFT,
+                        pg.K_RIGHT,
+                        pg.K_UP,
+                        pg.K_DOWN,
+                        pg.K_TAB,
+                    ):
+                        game.key(e.key)
+                if desktop.quit_requested:
+                    desktop.autosave_if_active()
+                    pg.quit()
+                    return 0
+                next_game = desktop.active
+                if next_game is not game:
+                    game = next_game
+                    game.mouse = point(pg.mouse.get_pos())
+                    game.draw()
+            elif e.type == pg.TEXTINPUT:
+                text_fn = getattr(game, "text_input", None)
+                if callable(text_fn):
+                    text_fn(e.text)
+            elif e.type == pg.MOUSEWHEEL:
+                wheel_fn = getattr(game, "wheel", None)
+                if callable(wheel_fn):
+                    wheel_fn(e.y)
+            elif e.type == pg.MOUSEMOTION:
                 game.mouse = point(e.pos)
+                if e.buttons[0]:
+                    drag_fn = getattr(game, "drag", None)
+                    if callable(drag_fn):
+                        drag_fn(game.mouse, e.buttons)
+            elif e.type == pg.MOUSEBUTTONDOWN:
+                game.mouse = point(e.pos)
+                if e.button == 1:
+                    game.mouse_down = True
                 game.click(e.button)
-                game = desktop.active
-                game.draw()
+                if desktop.quit_requested:
+                    desktop.autosave_if_active()
+                    pg.quit()
+                    return 0
+                next_game = desktop.active
+                if next_game is not game:
+                    game = next_game
+                    game.mouse = point(e.pos)
+                    game.draw()
+            elif e.type == pg.MOUSEBUTTONUP:
+                game.mouse = point(e.pos)
+                if e.button == 1:
+                    game.mouse_down = False
+                up_fn = getattr(game, "mouse_up", None)
+                if callable(up_fn):
+                    up_fn(e.button)
         game.update(dt)
         frame = game.draw()
         screen.fill(BG)
@@ -169,7 +257,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         pg.display.flip()
         # 先让玩家看到正在推演的提示，再执行同步搜索。重置时钟可避免动画跳帧。
-        if game.pending:
+        if getattr(game, "pending", False):
             game.launch()
             game.draw()
             clock.tick()

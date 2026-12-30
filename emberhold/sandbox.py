@@ -1,0 +1,1388 @@
+"""攻防沙盒与三档 AI 同盘对决。数据对比层零 pygame 依赖，交互视图使用 Kenney CC0 皮肤。"""
+
+import math
+import random
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from .agent import (
+    AI_MODE_LABELS,
+    AI_MODES,
+    Decision,
+    describe,
+    gates,
+    plan,
+    tactics_tags,
+)
+from .analytics import seek_tick_from_x
+from .config import (
+    CLASSIC_SPEC,
+    DEFAULT_DIFFICULTY,
+    DIFFICULTY_LABELS,
+    HP,
+    TOWERS,
+    Board,
+    Cell,
+    dist,
+    get_map_spec,
+    validate_difficulty,
+)
+from .modifiers import ALL_MODIFIERS, NONE_MODIFIER, WaveModifier
+from .rules import build_error
+from .simulation import Field, Result
+from .tactics import analyze_defense, risk_level
+from .terrain import CLASSIC_MAP, MapLayout, default_map, generate_map
+from .vfx import CombatVFX
+
+if TYPE_CHECKING:
+    import pygame as pg
+
+SANDBOX_RICH_CASH = 999
+AI_ACCENT_COLORS = ("#ff855c", "#74caff", "#59e2c4")  # basic / standard / tactical
+_SANDBOX_SPEED_CYCLE: dict[float, float] = {0.5: 1.0, 1.0: 2.0, 2.0: 4.0, 4.0: 0.5}
+
+
+def _short_sandbox_error(err: str) -> str:
+    """将建造报错压缩为格上简短原因标签。"""
+    if "护域" in err:
+        return "护域禁建"
+    if "紧贴" in err:
+        return "攻击塔禁贴"
+    if "路障已达上限" in err:
+        return "路障已满"
+    if "金币不足" in err:
+        return "金币不足"
+    if "封死" in err:
+        return "不可封口"
+    if "互不重合" in err:
+        return "通路不足"
+    return "不可建造"
+
+
+@dataclass(frozen=True)
+class ComparisonEntry:
+    """单个 AI 档位在同一防线与波次下的规划决策与回放结算。"""
+
+    ai_mode: str
+    label: str
+    decision: Decision
+    result: Result
+
+
+def compare_ai_modes(
+    board: Board,
+    wave: int,
+    hp: int = HP,
+    *,
+    terrain: MapLayout = CLASSIC_MAP,
+    modifier: WaveModifier = NONE_MODIFIER,
+    seed: int | None = None,
+) -> tuple[ComparisonEntry, ...]:
+    """在完全相同的防线、波次、地形与词条上顺序运行三档 AI 并返回对照结果。"""
+    field = Field(board, terrain=terrain, modifier=modifier)
+    entries: list[ComparisonEntry] = []
+    for mode in AI_MODES:
+        decision = plan(
+            board,
+            wave,
+            hp,
+            terrain=terrain,
+            modifier=modifier,
+            seed=seed,
+            ai_mode=mode,
+        )
+        result = field.simulate(decision.team, record=True, hp=hp)
+        if result.damage != decision.forecast:
+            raise RuntimeError(
+                f"AI 档位 {mode} 预演损血 {decision.forecast} 与模拟结果 {result.damage} 不一致"
+            )
+        entries.append(
+            ComparisonEntry(
+                ai_mode=mode,
+                label=AI_MODE_LABELS[mode],
+                decision=decision,
+                result=result,
+            )
+        )
+    return tuple(entries)
+
+
+class SandboxView:
+    """独立 1200×808 极简交互式攻防沙盒，支持自由布防、三档 AI 对决与逐拍回放。"""
+
+    def __init__(
+        self,
+        *,
+        map_key: str = CLASSIC_SPEC.key,
+        difficulty: str = DEFAULT_DIFFICULTY,
+        wave: int = 2,
+        on_close: Callable[[], None] | None = None,
+        muted: bool = True,
+    ):
+        import pygame as pg
+
+        from .art import H, W
+        from .audio import SoundBank
+
+        self.on_close = on_close
+        self.s = pg.Surface((W, H))
+        self.mouse: tuple[int, int] = (-1, -1)
+        self.buttons: list[tuple[pg.Rect, str]] = []
+        self.audio = SoundBank(muted=muted)
+        self._rng = random.Random(2026)
+
+        self.difficulty = validate_difficulty(difficulty)
+        spec = get_map_spec(map_key, self.difficulty)
+        self.map_key = spec.key
+        self.wave = max(0, min(wave, len(spec.budget) - 1))
+        self.modifier_idx = 0
+        self.classic_terrain = True
+        self.seed: int | None = None
+        self.rich_budget = True
+
+        self.terrain: MapLayout = default_map(spec)
+        self.metrics = None
+        self.bg = None
+        self.board: Board = {}
+        self.undo: list[Board] = []
+        self.cash: int = SANDBOX_RICH_CASH
+        self.hp: int = HP
+        self.tool: int | None = 1  # 0..3 建筑, 4 出售, None 未选中
+        self.overlay_mode: int = 0
+        self._defense_key = None
+        self._defense_cache = None
+        self._hover_err_key = None
+        self._hover_err_val: str = ""
+
+        self.entries: tuple[ComparisonEntry, ...] | None = None
+        self.selected_idx: int = 2
+        self.playing: bool = False
+        self.paused: bool = False
+        self.frame: float = 0.0
+        self.speed: float = 1.0
+        self.timeline_rect: pg.Rect | None = None
+        self._dragging_timeline: bool = False
+        self._last_vfx_tick: int | None = None
+        self._anim_phase: float = 0.0
+        self.vfx = CombatVFX()
+        self.message: str = ""
+
+        self._rebuild_terrain(keep_board=False)
+
+    def _speed_text(self) -> str:
+        return "0.5×" if self.speed == 0.5 else f"{int(self.speed)}×"
+
+    def _push_undo(self) -> None:
+        self.undo.append(dict(self.board))
+        if len(self.undo) > 64:
+            self.undo.pop(0)
+
+    def defense_map(self):
+        """按当前沙盒棋盘、地形与词条缓存态势分析结果。"""
+        mod = self.modifier
+        include_shadow = self.wave >= 2
+        key = (
+            tuple(sorted(self.board.items())),
+            self.spec.key,
+            self.spec.difficulty,
+            self.terrain.seed,
+            mod.key,
+            include_shadow,
+        )
+        if key != self._defense_key:
+            self._defense_key = key
+            self._defense_cache = analyze_defense(
+                self.board,
+                terrain=self.terrain,
+                modifier=mod,
+                include_shadow=include_shadow,
+            )
+        return self._defense_cache
+
+    def _hover_build_error(self, p: Cell, k: int) -> str:
+        key = (
+            tuple(sorted(self.board.items())),
+            self.cash,
+            p,
+            k,
+            self.spec.key,
+            self.terrain.seed,
+        )
+        if key != self._hover_err_key:
+            self._hover_err_key = key
+            self._hover_err_val = build_error(self.board, self.cash, p, k, terrain=self.terrain)
+        return self._hover_err_val
+
+    @property
+    def spec(self):
+        return self.terrain.spec
+
+    @property
+    def modifier(self) -> WaveModifier:
+        return ALL_MODIFIERS[self.modifier_idx]
+
+    @property
+    def selected_entry(self) -> ComparisonEntry | None:
+        if not self.entries:
+            return None
+        return self.entries[self.selected_idx]
+
+    @property
+    def cell(self) -> Cell:
+        x, y = self.mouse
+        m = self.metrics
+        return ((x - m.x) // m.cell, (y - m.y) // m.cell)
+
+    def _base_budget(self) -> int:
+        if self.rich_budget:
+            return SANDBOX_RICH_CASH
+        return self.spec.start_cash + self.wave * self.spec.income
+
+    def _spent_cash(self) -> int:
+        return sum(TOWERS[k].cost for k in self.board.values())
+
+    def _recalc_cash(self) -> None:
+        self.cash = max(0, self._base_budget() - self._spent_cash())
+
+    def _invalidate_results(self) -> None:
+        self.entries = None
+        self.playing = False
+        self.paused = False
+        self.frame = 0.0
+        self._last_vfx_tick = None
+        self.vfx.reset()
+
+    def _rebuild_terrain(self, *, keep_board: bool = False) -> None:
+        from .art import background, grid_metrics
+
+        spec = get_map_spec(self.map_key, self.difficulty)
+        if self.classic_terrain:
+            self.seed = None
+            self.terrain = default_map(spec)
+        else:
+            if self.seed is None:
+                self.seed = self._rng.randrange(1000, 100000)
+            self.terrain = generate_map(self.seed, spec=spec)
+        self.metrics = grid_metrics(spec.size)
+        self.bg = background(self.terrain)
+        if not keep_board:
+            self.board = {}
+            self.undo.clear()
+        self._defense_key = None
+        self._hover_err_key = None
+        self._recalc_cash()
+        self._invalidate_results()
+
+    def load_sample_board(self) -> None:
+        """一键载入当前地图的内置示范防线，便于立即体验三档 AI 对决。"""
+        from .blueprints import load_blueprints
+
+        bps = [bp for bp in load_blueprints(map_key=self.map_key) if bp.builtin]
+        self._push_undo()
+        self.board = {}
+        self._recalc_cash()
+        if bps:
+            for cell, kind in bps[0].towers:
+                if not build_error(self.board, self.cash, cell, kind, terrain=self.terrain):
+                    self.board[cell] = kind
+                    self.cash -= TOWERS[kind].cost
+        self._invalidate_results()
+        self.audio.play("build")
+        self.message = f"已载入示范防线（{len(self.board)} 座，Z 可撤销）"
+
+    def run_comparison(self) -> tuple[ComparisonEntry, ...]:
+        """在当前沙盒棋盘上执行三档 AI 同盘对决。"""
+        self.playing = False
+        self.paused = False
+        self.frame = 0.0
+        self.entries = compare_ai_modes(
+            self.board,
+            self.wave,
+            self.hp,
+            terrain=self.terrain,
+            modifier=self.modifier,
+            seed=self.seed,
+        )
+        self.selected_idx = len(self.entries) - 1
+        self.message = ""
+        return self.entries
+
+    def edit_cell(self, p: Cell) -> None:
+        """在沙盒棋盘建造或出售建筑，严格遵循 rules.build_error 规则校验。"""
+        if self.playing:
+            self.playing = False
+        if self.tool is None:
+            self.audio.play("error")
+            self.message = "请先选择右侧建筑，或按 1–5"
+            return
+        if self.tool == 4:
+            if p not in self.board:
+                self.audio.play("error")
+                self.message = "此处无建筑"
+                return
+            self._push_undo()
+            kind = self.board.pop(p)
+            self._recalc_cash()
+            self._invalidate_results()
+            self.audio.play("sell")
+            self.message = f"已移除 {TOWERS[kind].name}"
+            return
+        err = build_error(self.board, self.cash, p, self.tool, terrain=self.terrain)
+        if err:
+            self.audio.play("error")
+            self.message = err
+            return
+        self._push_undo()
+        self.board[p] = self.tool
+        self.cash -= TOWERS[self.tool].cost
+        self._invalidate_results()
+        self.audio.play("build")
+        self.message = ""
+
+    def action(self, key: str) -> None:
+        """统一处理沙盒按钮动作。"""
+        if key == "close":
+            if self.on_close is not None:
+                self.on_close()
+            return
+        if key == "toggle_map":
+            self.map_key = "citadel" if self.map_key == "pass" else "pass"
+            self.seed = None
+            self._rebuild_terrain(keep_board=False)
+            self.message = f"切换至 {self.spec.name}"
+        elif key == "toggle_diff":
+            self.difficulty = "hard" if self.difficulty == "standard" else "standard"
+            self._rebuild_terrain(keep_board=True)
+            self.message = DIFFICULTY_LABELS[self.difficulty]
+        elif key == "toggle_terrain":
+            if self.classic_terrain:
+                self.classic_terrain = False
+                self.seed = self._rng.randrange(1000, 100000)
+            else:
+                self.classic_terrain = True
+                self.seed = None
+            self._rebuild_terrain(keep_board=False)
+            self.message = "经典地形" if self.classic_terrain else f"随机地形 #{self.seed}"
+        elif key == "toggle_budget":
+            self.rich_budget = not self.rich_budget
+            if not self.rich_budget and self._spent_cash() > self._base_budget():
+                self._push_undo()
+                self.board = {}
+            self._recalc_cash()
+            self._invalidate_results()
+            self.message = "无限资金 999" if self.rich_budget else f"标准预算 {self._base_budget()}"
+        elif key == "wave_prev":
+            self.wave = (self.wave - 1) % len(self.spec.budget)
+            self._recalc_cash()
+            self._invalidate_results()
+        elif key == "wave_next":
+            self.wave = (self.wave + 1) % len(self.spec.budget)
+            self._recalc_cash()
+            self._invalidate_results()
+        elif key == "mod_prev":
+            self.modifier_idx = (self.modifier_idx - 1) % len(ALL_MODIFIERS)
+            self._invalidate_results()
+        elif key == "mod_next":
+            self.modifier_idx = (self.modifier_idx + 1) % len(ALL_MODIFIERS)
+            self._invalidate_results()
+        elif key == "overlay":
+            self.overlay_mode = (self.overlay_mode + 1) % 3
+            self.audio.play("click")
+        elif key == "mute":
+            muted = self.audio.toggle_mute()
+            if not muted:
+                self.audio.play("click")
+            self.message = "音效已静音 [M]" if muted else "音效已开启 [M]"
+        elif key == "undo":
+            if not self.undo:
+                self.audio.play("error")
+                self.message = "无可撤销步骤"
+                return
+            self.board = self.undo.pop()
+            self._recalc_cash()
+            self._invalidate_results()
+            self.audio.play("undo")
+            self.message = "已撤销上一步布防"
+        elif key.startswith("tool:"):
+            self.tool = int(key.split(":", 1)[1])
+            self.audio.play("select")
+            self.message = ""
+        elif key == "clear":
+            if self.board:
+                self._push_undo()
+            self.board = {}
+            self._recalc_cash()
+            self._invalidate_results()
+            self.audio.play("undo")
+            self.message = "已清空（Z 可撤销）"
+        elif key == "sample":
+            self.load_sample_board()
+        elif key == "compare":
+            self.run_comparison()
+            self.audio.play("wave_start")
+        elif key.startswith("ai:"):
+            idx = int(key.split(":", 1)[1])
+            if self.entries and 0 <= idx < len(self.entries):
+                self.selected_idx = idx
+                if self.playing:
+                    self.frame = 0.0
+                    self.paused = False
+        elif key == "play":
+            if self.entries and self.selected_entry and self.selected_entry.result.frames:
+                self.playing = True
+                self.paused = False
+                self.frame = 0.0
+                self._last_vfx_tick = None
+                self.vfx.reset()
+        elif key == "stop":
+            self.playing = False
+            self.paused = False
+            self.frame = 0.0
+            self._last_vfx_tick = None
+            self.vfx.reset()
+        elif key == "pause":
+            if self.playing:
+                self.paused = not self.paused
+        elif key == "speed":
+            self.speed = _SANDBOX_SPEED_CYCLE.get(self.speed, 1.0)
+            self.audio.play("click")
+        elif key in ("step_back", "step_fwd"):
+            entry = self.selected_entry
+            if self.playing and entry and entry.result.frames:
+                self.paused = True
+                delta = 1 if key == "step_fwd" else -1
+                max_idx = len(entry.result.frames) - 1
+                self.frame = max(0, min(max_idx, int(self.frame) + delta)) + 0.32
+
+    def _seek_timeline(self, mx: int) -> None:
+        entry = self.selected_entry
+        if not self.playing or self.timeline_rect is None or entry is None:
+            return
+        frames = entry.result.frames
+        if not frames:
+            return
+        tick = seek_tick_from_x(mx, self.timeline_rect.x, self.timeline_rect.width, len(frames))
+        self.paused = True
+        self.frame = tick + 0.32
+
+    def drag(self, pos: tuple[int, int], buttons: tuple[int, ...]) -> None:
+        if self._dragging_timeline and buttons[0]:
+            self._seek_timeline(pos[0])
+
+    def mouse_up(self, button: int) -> None:
+        if button == 1:
+            self._dragging_timeline = False
+
+    def wheel(self, dy: int) -> None:
+        if self.playing:
+            return
+        cur = 0 if self.tool is None else self.tool
+        self.tool = (cur - (1 if dy > 0 else -1)) % 5
+        self.audio.play("select")
+
+    def click(self, button: int) -> None:
+        """处理按钮点击、时间轴跳转、右键取消/快捷移除与棋盘建造。"""
+        if button == 3:
+            if self.playing:
+                self.action("stop")
+            elif self.tool is not None:
+                self.tool = None
+                self.audio.play("select")
+                self.message = "已取消建筑选择"
+            elif self.cell in self.board:
+                self._push_undo()
+                kind = self.board.pop(self.cell)
+                self._recalc_cash()
+                self._invalidate_results()
+                self.audio.play("sell")
+                self.message = f"已快捷移除 {TOWERS[kind].name}（Z 可撤销）"
+            return
+        if button != 1:
+            return
+        for area, act in reversed(self.buttons):
+            if area.collidepoint(self.mouse):
+                self.action(act)
+                return
+        if (
+            self.playing
+            and self.timeline_rect is not None
+            and self.timeline_rect.collidepoint(self.mouse)
+        ):
+            self._dragging_timeline = True
+            self._seek_timeline(self.mouse[0])
+            return
+        if self.cell in self.terrain.ground | self.terrain.rocks:
+            self.edit_cell(self.cell)
+
+    def key(self, k: int) -> None:
+        """快捷键：空格对决/暂停、回车回放、1-5 切工具、Z 撤销、H 态势、S 倍速、M 静音、Esc 退出。"""
+        import pygame as pg
+
+        if k == pg.K_ESCAPE:
+            if self.playing:
+                self.action("stop")
+            elif self.on_close is not None:
+                self.on_close()
+            return
+        if k == pg.K_SPACE:
+            if self.playing:
+                self.action("pause")
+            else:
+                self.action("compare")
+            return
+        if k in (pg.K_RETURN, pg.K_KP_ENTER):
+            if self.playing:
+                self.action("stop")
+            elif self.entries:
+                self.action("play")
+            else:
+                self.action("compare")
+            return
+        if pg.K_1 <= k <= pg.K_5:
+            self.action(f"tool:{k - pg.K_1}")
+        elif k == pg.K_z:
+            self.action("undo")
+        elif k == pg.K_h:
+            self.action("overlay")
+        elif k == pg.K_s:
+            self.action("speed")
+        elif k == pg.K_m:
+            self.action("mute")
+        elif k == pg.K_UP and self.entries:
+            self.action(f"ai:{(self.selected_idx - 1) % len(self.entries)}")
+        elif k == pg.K_DOWN and self.entries:
+            self.action(f"ai:{(self.selected_idx + 1) % len(self.entries)}")
+        elif k == pg.K_LEFT and self.playing:
+            self.action("step_back")
+        elif k == pg.K_RIGHT and self.playing:
+            self.action("step_fwd")
+
+    def update(self, dt: float) -> None:
+        """推进沙盒回放帧与战场打击特效，播放完毕后自动停留在末帧并暂停。"""
+        step_dt = max(0.0, float(dt))
+        self._anim_phase += step_dt
+        if not self.playing or self.paused:
+            return
+        self.vfx.update(step_dt)
+        entry = self.selected_entry
+        if entry is None or not entry.result.frames:
+            self.playing = False
+            return
+        self.frame += step_dt * self.speed / 0.385
+        total = len(entry.result.frames)
+        if self.frame >= total:
+            self.frame = total - 0.05
+            self.paused = True
+        else:
+            cur_t = int(self.frame)
+            if cur_t != self._last_vfx_tick:
+                self._last_vfx_tick = cur_t
+                self.vfx.on_tick(
+                    entry.result.frames[cur_t],
+                    self.board,
+                    entry.decision.team,
+                    self.metrics,
+                    self.spec.core,
+                )
+
+    def _draw_routes(self, entry: ComparisonEntry, color: str) -> None:
+        import pygame as pg
+
+        from .art import center, core, gate_direction, poly, portal
+
+        s = self.s
+        m = self.metrics
+        icon_r = max(12, round(20 * m.scale))
+        arrow_shift = round(21 * m.scale)
+        tip_len = max(5, round(7 * m.scale))
+        back_len = max(3, round(4 * m.scale))
+        wing_len = max(4, round(6 * m.scale))
+        for path in sorted({item[1] for item in entry.decision.team}):
+            points = [center(p, m) for p in path]
+            pg.draw.lines(s, "#11222b", False, points, max(5, round(7 * m.scale)))
+            pg.draw.lines(s, color, False, points, max(2, round(3 * m.scale)))
+            for j, ((x, y), (z, t)) in enumerate(zip(points, points[1:])):
+                if j % 2:
+                    continue
+                a, b = (z - x) // m.cell, (t - y) // m.cell
+                x += a * arrow_shift
+                y += b * arrow_shift
+                poly(
+                    s,
+                    color,
+                    [
+                        (x + a * tip_len, y + b * tip_len),
+                        (x - a * back_len + b * wing_len, y - b * back_len + a * wing_len),
+                        (x - a * back_len - b * wing_len, y - b * back_len - a * wing_len),
+                    ],
+                )
+        for i, g in enumerate(self.spec.gates):
+            portal(s, *center(g, m), i, direction=gate_direction(g, self.spec), r=icon_r)
+        core(s, *center(self.spec.core, m), r=icon_r)
+
+    def _draw_playback(self, entry: ComparisonEntry) -> None:
+        from .art import (
+            COLORS,
+            ENEMY,
+            GOLD,
+            INK,
+            ORANGE,
+            RED,
+            blast_ring,
+            center,
+            dot,
+            enemy,
+            glow,
+            ln,
+            pending_badge,
+            rally_ring,
+            rect,
+            txt,
+        )
+
+        frames = entry.result.frames
+        if not frames:
+            return
+        s, m = self.s, self.metrics
+        scale = m.scale
+        mod = self.modifier
+        t = max(0, min(int(self.frame), len(frames) - 1))
+        f = max(0.0, min(0.999, self.frame - t))
+        frame = frames[t]
+        before_steps = frame.before_steps or {}
+
+        for gate in frame.pending_gates:
+            pending_badge(s, *center(gate, m), scale=scale)
+
+        positions = {i: center(p, m) for i, _, p, _ in frame.before}
+        self.vfx.draw_under_units(s)
+        hit_ids_now = {target_id for _, target_id, _, _ in frame.shots}
+        mortar_blasted: set[Cell] = set()
+        for pos, target_id, _, dead in frame.shots:
+            if target_id not in positions or pos not in self.board:
+                continue
+            tx, ty = positions[target_id]
+            if f < 0.39 and not self.vfx.beams:
+                col = COLORS[self.board[pos]]
+                ln(s, col, center(pos, m), (tx, ty), max(2, round(4 * scale)))
+                ln(s, INK, center(pos, m), (tx, ty), 1)
+                glow(s, tx, ty, max(12, round(20 * scale)), col, 165)
+            if self.board[pos] == 2 and pos not in mortar_blasted:
+                mortar_blasted.add(pos)
+                blast_ring(s, tx, ty, f, scale=scale)
+            if dead and f < 0.72 and not self.vfx.sparks:
+                dot(s, GOLD, (tx, ty), max(3, int((5 + 18 * f) * scale)), 2)
+                for n in range(6):
+                    dot(
+                        s,
+                        ORANGE,
+                        (tx + math.cos(n) * f * 30 * scale, ty + math.sin(n) * f * 30 * scale),
+                        2,
+                    )
+
+        enemy_r = max(11, round(16 * scale))
+        bar_w = max(18, round(26 * scale))
+        bar_y_off = max(12, round(17 * scale))
+        for i, k, p, hp_val in frame.before:
+            if f > 0.24:
+                if i not in frame.after and not any(j == i for j, _ in frame.events):
+                    continue
+                path = entry.decision.team[i][1]
+                idx = before_steps.get(i, path.index(p))
+                end = len(path) - 1 - (frame.after[i][2] if i in frame.after else 0)
+                m_idx = idx + (end - idx) * min(1.0, (f - 0.24) / 0.67)
+                j = min(int(m_idx), end)
+                x, y = center(path[j], m)
+                if j < end:
+                    u, v = center(path[j + 1], m)
+                    x += (u - x) * (m_idx - j)
+                    y += (v - y) * (m_idx - j)
+                if i in frame.after:
+                    hp_val = frame.after[i][1]
+            else:
+                x, y = center(p, m)
+            rx, ry = round(x), round(y)
+            if i in frame.waiting:
+                rally_ring(s, rx, ry, f, scale=scale)
+            hf = self.vfx.unit_flash_strength(i)
+            if hf <= 0.0 and i in hit_ids_now and f < 0.28:
+                hf = max(0.0, 1.0 - f / 0.28)
+            enemy(s, rx, ry, k, enemy_r, hit_flash=hf, phase=self._anim_phase)
+            ratio = min(1.0, max(0.0, hp_val / mod.unit_health(k)))
+            rect(s, "#0a121b", (rx - bar_w // 2, ry - bar_y_off, bar_w, 4), 1)
+            rect(s, ENEMY[k], (rx - bar_w // 2, ry - bar_y_off, max(1, int(bar_w * ratio)), 4), 1)
+
+        self.vfx.draw_over_units(s)
+        if frame.events and f > 0.74:
+            cx, cy = center(self.spec.core, m)
+            glow(s, cx, cy, max(28, round(44 * scale)), RED, 200)
+            if not self.vfx.popups:
+                txt(
+                    s,
+                    f"-{sum(v for _, v in frame.events)}",
+                    cx - 6,
+                    cy - 28,
+                    20,
+                    RED,
+                    True,
+                    "right",
+                )
+
+    def draw(self) -> "pg.Surface":
+        """渲染 1200×808 极简沙盒：图标顶栏、左侧交互棋盘、右侧三档 AI 对决与图标播放栏。"""
+        import pygame as pg
+
+        from .art import (
+            COLORS,
+            CYAN,
+            EDGE,
+            GOLD,
+            INK,
+            MUTED,
+            ORANGE,
+            RED,
+            TEAL,
+            VIOLET,
+            W,
+            center,
+            core,
+            dashed_route,
+            emblem,
+            gate_direction,
+            heat_tile,
+            jammed_badge,
+            ln,
+            portal,
+            rect,
+            tower,
+            txt,
+        )
+        from .ui_skin import (
+            draw_button,
+            draw_icon,
+            draw_icon_button,
+            draw_panel,
+            draw_tooltip,
+        )
+
+        s = self.s
+        m = self.metrics
+        self.buttons = []
+        hover_tip: tuple[str, tuple[int, int], str] | None = None
+        s.blit(self.bg, (0, 0))
+
+        def _pill(
+            x: int,
+            y: int,
+            w: int,
+            h: int,
+            title: str,
+            act: str,
+            *,
+            icon: str | None = None,
+            style: str = "normal",
+            selected: bool = False,
+            badge: str | None = None,
+            badge_color: str | None = None,
+            font_size: int = 14,
+            tip: str = "",
+            tip_color: str = GOLD,
+        ) -> None:
+            nonlocal hover_tip
+            area = pg.Rect(x, y, w, h)
+            self.buttons.append((area, act))
+            hov = area.collidepoint(self.mouse)
+            draw_button(
+                s,
+                area,
+                title,
+                style=style,
+                hover=hov,
+                selected=selected,
+                icon=icon,
+                badge=badge,
+                badge_color=badge_color,
+                font_size=font_size,
+            )
+            if hov and tip:
+                hover_tip = (tip, self.mouse, tip_color)
+
+        def _ibtn(
+            x: int,
+            y: int,
+            w: int,
+            h: int,
+            icon: str,
+            act: str,
+            *,
+            style: str = "normal",
+            selected: bool = False,
+            icon_size: int = 18,
+            tip: str = "",
+            tip_color: str = GOLD,
+        ) -> None:
+            nonlocal hover_tip
+            area = pg.Rect(x, y, w, h)
+            self.buttons.append((area, act))
+            hov = area.collidepoint(self.mouse)
+            draw_icon_button(
+                s,
+                area,
+                icon,
+                style=style,
+                hover=hov,
+                selected=selected,
+                icon_size=icon_size,
+            )
+            if hov and tip:
+                hover_tip = (tip, self.mouse, tip_color)
+
+        # 顶栏：精简标题 + 紧凑图标胶囊
+        rect(s, "#111c28", (0, 0, W, 72))
+        ln(s, EDGE, (0, 71), (W, 71))
+        emblem(s, 46, 36, 25)
+        txt(s, "攻防沙盒", 84, 36, 23, INK, True)
+
+        _pill(
+            262,
+            16,
+            104,
+            40,
+            self.spec.name[:2],
+            "toggle_map",
+            icon="map",
+            tip=f"切换地图（当前：{self.spec.name}）",
+            tip_color=CYAN,
+        )
+        _pill(
+            374,
+            16,
+            96,
+            40,
+            "高压" if self.difficulty == "hard" else "标准",
+            "toggle_diff",
+            icon="sword",
+            style="gold" if self.difficulty == "hard" else "normal",
+            tip=f"切换攻势难度（当前：{DIFFICULTY_LABELS[self.difficulty]}）",
+        )
+        _pill(
+            478,
+            16,
+            112,
+            40,
+            "经典" if self.classic_terrain else f"#{self.seed}",
+            "toggle_terrain",
+            icon="flag",
+            style="gold" if not self.classic_terrain else "normal",
+            tip="切换经典固定地形 / 随机种子地形",
+        )
+        _pill(
+            598,
+            16,
+            104,
+            40,
+            f"{self.cash}",
+            "toggle_budget",
+            icon="coin",
+            selected=self.rich_budget,
+            tip=(
+                "沙盒无限资金 999（点击切换标准波次预算）"
+                if self.rich_budget
+                else f"标准波次预算 {self._base_budget()}（点击切换无限资金）"
+            ),
+            tip_color=TEAL,
+        )
+        ov_label, ov_style = (
+            ("态势", "normal"),
+            ("热力", "selected"),
+            ("热力+路", "gold"),
+        )[self.overlay_mode]
+        _pill(
+            714,
+            16,
+            106,
+            40,
+            ov_label,
+            "overlay",
+            icon="heatmap",
+            style=ov_style,
+            font_size=13,
+            tip="切换火力热力图与预估路线 [H]",
+            tip_color=TEAL,
+        )
+        _ibtn(
+            828,
+            16,
+            44,
+            40,
+            "undo",
+            "undo",
+            style="normal" if self.undo else "disabled",
+            tip="撤销上一步布防 [Z]" if self.undo else "暂无可撤销步骤",
+            tip_color=GOLD,
+        )
+        _ibtn(
+            880,
+            16,
+            44,
+            40,
+            "audio_off" if self.audio.muted else "audio_on",
+            "mute",
+            style="gold" if self.audio.muted else "normal",
+            tip="音效已静音 · 点击开启 [M]" if self.audio.muted else "静音 [M]",
+        )
+        _ibtn(
+            936,
+            16,
+            44,
+            40,
+            "blueprint",
+            "sample",
+            tip="一键载入当前地图示范防线",
+            tip_color=TEAL,
+        )
+        _ibtn(
+            990,
+            16,
+            44,
+            40,
+            "clear",
+            "clear",
+            style="danger",
+            tip="清空当前棋盘防线（Z 可撤销）",
+            tip_color=RED,
+        )
+        _pill(
+            1046,
+            16,
+            130,
+            40,
+            "返回",
+            "close",
+            icon="arrow_left",
+            style="main",
+            badge="Esc",
+            tip="返回主界面 [Esc]",
+            tip_color=TEAL,
+        )
+
+        # 左侧地图叠层（热力图/路线 + 三档对比路线）
+        icon_r = max(12, round(20 * m.scale))
+        if not self.playing and self.overlay_mode >= 1:
+            defense = self.defense_map()
+            has_fire = defense.covered_cells > 0
+            for q, val in defense.risk.items():
+                u, v = center(q, m)
+                s.blit(
+                    heat_tile(risk_level(val), has_fire, m.cell), (u - m.half + 1, v - m.half + 1)
+                )
+            if self.overlay_mode == 2:
+                weak_idx = defense.weakest_gate.gate_index if defense.weakest_gate else -1
+                for route in defense.safest_routes:
+                    if route.gate_index != weak_idx:
+                        dashed_route(s, route.path, CYAN, False, m)
+                if defense.weakest_gate is not None:
+                    dashed_route(s, defense.weakest_gate.path, GOLD, True, m)
+                shadow_weak = defense.shadow_weakest_gate
+                ground_paths = {route.path for route in defense.safest_routes}
+                if shadow_weak is not None and shadow_weak.path not in ground_paths:
+                    dashed_route(s, shadow_weak.path, VIOLET, True, m)
+            for i, g in enumerate(self.spec.gates):
+                portal(s, *center(g, m), i, direction=gate_direction(g, self.spec), r=icon_r)
+            core(s, *center(self.spec.core, m), r=icon_r)
+
+        entry = self.selected_entry
+        if entry is not None and not self.playing:
+            self._draw_routes(entry, AI_ACCENT_COLORS[self.selected_idx])
+
+        mod = self.modifier
+        jammed = (
+            Field(self.board, terrain=self.terrain, modifier=mod).jammed_towers
+            if mod.effective_emp_count(self.spec) > 0 and self.board
+            else frozenset()
+        )
+        p = self.cell
+        near_tile_tag: tuple[int, int, str, str] | None = None
+        if not self.playing and p in self.terrain.ground | self.terrain.rocks:
+            cx, cy = center(p, m)
+            half = m.half
+            tile_size = m.cell - 1
+            if self.tool == 4:
+                if p in self.board:
+                    k_exist = self.board[p]
+                    tint = pg.Surface((tile_size, tile_size), pg.SRCALPHA)
+                    rect(tint, (*pg.Color(RED)[:3], 64), (0, 0, tile_size, tile_size), 5)
+                    s.blit(tint, (cx - half + 1, cy - half + 1))
+                    rect(s, ORANGE, (cx - half + 1, cy - half + 1, tile_size, tile_size), 5, 2)
+                    near_tile_tag = (cx, cy - half - 14, f"移除 {TOWERS[k_exist].name}", ORANGE)
+                else:
+                    rect(s, MUTED, (cx - half + 1, cy - half + 1, tile_size, tile_size), 5, 1)
+            else:
+                k = self.board.get(
+                    p, self.tool if (self.tool is not None and self.tool < 4) else None
+                )
+                err = ""
+                if p not in self.board and k is not None:
+                    err = self._hover_build_error(p, k)
+                valid = p not in self.board and k is not None and err == ""
+                if k is not None and k < 3 and (valid or p in self.board):
+                    eff_r = mod.effective_radius(TOWERS[k].radius)
+                    cover = pg.Surface((tile_size, tile_size), pg.SRCALPHA)
+                    rect(cover, (*pg.Color(COLORS[k])[:3], 38), (0, 0, tile_size, tile_size), 4)
+                    for q in self.terrain.ground:
+                        if dist(p, q) <= eff_r:
+                            qx, qy = center(q, m)
+                            s.blit(cover, (qx - half + 1, qy - half + 1))
+                if valid and k is not None:
+                    tower(s, cx, cy, k, max(10, round(15 * m.scale)))
+                    outline = TEAL
+                elif p in self.board:
+                    outline = TEAL
+                elif k is not None and err:
+                    tint = pg.Surface((tile_size, tile_size), pg.SRCALPHA)
+                    rect(tint, (*pg.Color(RED)[:3], 56), (0, 0, tile_size, tile_size), 5)
+                    s.blit(tint, (cx - half + 1, cy - half + 1))
+                    outline = RED
+                    near_tile_tag = (cx, cy - half - 14, _short_sandbox_error(err), RED)
+                else:
+                    outline = TEAL if p in self.terrain.buildable else RED
+                rect(s, outline, (cx - half + 1, cy - half + 1, tile_size, tile_size), 5, 2)
+
+        for q, kind in self.board.items():
+            cx, cy = center(q, m)
+            if self.playing:
+                ox, oy = self.vfx.tower_offset(q)
+                tower(
+                    s,
+                    cx + ox,
+                    cy + oy,
+                    kind,
+                    icon_r,
+                    aim_angle=self.vfx.tower_aim(q),
+                    recoil=self.vfx.tower_recoil(q),
+                    flash=self.vfx.tower_flash(q),
+                )
+            else:
+                tower(s, cx, cy, kind, icon_r)
+            if q in jammed:
+                jammed_badge(s, cx, cy, scale=m.scale)
+
+        if near_tile_tag is not None:
+            tx_c, ty_c, tag_txt, tag_col = near_tile_tag
+            tw = max(72, len(tag_txt) * 12 + 16)
+            trect = pg.Rect(0, 0, tw, 22)
+            trect.center = (
+                max(m.x + tw // 2, min(m.x + m.cell * self.spec.size - tw // 2, tx_c)),
+                max(m.y + 12, ty_c),
+            )
+            rect(s, "#121d2a", trect, 6)
+            rect(s, tag_col, trect, 6, 1)
+            txt(s, tag_txt, *trect.center, 11, tag_col, True, "center", tw - 8)
+
+        if self.playing and entry is not None:
+            self._draw_playback(entry)
+
+        # 地图底栏：极简实时状态
+        if self.playing and entry is not None:
+            frames = entry.result.frames
+            cur_t = min(len(frames), int(self.frame) + 1)
+            cur_dmg = frames[min(int(self.frame), len(frames) - 1)].damage if frames else 0
+            txt(
+                s,
+                f"{entry.label}   ·   第 {cur_t}/{len(frames)} 拍   ·   损血 {cur_dmg}",
+                36,
+                784,
+                15,
+                AI_ACCENT_COLORS[self.selected_idx],
+                True,
+            )
+            txt(s, "空格 暂停 · ←/→ 步进 · S 倍速 · Esc 停止", 714, 784, 13, MUTED, False, "right")
+        elif self.message:
+            txt(s, self.message, 374, 784, 15, GOLD, True, "center", 680)
+        else:
+            eff_budget = mod.effective_budget(self.wave, self.spec.budget)
+            txt(
+                s,
+                f"第 {self.wave + 1} 波 · 攻城预算 {eff_budget} · 建筑 {len(self.board)} 座",
+                374,
+                784,
+                14,
+                MUTED,
+                True,
+                "center",
+                680,
+            )
+
+        # 右侧控制与三档 AI 对比面板 (744, 86, 432, 620)
+        draw_panel(s, (744, 86, 432, 620), style="panel", accent=CYAN)
+
+        # 波次 & 词条选择栏（悬停词条看详情）
+        _ibtn(762, 102, 32, 34, "arrow_left", "wave_prev", icon_size=14, tip="上一波次")
+        wave_box = pg.Rect(798, 102, 82, 34)
+        draw_panel(s, wave_box, style="card", radius=8)
+        txt(
+            s,
+            f"W{self.wave + 1} / {len(self.spec.budget)}",
+            *wave_box.center,
+            14,
+            INK,
+            True,
+            "center",
+        )
+        _ibtn(884, 102, 32, 34, "arrow_right", "wave_next", icon_size=14, tip="下一波次")
+
+        _ibtn(932, 102, 32, 34, "arrow_left", "mod_prev", icon_size=14, tip="切换上一词条")
+        mod_box = pg.Rect(968, 102, 154, 34)
+        draw_panel(
+            s,
+            mod_box,
+            style="card",
+            border_color=GOLD if not mod.is_none else EDGE,
+            radius=8,
+        )
+        txt(
+            s,
+            mod.name,
+            *mod_box.center,
+            14,
+            GOLD if not mod.is_none else INK,
+            True,
+            "center",
+            142,
+        )
+        if mod_box.collidepoint(self.mouse):
+            hover_tip = (f"{mod.name}：{mod.summary_for(self.spec)}", self.mouse, GOLD)
+        _ibtn(1126, 102, 32, 34, "arrow_right", "mod_next", icon_size=14, tip="切换下一词条")
+
+        ln(s, EDGE, (762, 148), (1158, 148))
+
+        # PvZ 风格紧凑防塔种子条 (4 塔 + 1 移除)，不可负担/上限灰暗提示
+        barricades_used = sum(1 for kind in self.board.values() if kind == 3)
+        for idx in range(5):
+            tx = 762 + idx * 80
+            tbox = pg.Rect(tx, 158, 76, 54)
+            self.buttons.append((tbox, f"tool:{idx}"))
+            active = self.tool == idx
+            hov = tbox.collidepoint(self.mouse)
+            affordable = True
+            if idx < 4:
+                affordable = self.cash >= TOWERS[idx].cost and (
+                    idx != 3 or barricades_used < self.spec.max_barricades
+                )
+            draw_button(
+                s,
+                tbox,
+                "",
+                style=(
+                    "danger"
+                    if (idx == 4 and active)
+                    else ("ghost" if not affordable and not active else "normal")
+                ),
+                hover=hov,
+                selected=active,
+            )
+            if idx < 4:
+                tower(s, tx + 38, 177, idx, 14)
+                if not affordable:
+                    veil = pg.Surface((tbox.width - 4, tbox.height - 4), pg.SRCALPHA)
+                    rect(veil, (8, 14, 22, 135), (0, 0, tbox.width - 4, tbox.height - 4), 7)
+                    s.blit(veil, (tbox.x + 2, tbox.y + 2))
+                cost_col = RED if not affordable else (TEAL if active else GOLD)
+                txt(s, f"{TOWERS[idx].cost}", tx + 38, 200, 12, cost_col, True, "center")
+                txt(s, f"{idx + 1}", tx + 11, 169, 10, MUTED, True, "center")
+                if hov:
+                    tcfg = TOWERS[idx]
+                    info = (
+                        f"{tcfg.name} [{idx + 1}] · {tcfg.cost}金 · 射{tcfg.radius} 伤{tcfg.damage}"
+                        if idx != 3
+                        else f"{tcfg.name} [{idx + 1}] · {tcfg.cost}金 · 限 {barricades_used}/{self.spec.max_barricades}"
+                    )
+                    if not affordable:
+                        info += "（金币不足或达上限）"
+                    hover_tip = (info, self.mouse, COLORS[idx] if affordable else RED)
+            else:
+                draw_icon(s, "shovel", tx + 38, 177, 18, RED if active else INK)
+                txt(s, "移除", tx + 38, 200, 11, INK, True, "center")
+                txt(s, "5", tx + 11, 169, 10, MUTED, True, "center")
+                if hov:
+                    hover_tip = ("移除棋盘上的建筑 [5]（右键也可取消/移除）", self.mouse, RED)
+
+        ln(s, EDGE, (762, 224), (1158, 224))
+
+        # 三档 AI 对决区
+        if self.entries is None:
+            empty_box = pg.Rect(762, 240, 396, 446)
+            draw_panel(s, empty_box, style="card", radius=12)
+            draw_icon(s, "sword", 960, 404, 46, GOLD)
+            txt(s, "摆好防线，开启三档 AI 同盘对决", 960, 464, 16, INK, True, "center")
+            _pill(
+                870,
+                504,
+                180,
+                42,
+                "载入示范防线",
+                "sample",
+                icon="blueprint",
+                style="gold",
+                font_size=14,
+            )
+        else:
+            for idx, item in enumerate(self.entries):
+                cy = 236 + idx * 124
+                area = pg.Rect(762, cy, 396, 114)
+                self.buttons.append((area, f"ai:{idx}"))
+                active = idx == self.selected_idx
+                hover = area.collidepoint(self.mouse)
+                accent = AI_ACCENT_COLORS[idx]
+                fill = "#1c333d" if active else "#223546" if hover else "#182635"
+                rect(s, fill, area, 11)
+                rect(s, accent if active else EDGE, area, 11, 2 if active else 1)
+
+                # 第一行：档位名 + 损血胶囊 + 突破胶囊
+                rect(s, accent, (772, cy + 14, 4, 22), 2)
+                txt(s, item.label, 784, cy + 25, 16, accent if active else INK, True)
+
+                dmg_col = RED if item.result.damage > 0 else TEAL
+                dmg_pill = pg.Rect(982, cy + 12, 82, 26)
+                rect(s, "#121f2b", dmg_pill, 7)
+                rect(s, dmg_col, dmg_pill, 7, 1)
+                draw_icon(s, "heart", dmg_pill.x + 15, dmg_pill.centery, 13, dmg_col)
+                txt(
+                    s,
+                    f"-{item.result.damage}" if item.result.damage else "0",
+                    dmg_pill.x + 30,
+                    dmg_pill.centery,
+                    14,
+                    dmg_col,
+                    True,
+                )
+
+                leak_col = ORANGE if item.result.leaks else MUTED
+                leak_pill = pg.Rect(1072, cy + 12, 74, 26)
+                rect(s, "#121f2b", leak_pill, 7)
+                rect(s, leak_col if item.result.leaks else EDGE, leak_pill, 7, 1)
+                draw_icon(s, "flag", leak_pill.x + 15, leak_pill.centery, 13, leak_col)
+                txt(
+                    s,
+                    f"{item.result.leaks}漏",
+                    leak_pill.x + 30,
+                    leak_pill.centery,
+                    13,
+                    leak_col,
+                    True,
+                )
+
+                # 第二行：入口 + 编队
+                gate_str = gates(item.decision.team, self.spec)
+                form_str = describe(item.decision.team)
+                txt(s, f"{gate_str}  ·  {form_str}", 776, cy + 58, 14, INK, False, maxw=370)
+
+                # 第三行：精简计算指标 + 战术胶囊
+                tags = tactics_tags(item.decision.team, self.spec)
+                meta = f"{item.decision.count}案 · {item.decision.paths}路 · {item.decision.ms}ms"
+                txt(s, meta, 776, cy + 90, 12, MUTED, False, maxw=200)
+                if tags:
+                    tag_str = " / ".join(tags)
+                    tag_box = pg.Rect(982, cy + 78, 164, 24)
+                    rect(s, "#122631", tag_box, 7)
+                    rect(s, accent, tag_box, 7, 1)
+                    txt(s, tag_str, *tag_box.center, 11, accent, True, "center", 154)
+
+            # 紧凑图标回放栏 (y=618..696)
+            ln(s, EDGE, (762, 612), (1158, 612))
+            if not self.playing:
+                self.timeline_rect = None
+                _pill(
+                    762,
+                    626,
+                    396,
+                    50,
+                    f"回放 · {self.entries[self.selected_idx].label}",
+                    "play",
+                    icon="play",
+                    style="gold",
+                    badge="回车",
+                    badge_color=GOLD,
+                    font_size=15,
+                    tip="逐拍回放所选 AI 的真实攻城过程 [回车]",
+                )
+            else:
+                _ibtn(
+                    762,
+                    624,
+                    72,
+                    40,
+                    "play" if self.paused else "pause",
+                    "pause",
+                    style="gold" if self.paused else "normal",
+                    tip="继续 / 暂停 [空格]",
+                )
+                _ibtn(842, 624, 68, 40, "prev", "step_back", tip="上一拍 [←]")
+                _ibtn(918, 624, 68, 40, "step", "step_fwd", tip="下一拍 [→]")
+                _pill(
+                    994,
+                    624,
+                    92,
+                    40,
+                    self._speed_text(),
+                    "speed",
+                    icon="speed",
+                    font_size=14,
+                    tip="切换回放倍速 (0.5× / 1× / 2× / 4×) [S]",
+                    tip_color=CYAN,
+                )
+                _ibtn(
+                    1094,
+                    624,
+                    64,
+                    40,
+                    "close",
+                    "stop",
+                    style="danger",
+                    tip="停止回放 [Esc]",
+                    tip_color=RED,
+                )
+
+                frames = self.entries[self.selected_idx].result.frames
+                ratio = min(1.0, (int(self.frame) + 1) / len(frames)) if frames else 0.0
+                self.timeline_rect = pg.Rect(762, 668, 396, 26)
+                rect(s, "#101b26", (762, 676, 396, 10), 5)
+                if ratio > 0:
+                    rect(
+                        s,
+                        AI_ACCENT_COLORS[self.selected_idx],
+                        (762, 676, max(8, round(396 * ratio)), 10),
+                        5,
+                    )
+                if self.timeline_rect.collidepoint(self.mouse) and frames:
+                    pt = seek_tick_from_x(self.mouse[0], 762, 396, len(frames))
+                    hover_tip = (f"点击或拖动跳转第 {pt} 拍", self.mouse, CYAN)
+
+        # 底部主按钮
+        _pill(
+            744,
+            718,
+            432,
+            66,
+            "三档对决",
+            "compare",
+            icon="play",
+            style="main",
+            badge="空格",
+            font_size=18,
+            tip="在当前棋盘上同时运行基础/标准/完全体三档 AI [空格]",
+            tip_color=TEAL,
+        )
+
+        if self.playing:
+            self.vfx.draw_screen_overlay(s)
+        if hover_tip is not None:
+            draw_tooltip(s, hover_tip[0], hover_tip[1], accent=hover_tip[2])
+        if self.playing and not self.paused:
+            dx, dy = self.vfx.shake_offset()
+            if dx or dy:
+                shifted = s.copy()
+                s.fill("#0c141e")
+                s.blit(shifted, (dx, dy))
+        return s

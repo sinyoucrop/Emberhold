@@ -7,6 +7,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+from emberhold.config import HP
 from scripts.modifier_impact import Pair, compare, main, summarize
 
 
@@ -14,21 +15,21 @@ class ModifierImpactTests(unittest.TestCase):
     def test_only_reached_waves(self):
         rows, reason = compare(1000, "空地", 16)
         self.assertFalse(reason)
-        self.assertEqual([r.wave for r in rows], [2, 3, 4])
-        self.assertEqual(sum(rows[0].original), 30)
+        self.assertEqual([r.wave for r in rows], [2])
+        self.assertEqual(sum(rows[0].original), HP)
         self.assertEqual(compare(1000, "空地", 16)[0], rows)
 
     def test_bounty_carries_forward(self):
-        rows, _ = compare(1026, "双狙")
+        rows, _ = compare(1015, "前置")
         row = next(r for r in rows if r.modifier == "bounty")
         self.assertEqual(row.original[: row.wave], row.without[: row.wave])
         self.assertLess(sum(row.original), sum(row.without))
 
     def test_repeat_modifier_and_flips(self):
         rows = [
-            Pair(1, "机枪", 2, "fog", [30], [20]),
-            Pair(2, "机枪", 3, "fog", [26], [30]),
-            Pair(2, "机枪", 5, "fog", [26], [26]),
+            Pair(1, "机枪", 2, "fog", [HP], [HP - 10]),
+            Pair(2, "机枪", 3, "fog", [HP - 4], [HP]),
+            Pair(2, "机枪", 5, "fog", [HP - 4], [HP - 4]),
         ]
         (result,) = summarize(rows)
         self.assertEqual(result["samples"], 3)

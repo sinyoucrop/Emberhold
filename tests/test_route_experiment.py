@@ -15,13 +15,13 @@ class RouteTests(unittest.TestCase):
     def test_moving_sniper_switches_gate(self):
         """大纲第 4 节的两次实验均以中门 17 步路线为对照。"""
         cases = [
-            (6, ((0, GATES[2], 24), (1, GATES[2], 20))),
-            (12, ((0, GATES[0], 21), (1, GATES[1], 19))),
+            (6, (10, 0, 10), ((0, GATES[2], 24),) * 5),
+            (12, (10, 2, 8), ((0, GATES[0], 21),) * 5),
         ]
-        for y, expected in cases:
+        for y, expected_scores, expected in cases:
             with self.subTest(y=y):
                 trial = compare_routes((4, y))
-                self.assertEqual((trial.damage, trial.direct_damage, trial.gain), (6, 0, 6))
+                self.assertEqual((trial.damage, trial.direct_damage, trial.gain), expected_scores)
                 self.assertEqual(len(trial.team), len(expected))
                 for (kind, path), (other, direct), exp in zip(
                     trial.team, trial.direct, expected, strict=True
@@ -60,12 +60,12 @@ class RouteTests(unittest.TestCase):
                 rows = list(csv.DictReader(stream))
             self.assertEqual(len(rows), 6)
             self.assertEqual((rows[1]["列"], rows[1]["行"], rows[1]["塔型"]), ("4", "6", "狙击塔"))
-            self.assertEqual((rows[1]["智能入口"], rows[1]["智能步数"]), ("南门", "24、20"))
-            self.assertEqual((rows[4]["最短路步数"], rows[4]["损血差"]), ("17", "6"))
+            self.assertEqual((rows[1]["智能入口"], rows[1]["智能步数"]), ("南门", "24"))
+            self.assertEqual((rows[4]["最短路步数"], rows[4]["损血差"]), ("17", "8"))
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main(["--csv", str(path)])
             self.assertEqual(path.read_bytes(), original)
 
     def test_split_routes_keep_unit_order(self):
         trial = compare_routes((4, 6))
-        self.assertEqual(step_counts((trial.team[0], trial.direct[0], trial.team[1])), "24、17、20")
+        self.assertEqual(step_counts((trial.team[0], trial.direct[0], trial.team[1])), "24、17、24")

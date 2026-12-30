@@ -14,7 +14,11 @@ from emberhold.config import (
     HP,
     INCOME,
     MAX_BARRICADES,
+    MG_SHADOW_BONUS,
+    MORTAR_SPLASH_RADIUS,
     MORTAR_SPLASH_RATIO,
+    SHADOW_MORTAR_RESIST,
+    SNIPER_HEAVY_BONUS,
     START,
     TOWERS,
     UNITS,
@@ -110,23 +114,27 @@ class AntiTurtlingAndMechanicsTests(unittest.TestCase):
             validate({crossed: 0}, 2, ((2, bypass),))
 
     def test_mortar_splash_hits_radius_one_and_records_stats(self):
-        """迫击炮主目标 30 伤，距主目标 <= 1 格敌军受 65%（19 点）溅射，>= 2 格不受溅射。"""
+        """迫击炮大范围（半径 2 格）溅射清群斥候；幽影对迫击炮伤害具备 50% 闪避减伤。"""
         routes = Field({}).routes()
         mid_route = next(p for p in routes if p[0] == GATES[1])
         north_route = next(p for p in routes if p[0] == GATES[0])
         board = {(2, 8): 2}
-        # 两名同格斥候在中门 (0,8)，另加一名在北门 (0,2)（距 (0,8) 曼哈顿距离 6）。
+        # 两名同格斥候在中门 (0,8)，另加一名在北门 (0,2)（距 (0,8) 曼哈顿距离 6 > 溅射半径）。
         team = ((0, mid_route), (0, mid_route), (0, north_route))
         result = Field(board).simulate(team, record=True)
         first_shots = result.frames[0].shots
         expected_direct = TOWERS[2].damage
         expected_splash = int(expected_direct * MORTAR_SPLASH_RATIO)
+        self.assertEqual(MORTAR_SPLASH_RADIUS, 2)
         self.assertEqual(len(first_shots), 2)
         self.assertEqual(first_shots[0], ((2, 8), 0, expected_direct, True))
-        # 斥候 18 血恰好被迫击炮 65%（19 点）溅射一发清群；幽影 24 血则可抗住一次溅射。
+        # 斥候 10 血被迫击炮 70%（21 点）大范围溅射一发清群；幽影 14 血受 50% 炮火闪避减伤后溅射仅 10 伤存活。
         self.assertEqual(first_shots[1], ((2, 8), 1, expected_splash, True))
         shadow_res = Field(board).simulate(((2, mid_route), (2, mid_route)), record=True)
-        self.assertEqual(shadow_res.frames[0].shots[1], ((2, 8), 1, expected_splash, False))
+        expected_shadow_direct = max(1, int(expected_direct * SHADOW_MORTAR_RESIST))
+        expected_shadow_splash = max(1, int(expected_splash * SHADOW_MORTAR_RESIST))
+        self.assertEqual(shadow_res.frames[0].shots[0], ((2, 8), 0, expected_shadow_direct, True))
+        self.assertEqual(shadow_res.frames[0].shots[1], ((2, 8), 1, expected_shadow_splash, False))
 
         # 汇总统计应准确计入迫击炮的溅射伤害与总击杀。
         decision = Decision(team, result.damage, team, result.damage, 1, len(routes), 1)
@@ -162,21 +170,31 @@ class AntiTurtlingAndMechanicsTests(unittest.TestCase):
         self.assertFalse(valid_tower_spacing({(5, 5): 0, (6, 6): 1}))
 
     def test_heavy_armor_and_sniper_piercing_mechanics(self):
-        """重甲 3 点护甲削减机枪与迫击炮直击/溅射伤害（保底 1 伤），狙击塔破甲无视护甲。"""
+        """重甲高护甲大幅削减机枪/迫击炮；狙击破甲重创重甲且优先瞄重甲；机枪高频锁影秒杀幽影。"""
         self.assertEqual(effective_damage(12, 0, 0), 12)
         self.assertEqual(effective_damage(12, 0, 1), 12 - HEAVY_ARMOR)
-        self.assertEqual(effective_damage(22, 1, 1), 22)
+        self.assertEqual(effective_damage(12, 0, 2), 12 + MG_SHADOW_BONUS)
+        self.assertEqual(effective_damage(24, 1, 1), 24 + SNIPER_HEAVY_BONUS)
         self.assertEqual(effective_damage(30, 2, 1), 30 - HEAVY_ARMOR)
+        self.assertEqual(effective_damage(30, 2, 2), int(30 * SHADOW_MORTAR_RESIST))
         self.assertEqual(effective_damage(2, 0, 1), 1)
         self.assertEqual(effective_damage(0, 0, 1), 0)
 
-        # 实战模拟校验：机枪塔打重甲每拍扣 9 血，狙击塔打重甲扣 22 血，迫击炮溅射重甲扣 19-3=16 血。
+        # 实战模拟校验：机枪打重甲刮痧、打幽影高频锁影一发秒杀；狙击穿甲重创重甲且优先锁定重甲。
         mid_route = next(p for p in Field({}).routes() if p[0] == GATES[1])
         mg_res = Field({(2, 8): 0}).simulate(((1, mid_route),), record=True)
         self.assertEqual(mg_res.frames[0].shots[0][2], TOWERS[0].damage - HEAVY_ARMOR)
 
+        mg_shadow = Field({(2, 8): 0}).simulate(((2, mid_route),), record=True)
+        self.assertEqual(mg_shadow.frames[0].shots[0][2], TOWERS[0].damage + MG_SHADOW_BONUS)
+        self.assertTrue(mg_shadow.frames[0].shots[0][3])
+
         sniper_res = Field({(2, 8): 1}).simulate(((1, mid_route),), record=True)
-        self.assertEqual(sniper_res.frames[0].shots[0][2], TOWERS[1].damage)
+        self.assertEqual(sniper_res.frames[0].shots[0][2], TOWERS[1].damage + SNIPER_HEAVY_BONUS)
+
+        # 斥候在前、重甲在后同入狙击射程（均远离炉心 > 3 格）时，狙击塔自动优先点杀重甲。
+        sniper_prio = Field({(5, 8): 1}).simulate(((0, mid_route), (1, mid_route)), record=True)
+        self.assertEqual(sniper_prio.frames[0].shots[0][1], 1)
 
         mortar_res = Field({(2, 8): 2}).simulate(((1, mid_route), (1, mid_route)), record=True)
         self.assertEqual(mortar_res.frames[0].shots[0][2], TOWERS[2].damage - HEAVY_ARMOR)
@@ -223,11 +241,13 @@ class AntiTurtlingAndMechanicsTests(unittest.TestCase):
         surge = MODIFIERS["surge"]
         self.assertEqual(surge.effective_budget(3), int(BUDGET[3] * 1.15))
 
-        # 5. 暗影突袭：幽影造价 -4，其余兵种不变。
+        # 5. 暗影突袭：幽影造价 -3，其余兵种不变。
         raid = MODIFIERS["shadow_raid"]
-        self.assertEqual(raid.unit_cost(2), UNITS[2].cost - 4)
+        self.assertEqual(raid.unit_cost(2), UNITS[2].cost - raid.shadow_discount)
         self.assertEqual(raid.unit_cost(0), UNITS[0].cost)
-        self.assertEqual(price(((2, Field(board).routes()[0]),), raid), UNITS[2].cost - 4)
+        self.assertEqual(
+            price(((2, Field(board).routes()[0]),), raid), UNITS[2].cost - raid.shadow_discount
+        )
 
         # 6. 余烬悬赏：守住非终局波次额外发放 +12 金币。
         bounty = MODIFIERS["bounty"]

@@ -49,7 +49,7 @@ class ExperimentTests(unittest.TestCase):
     def test_repeated_case_and_roundtrip(self):
         row = run_case(CLASSIC_SPEC, 42, 1, sites=1, pair_limit=0)
         self.assertEqual(row, run_case(CLASSIC_SPEC, 42, 1, sites=1, pair_limit=0))
-        self.assertEqual(row.hold_damage, 6)
+        self.assertEqual(row.hold_damage, 10)
         self.assertIn("同价随机", summary([row]))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "实验.csv"

@@ -54,20 +54,24 @@ python -m venv .venv
 
 macOS / Linux 可将上述 Python 路径替换为 `.venv/bin/python`。后续启动只需运行最后一行。终局战报自动保存在本机 `reports/` 目录中，点击左上角「档案」或按 `F2` 即可浏览。
 
-`main.py` 支持以下命令行参数，方便复现与演示（无参时默认启动随机灰壁关隘）：
+`main.py` 支持以下命令行参数，方便复现与演示（无参时默认打开主标题菜单，传入 `--direct` / `--seed` / `--classic` / `--replay` 可直接进入对应界面）：
 
 | 参数 | 说明 |
 | --- | --- |
 | `--map {pass,citadel}` | 选择初始地图（默认 `pass`） |
 | `--difficulty {standard,hard}` | 选择攻城难度：`standard`（标准攻势，默认）或 `hard`（高压攻势） |
-| `--seed N` | 指定非负随机地形与波次词条种子（与 `--classic` 互斥） |
-| `--classic` | 使用经典固定地形且无波次词条（与 `--seed` 互斥） |
+| `--ai-mode {basic,standard,tactical}` | 选择攻城 AI 策略档位：`basic`（基础直攻）、`standard`（标准混合）或 `tactical`（完全体协同，默认） |
+| `--seed N` | 指定非负随机地形与波次词条种子（与 `--classic` 互斥，跳过主菜单） |
+| `--classic` | 使用经典固定地形且无波次词条（与 `--seed` 互斥，跳过主菜单） |
 | `--replay PATH` | 直接读取指定战报 JSON 并进入只读复盘视图 |
 | `--mute` | 启动时默认静音 |
+| `--direct` | 跳过主标题菜单，直接进入对局 |
 
 ~~~powershell
-.\.venv\Scripts\python.exe main.py --map citadel --seed 42
+.\.venv\Scripts\python.exe main.py
+.\.venv\Scripts\python.exe main.py --map citadel --seed 42 --ai-mode tactical
 .\.venv\Scripts\python.exe main.py --map pass --classic --mute
+.\.venv\Scripts\python.exe main.py --direct --ai-mode basic
 .\.venv\Scripts\python.exe main.py --replay reports\example.json
 ~~~
 
@@ -78,14 +82,24 @@ macOS / Linux 可将上述 Python 路径替换为 `.venv/bin/python`。后续启
 | 操作 | 用途 |
 | --- | --- |
 | `1`、`2`、`3`、`4` | 选择机枪塔、狙击塔、迫击炮、路障 |
-| `5`、`Z` | 选择出售（返还 60% 金币）、撤销本轮操作 |
+| `5`、`Z`、`Y` | 选择出售（返还 60% 金币）、撤销本轮操作、重做已撤销操作（另有「清空本波」一键还原开波防线） |
+| `L` | 布防时打开防线蓝图面板：浏览 6 套内置预设或自定义蓝图，支持半透明幽灵预览、按预算一键套用与单次撤销 |
 | 左键、右键 | 放置所选建筑、取消选择或关闭弹窗 |
-| `H`、`R`、`Tab` | 布防时循环切换热力图/避火路线；战报中按 `Tab` 打开单塔输出与整局统计 |
+| `H`、`R`、`Tab` | 布防时循环切换热力图/避火路线（第 3 波起叠加紫色幽影穿障预测路线）；战报中按 `Tab` 打开单塔输出与整局统计 |
 | `B` | 布防时打开布防参谋；战报中逐座移除建筑并复盘敌军响应 |
-| `M` | 随时静音或开启程序化音效（点击棋盘右下角 `音效 M` 按钮效果相同） |
-| 空格、左右方向键 | 开战或暂停、逐拍前后查看（进度条支持点击跳转任意拍） |
+| `M` | 随时静音或开启程序化音效（点击棋盘右下角 `音效 M` 按钮或在「设置」中调音量） |
+| 空格、左右方向键 | 开战或暂停、逐拍前后查看（进度条支持点击跳转任意拍；播放速度支持 `0.5× / 1× / 2× / 4×` 慢放与倍速） |
 | `F1`、`F2`、`F11` | 查看玩法说明、打开战报档案与种子挑战、切换全屏 |
 | 对比备选路线、重试本波 | 比较实战与对照方案、还原最近一波锁定前的防线与资金 |
+
+### 主菜单、新手教程、存档、蓝图与攻防沙盒
+
+- **主标题菜单（[emberhold/title_screen.py](emberhold/title_screen.py)）**：无参启动默认进入 1200×808 主界面，支持「继续游戏」、开始新局、新手教程、攻防沙盒、战报档案、生涯战绩、系统设置与退出游戏。
+- **4 步可跳过新手教程（[emberhold/tutorial.py](emberhold/tutorial.py)）**：在经典灰壁关隘第 1 波交互引导建塔、开热力图、开战观察改道与战报路线对比；每步均提供「跳过教程 `Esc`」，绝不强制或锁死操作。
+- **系统设置与多槽位存档（[emberhold/menus.py](emberhold/menus.py)、[emberhold/settings.py](emberhold/settings.py)、[emberhold/saves.py](emberhold/saves.py)）**：支持音量滑条/静音、默认倍速（含 `0.5×` 慢放）、默认态势、浮动伤害数字、棋盘坐标标尺与高对比度轮廓持久化到 `userdata/settings.json`；支持 1 个自动暂存位 + 3 个手动存档位（波次结算与退出时自动暂存），损坏槽位隔离提示。
+- **防线蓝图（[emberhold/blueprints.py](emberhold/blueprints.py)）**：布防阶段按 `L` 打开蓝图面板，内置双地图共 6 套合法预设并支持保存/删除自定义蓝图至 `userdata/blueprints.json`，按当前预算一键落子且只压入一次撤销快照。
+- **生涯战绩与成就（[emberhold/career.py](emberhold/career.py)）**：扫描本地 `reports/` 聚合分图/分难度胜率、最高剩余生命、防塔统计与 8 项自动解锁成就徽章。
+- **攻防沙盒与三档 AI 对决（[emberhold/sandbox.py](emberhold/sandbox.py)）**：自由配置地图、难度、波次、词条、地形与预算，在完全相同的防线上同盘运行基础/标准/完全体三档 AI 并切换路线或逐拍回放。
 
 ### 战斗悬停详情与程序化音效
 
@@ -123,7 +137,15 @@ macOS / Linux 可将上述 Python 路径替换为 `.venv/bin/python`。后续启
 
 | 文件或目录 | 内容 |
 | --- | --- |
-| [main.py](main.py) | 桌面窗口入口、`--map`/`--seed`/`--classic`/`--replay`/`--mute` 参数与缩放事件分发 |
+| [main.py](main.py) | 桌面窗口入口、`--map`/`--difficulty`/`--ai-mode`/`--seed`/`--classic`/`--replay`/`--mute`/`--direct` 与缩放事件分发 |
+| [emberhold/title_screen.py](emberhold/title_screen.py) | 1200×808 主标题菜单视图、继续游戏状态与键盘/鼠标导航 |
+| [emberhold/tutorial.py](emberhold/tutorial.py) | 非强制、每步可跳过的 4 步交互式新手教程覆盖层 |
+| [emberhold/menus.py](emberhold/menus.py) | 系统设置弹窗（音量/倍速/态势/辅助显示）与多槽位存读档弹窗 |
+| [emberhold/settings.py](emberhold/settings.py) | 用户偏好设置模型与 `userdata/settings.json` 原子读写（零 `pygame` 依赖） |
+| [emberhold/saves.py](emberhold/saves.py) | 自动暂存与 3 手动槽位存档序列化、严格确定性校验与状态恢复（零 `pygame` 依赖） |
+| [emberhold/blueprints.py](emberhold/blueprints.py) | 双地图 6 套内置防线预设、自定义蓝图持久化与半透明幽灵预览面板 |
+| [emberhold/career.py](emberhold/career.py) | 跨战报生涯统计、8 项自动成就数据层与 1200×808 战绩成就视图 |
+| [emberhold/sandbox.py](emberhold/sandbox.py) | 同盘三档 AI 对决数据层与 1200×808 交互式攻防沙盒回放视图 |
 | [emberhold/config.py](emberhold/config.py) | 双地图规格（`CLASSIC_SPEC`/`CITADEL_SPEC`）、建筑、兵种、经济、指令结构与搜索参数 |
 | [emberhold/terrain.py](emberhold/terrain.py) | 经典固定地形与可复现种子随机岩石生成（无 `pygame` 依赖） |
 | [emberhold/modifiers.py](emberhold/modifiers.py) | 可复现随机波次词条（浓雾、电磁干扰、重甲强化、强袭增援、暗影突袭、余烬悬赏） |

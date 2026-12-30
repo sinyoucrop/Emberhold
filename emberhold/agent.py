@@ -97,7 +97,7 @@ def _best_gate_paths(
 
 
 def _stagger_team(team: Team, *, step: int | None = None, decoy_only: bool = False) -> Team:
-    """对同路径单位施加错峰延迟，避免同格扎堆吃迫击炮 1 格溅射。
+    """对同路径单位施加错峰延迟，避免同格扎堆吃迫击炮 2 格溅射。
 
     decoy_only=True 时令同路首名单位 0 拍先探触发迫击炮，其余单位统一错后 step 拍冲过装填窗口。
     """
@@ -108,7 +108,7 @@ def _stagger_team(team: Team, *, step: int | None = None, decoy_only: bool = Fal
         idx = seen_counts.get(order.path, 0)
         seen_counts[order.path] = idx + 1
         stride = (
-            step if step is not None else (4 if order.kind == 1 else (1 if order.kind == 2 else 2))
+            step if step is not None else (6 if order.kind == 1 else (2 if order.kind == 2 else 3))
         )
         if idx == 0:
             delay = 0
@@ -244,7 +244,7 @@ def _seed_tactical_templates(
             base_full = tuple(compact_order(kind, primary) for _ in range(count))
             evaluate(_stagger_team(base_full))
             if len(pool) < limit_cap and kind != 1:
-                evaluate(_stagger_team(base_full, step=1 if kind == 2 else 2, decoy_only=True))
+                evaluate(_stagger_team(base_full, step=2 if kind == 2 else 3, decoy_only=True))
 
     # 3. 重甲掩护快兵射程外集结强冲模板。
     min_fast_cost = min(unit_costs[k] for k in unlocked if k != 1)
@@ -328,7 +328,7 @@ def _evolve(
                 else:
                     idx = rng.randrange(len(genes))
                     o = normalize_order(genes[idx])
-                    delta = 4 if o.kind == 1 else (1 if o.kind == 2 else 2)
+                    delta = 6 if o.kind == 1 else (2 if o.kind == 2 else 3)
                     genes[idx] = compact_order(
                         o.kind, o.path, min(MAX_SPAWN_DELAY, o.delay + delta), 0
                     )
@@ -380,11 +380,11 @@ def _refine_tactics(
             if len(pool) < refine_limit:
                 evaluate(_stagger_team(team))
             if len(pool) < refine_limit:
-                evaluate(_stagger_team(team, step=1))
+                evaluate(_stagger_team(team, step=2))
+            if len(pool) < refine_limit:
+                evaluate(_stagger_team(team, step=3, decoy_only=True))
             if len(pool) < refine_limit:
                 evaluate(_stagger_team(team, step=2, decoy_only=True))
-            if len(pool) < refine_limit:
-                evaluate(_stagger_team(team, step=1, decoy_only=True))
 
         # 诊断 B：快慢兵脱节或含重甲/多门进攻未集结 -> 尝试射程外同步强冲。
         has_heavy = any(o.kind == 1 for o in orders)

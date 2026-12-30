@@ -40,7 +40,8 @@ class Tests(unittest.TestCase):
         for y, gate in [(6, 2), (12, 0)]:
             d = plan({(4, y): 1}, 0, HP)
             self.assertEqual(d.team[0][1][0], GATES[gate])
-            self.assertEqual((d.forecast, d.alternative), (6, 0))
+            expected = (10, 0) if y == 6 else (10, 2)
+            self.assertEqual((d.forecast, d.alternative), expected)
             self.assertEqual(d.team, plan({(4, y): 1}, 0, HP).team)
 
     def test_firing(self):
@@ -51,7 +52,7 @@ class Tests(unittest.TestCase):
         self.assertEqual((len(r.frames), r.damage), (1, 0))
         r = Field({}).simulate(((1, path),), True)
         self.assertEqual(r.frames[0].after[0][0], r.frames[1].after[0][0])
-        self.assertEqual(r.damage, 5)
+        self.assertEqual(r.damage, 7)
         with self.assertRaises(ValueError):
             validate({}, 0, ((2, path),))
         with self.assertRaises(ValueError):
@@ -114,6 +115,9 @@ class Tests(unittest.TestCase):
                     while queue and g.cash >= TOWERS[queue[0][0]].cost:
                         g.tool, x, y = queue.pop(0)
                         g.edit((x, y))
+                    if not g.board:
+                        g.key(pg.K_SPACE)
+                        self.assertFalse(g.pending)
                     g.key(pg.K_SPACE)
                     self.assertTrue(g.pending)
                     g.launch()
@@ -125,6 +129,9 @@ class Tests(unittest.TestCase):
                         while queue and g.cash >= TOWERS[queue[0][0]].cost:
                             g.tool, x, y = queue.pop(0)
                             g.edit((x, y))
+                        if not g.board:
+                            g.key(pg.K_SPACE)
+                            self.assertFalse(g.pending)
                         g.key(pg.K_SPACE)
                         g.launch()
                     b = g.battle

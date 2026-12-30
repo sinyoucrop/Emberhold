@@ -137,9 +137,32 @@ def label(a, n, c, b):
     return font(n, b).render(a, True, c)
 
 
-def txt(s, a, x, y, n=16, c=INK, b=False, anchor="left", maxw=None):
-    """纵向居中绘制文字。若长度超过可用宽度，只压缩横向尺寸。"""
-    m = label(str(a), n, c, b)
+def truncate_text(text: str, size: int, bold: bool = False, maxw: int = 0) -> str:
+    """按实际字形像素宽度执行中英文省略号截断，避免横向压扁模糊。"""
+    s = str(text)
+    if not maxw or maxw <= 0:
+        return s
+    face = font(size, bold)
+    if face.size(s)[0] <= maxw:
+        return s
+    ell = "…"
+    ell_w = face.size(ell)[0]
+    if ell_w >= maxw:
+        return ""
+    lo, hi = 0, len(s)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if face.size(s[:mid])[0] + ell_w <= maxw:
+            lo = mid
+        else:
+            hi = mid - 1
+    return s[:lo].rstrip() + ell
+
+
+def txt(s, a, x, y, n=16, c=INK, b=False, anchor="left", maxw=None, ellipsis=False):
+    """纵向居中绘制文字。超出可用宽度时可选省略号截断（ellipsis=True）或横向压缩。"""
+    text = truncate_text(str(a), n, b, maxw) if (ellipsis and maxw) else str(a)
+    m = label(text, n, c, b)
     if maxw and m.get_width() > maxw:
         m = pg.transform.smoothscale(m, (maxw, m.get_height()))
     s.blit(m, m.get_rect(**{"mid" + anchor if anchor != "center" else "center": (x, y)}))
@@ -295,11 +318,26 @@ def portal(s, x, y, n, *, direction: str = "right", r: int = 20):
     )
 
 
-def core(s, x, y, r: int = 20):
-    """在炉心格绘制青色晶体和外侧护甲。"""
+def core(s, x, y, r: int = 20, *, hp_ratio: float = 1.0, pulse: float = 0.0):
+    """在炉心格绘制多面晶体与外侧护甲；低血量时平滑转入琥珀/猩红警戒色。"""
     a, o = art(s, x, y, r)
+    ratio = max(0.0, min(1.0, float(hp_ratio)))
+    if ratio <= 0.34:
+        outer, mid, bright, hi = "#5c1b29", RED, "#ff9ea6", "#fff0f2"
+        plate_hi, plate_lo = "#d96b76", "#8c2b3a"
+    elif ratio <= 0.58:
+        outer, mid, bright, hi = "#4f3418", GOLD, "#ffe4a8", "#fff8e3"
+        plate_hi, plate_lo = "#d9a45b", "#8a5a26"
+    else:
+        outer, mid, bright, hi = "#164557", TEAL, "#b6fff0", "#ecfffa"
+        plate_hi, plate_lo = "#67c4c6", "#2e8c94"
+
+    if ratio <= 0.45:
+        ring_r = max(10, round(r * (1.12 + 0.14 * math.sin(pulse * math.tau))))
+        dot(s, mid, (round(x), round(y)), ring_r, 2)
+
     a(
-        "#164557",
+        outer,
         (-18, -14),
         (-10, -14),
         (0, -20),
@@ -310,63 +348,133 @@ def core(s, x, y, r: int = 20):
         (-18, 10),
     )
     for k in (-1, 1):
-        a("#67c4c6", (k * 18, -14), (k * 12, -10), (k * 12, 6), (k * 18, 10))
-        a("#2e8c94", (k * 18, 10), (k * 12, 6), (0, 14), (0, 20))
-    a("#b6fff0", (0, -16), (10, -3), (0, 12), (-10, -3))
-    a(TEAL, (0, -12), (7, -3), (0, 9), (-7, -3))
-    a("#198d92", (0, -12), (7, -3), (0, 9))
-    a("#ecfffa", (0, -12), (0, 0), (-7, -3))
+        a(plate_hi, (k * 18, -14), (k * 12, -10), (k * 12, 6), (k * 18, 10))
+        a(plate_lo, (k * 18, 10), (k * 12, 6), (0, 14), (0, 20))
+    a(bright, (0, -16), (10, -3), (0, 12), (-10, -3))
+    a(mid, (0, -12), (7, -3), (0, 9), (-7, -3))
+    a(outer, (0, -12), (7, -3), (0, 9))
+    a(hi, (0, -12), (0, 0), (-7, -3))
+    o(hi, -1, -4, 3)
 
 
-def tower(s, x, y, k, r=20):
-    """四类建筑先绘制公共底座，再按编号叠加路障、双枪、长枪或炮管。"""
+def _rot_pts(pts, angle: float, shift_x: float = 0.0):
+    """围绕塔心旋转局部坐标，可选沿炮管反方向做后坐力位移。"""
+    ca, sa = math.cos(angle), math.sin(angle)
+    out = []
+    for px, py in pts:
+        qx = px + shift_x
+        out.append((qx * ca - py * sa, qx * sa + py * ca))
+    return tuple(out)
+
+
+def tower(
+    s,
+    x,
+    y,
+    k,
+    r=20,
+    *,
+    aim_angle: float | None = None,
+    recoil: float = 0.0,
+    flash: float = 0.0,
+):
+    """四类建筑：深色高对比底座 + 鲜明炮塔剪影，支持可选瞄准朝向、后坐力与枪口闪光。"""
     a, o = art(s, x, y, r)
     c = COLORS[k]
-    a("#08131f", (-17, -6), (-7, -14), (8, -14), (17, -6), (17, 9), (7, 16), (-7, 16), (-17, 9))
-    a("#3d5568", (-15, -5), (-6, -11), (7, -11), (15, -5), (15, 7), (6, 13), (-6, 13), (-15, 7))
-    a("#1a2c39", (-14, -5), (0, -12), (14, -5), (14, 4), (0, 11), (-14, 4))
+    kick = -max(0.0, min(1.0, float(recoil))) * 4.2
+    fl = max(0.0, min(1.0, float(flash)))
+
+    # 公共重型底座 + 金属高光沿边
+    a("#07101b", (-18, -6), (-8, -15), (8, -15), (18, -6), (18, 10), (8, 17), (-8, 17), (-18, 10))
+    a("#466075", (-15, -5), (-6, -12), (7, -12), (15, -5), (15, 7), (6, 14), (-6, 14), (-15, 7))
+    a("#6d8ba1", (-14, -5), (-6, -12), (7, -12), (14, -5), (6, -9), (-6, -9))
+    a("#162735", (-13, -4), (0, -11), (13, -4), (13, 4), (0, 10), (-13, 4))
+
     if k == 3:
         for i in (-10, 0, 10):
-            a("#607687", (i - 4, -7), (i + 4, -11), (i + 4, 7), (i - 4, 11))
-            a("#bfd1d6", (i - 4, -7), (i + 4, -11), (i + 4, -6), (i - 4, -2))
-            a("#e6aa5f", (i - 4, 4), (i + 4, 0), (i + 4, 4), (i - 4, 8))
+            a("#556d7f", (i - 4, -8), (i + 4, -12), (i + 4, 8), (i - 4, 12))
+            a("#cbe0e6", (i - 4, -8), (i + 4, -12), (i + 4, -7), (i - 4, -3))
+            a("#f2b45a", (i - 4, 3), (i + 4, -1), (i + 4, 4), (i - 4, 8))
         return
+
     o(c, 0, 0, 10)
-    o("#132133", 0, 0, 8)
+    o("#101d2d", 0, 0, 7)
+
+    # 默认朝向保持经典 3/4 视角，若传入 aim_angle 则实时转向目标并附带后坐力。
+    default_angles = {0: -2.45, 1: -2.35, 2: -2.2}
+    ang = default_angles.get(k, -2.4) if aim_angle is None else float(aim_angle)
+
     if k == 0:
-        for j in (0, 6):
-            a(c, (-16, -10 + j), (-14, -14 + j), (4, -4 + j), (2, j))
-            a("#248979", (-13, -8 + j), (-12, -10 + j), (1, -3 + j), (0, -1 + j))
-        o("#baffea", 4, 1, 4)
-    if k == 1:
-        a(c, (-17, -13), (-14, -17), (6, 3), (2, 7))
-        a("#d7f2ff", (-17, -13), (-14, -17), (-11, -14), (-14, -10))
-        a("#327fbc", (-8, -3), (-3, -8), (7, 2), (2, 7))
-        o("#e1fbff", 2, 1, 3)
-    if k == 2:
-        a("#c67542", (-14, -4), (-1, -15), (9, -4), (-2, 7))
-        o(GOLD, -6, -8, 10)
-        o("#402d30", -6, -8, 7)
-        o("#ff9357", -6, -8, 4)
-        o("#ffe1a2", -6, -8, 2)
+        # 机枪塔：紧凑双管连射炮管 + 青色能量芯
+        for dy in (-4.2, 4.2):
+            barrel = _rot_pts(((2, dy - 2), (18, dy - 1.6), (18, dy + 1.6), (2, dy + 2)), ang, kick)
+            edge = _rot_pts(
+                ((4, dy - 1.4), (17, dy - 1.1), (17, dy - 0.1), (4, dy - 0.2)), ang, kick
+            )
+            a(c, *barrel)
+            a("#ccfff3", *edge)
+        o(c, 0, 0, 5)
+        o("#d9fff6", 0, 0, 3)
+        if fl > 0.05:
+            mx, my = _rot_pts(((20, 0),), ang, kick)[0]
+            o("#fff3c4", mx, my, 4 + fl * 4)
+    elif k == 1:
+        # 狙击塔：超长电磁轨炮 + 冰蓝能量导管
+        rail = _rot_pts(((-6, -3.4), (21, -2.0), (21, 2.0), (-6, 3.4)), ang, kick)
+        core_line = _rot_pts(((0, -1.0), (20, -0.7), (20, 0.7), (0, 1.0)), ang, kick)
+        breech = _rot_pts(((-8, -5), (3, -5), (5, 0), (3, 5), (-8, 5)), ang, kick)
+        a("#2d77b5", *breech)
+        a(c, *rail)
+        a("#e6fbff", *core_line)
+        o("#e8fcff", 0, 0, 3)
+        if fl > 0.05:
+            mx, my = _rot_pts(((22, 0),), ang, kick)[0]
+            o("#e8fcff", mx, my, 4 + fl * 5)
+    elif k == 2:
+        # 迫击炮：厚重金色仰角臼炮 + 炽热炮口核心
+        tube = _rot_pts(((-7, -7), (12, -5.5), (12, 5.5), (-7, 7)), ang, kick * 0.85)
+        trim = _rot_pts(((4, -6), (11, -5.2), (11, 5.2), (4, 6)), ang, kick * 0.85)
+        a("#b86836", *tube)
+        a(GOLD, *trim)
+        mx, my = _rot_pts(((9, 0),), ang, kick * 0.85)[0]
+        o(GOLD, mx, my, 7)
+        o("#3d282b", mx, my, 5)
+        o("#ff9357", mx, my, 3.2)
+        o("#fff0ba", mx, my, 1.8 + fl * 2.5)
 
 
-def enemy(s, x, y, k, r=15):
-    """用箭头、装甲和菱形轮廓区分三类敌军，避免只依赖颜色。"""
+def enemy(s, x, y, k, r=15, *, hit_flash: float = 0.0, phase: float = 0.0):
+    """用高对比剪影区分三类敌军（斥候镖形 / 重甲盾块 / 幽影双翼幻影），支持受击闪白。"""
     a, o = art(s, x, y, r)
     c = ENEMY[k]
-    o("#171b29", 0, 1, 16)
-    if k == 0:
-        a(c, (-14, -14), (17, 0), (-14, 14), (-7, 0))
-        a("#ffdb9a", (-7, -6), (10, 0), (-7, 6), (-3, 0))
-    if k == 1:
-        a(c, (-15, -12), (7, -12), (16, -6), (16, 6), (7, 12), (-15, 12))
-        a("#842e49", (-10, -7), (7, -7), (12, 0), (7, 7), (-10, 7))
-        a("#ffe1bb", (-4, -3), (18, -3), (18, 3), (-4, 3))
+    fl = max(0.0, min(1.0, float(hit_flash)))
+
     if k == 2:
-        a(c, (-18, -13), (4, -11), (17, 0), (4, 11), (-18, 13), (-9, 0))
-        a("#593782", (-14, -9), (10, 0), (-14, 9), (-6, 0))
-        o("#faf0ff", 5, 0, 4)
+        # 幽影专属冷紫灵能外光晕，让玩家一眼辨认穿障高速单位
+        aura_r = max(10, round(r * (1.28 + 0.1 * math.sin(phase * math.tau))))
+        glow(s, round(x), round(y), aura_r, VIOLET, 88 if fl < 0.1 else 160)
+
+    o("#101521", 0, 2, 16)
+    if k == 0:
+        a("#a8432b", (-15, -14), (18, 0), (-15, 14), (-7, 0))
+        a(c, (-13, -12), (16, 0), (-13, 12), (-6, 0))
+        a("#ffe0a6", (-6, -5), (11, 0), (-6, 5), (-2, 0))
+    elif k == 1:
+        a("#5c1c30", (-16, -13), (8, -13), (17, -6), (17, 6), (8, 13), (-16, 13))
+        a(c, (-14, -11), (7, -11), (15, -5), (15, 5), (7, 11), (-14, 11))
+        a("#8b304c", (-10, -7), (6, -7), (11, 0), (6, 7), (-10, 7))
+        a("#ffdcb4", (-3, -3), (17, -3), (17, 3), (-3, 3))
+        a("#fff5e6", (2, -2), (15, -2), (15, 0), (2, 0))
+    elif k == 2:
+        # 幽影：尖锐双翼残影 + 亮紫核心眼，极具辨识度
+        a("#4c2a78", (-19, -15), (4, -12), (18, 0), (4, 12), (-19, 15), (-9, 0))
+        a(c, (-16, -12), (4, -9), (16, 0), (4, 9), (-16, 12), (-7, 0))
+        a("#683e9e", (-12, -7), (9, 0), (-12, 7), (-5, 0))
+        a("#f2e4ff", (0, -3), (13, 0), (0, 3), (3, 0))
+        o("#ffffff", 5, 0, 3.2)
+
+    if fl > 0.08:
+        o("#fff9eb" if k != 2 else "#f5e6ff", 0, 0, 12 + fl * 4)
 
 
 def jammed_badge(s, x, y, scale: float = 1.0):
@@ -391,13 +499,20 @@ def jammed_badge(s, x, y, scale: float = 1.0):
 
 
 def blast_ring(s, x, y, progress, scale: float = 1.0):
-    """绘制迫击炮命中后的 1 格范围溅射冲击波。"""
-    if progress >= 0.72:
+    """绘制迫击炮命中后的多层次范围溅射冲击波与炽热火球核心。"""
+    if progress >= 0.78:
         return
-    radius = max(5, round((10 + 38 * progress) * scale))
-    dot(s, GOLD, (x, y), radius, 2)
+    p = max(0.0, float(progress))
+    if p < 0.28:
+        core_r = max(6, round((16 * (1.0 - p / 0.28) + 6) * scale))
+        glow(s, round(x), round(y), round(core_r * 1.8), ORANGE, round(155 * (1.0 - p / 0.28)))
+        dot(s, "#fff0bd", (round(x), round(y)), max(3, core_r // 2))
+    radius = max(5, round((10 + 42 * p) * scale))
+    dot(s, GOLD, (round(x), round(y)), radius, 3 if p < 0.35 else 2)
     if radius > 12:
-        dot(s, ORANGE, (x, y), radius - 5, 1)
+        dot(s, ORANGE, (round(x), round(y)), radius - 5, 2 if p < 0.4 else 1)
+    if radius > 20:
+        dot(s, "#ffe7a8", (round(x), round(y)), radius - 11, 1)
 
 
 def rally_ring(s, x, y, phase: float, scale: float = 1.0):

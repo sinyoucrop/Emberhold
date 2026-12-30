@@ -127,15 +127,15 @@ ALL_MODIFIERS: tuple[WaveModifier, ...] = (
     WaveModifier(
         key="shadow_raid",
         name="暗影突袭",
-        summary="本波幽影造价 -4（可穿路障突防）",
-        shadow_discount=4,
+        summary="本波幽影造价 -3（可穿路障突防）",
+        shadow_discount=3,
         min_wave=2,
     ),
     WaveModifier(
         key="bounty",
         name="余烬悬赏",
-        summary="守住本波额外奖励 +14 金币",
-        bonus_income=14,
+        summary="守住本波额外奖励 +16 金币",
+        bonus_income=16,
         min_wave=1,
     ),
 )

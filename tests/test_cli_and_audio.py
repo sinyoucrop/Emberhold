@@ -219,8 +219,9 @@ class CliAndAudioTests(unittest.TestCase):
             g.update(0.05)
             g.update(0.05)
             tick_shots = [c for c in play_mock.call_args_list if c.kwargs.get("tick") == shot_tick]
-            self.assertEqual(len(tick_shots), 1)
-            self.assertEqual(tick_shots[0].args[0], "shot_mg")
+            tick_events = [c.args[0] for c in tick_shots]
+            self.assertEqual(len(tick_events), len(set(tick_events)))
+            self.assertEqual(tick_events.count("shot_mg"), 1)
 
             # 推进至波次结束触发对应的 victory 或 defeat。
             play_mock.reset_mock()
@@ -284,7 +285,7 @@ class CliAndAudioTests(unittest.TestCase):
         g.frame = barricade_tick + 0.05
         merged_tip = g._hover_enemy_tip(barricade_pos)
         self.assertIn("幽影", merged_tip)
-        self.assertIn("/29", merged_tip)  # 24 * 1.2 四舍五入为 29
+        self.assertIn("/17", merged_tip)  # 14 * 1.2 四舍五入为 17
         g.mouse = center(barricade_pos, g.metrics)
         g.draw()
 

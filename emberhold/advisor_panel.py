@@ -12,7 +12,6 @@ from .art import (
     GOLD,
     INK,
     MUTED,
-    PANEL,
     RED,
     TEAL,
     center,
@@ -23,6 +22,15 @@ from .art import (
     txt,
 )
 from .config import TOWERS, Cell, dist
+from .ui_skin import (
+    TYPO,
+    draw_badge,
+    draw_card,
+    draw_icon,
+    draw_panel,
+    draw_stat_bar,
+    draw_tabs,
+)
 
 if TYPE_CHECKING:
     from .game import Game
@@ -161,6 +169,11 @@ class AdvisorPanel:
         if self.options:
             self.selected = index % len(self.options)
 
+    def wheel(self, delta: int) -> None:
+        """响应鼠标滚轮切换候选布防方案。"""
+        if not self.busy and self.options:
+            self.select(self.selected - 1 if delta > 0 else self.selected + 1)
+
     def action(self, key: str) -> None:
         """处理面板内部操作，关闭与正式建造由上层拦截。"""
         if self.busy:
@@ -200,33 +213,47 @@ class AdvisorPanel:
             self.select(key - pg.K_1)
 
     def draw(self, game: "Game") -> None:
-        """右侧接管原布防面板，清空底层按钮，避免点击穿透。"""
+        """右侧接管原布防面板，使用统一 ui_skin 皮肤并清空底层按钮避免穿透。"""
         game.buttons = []
         surface = game.s
         self._draw_map(game)
-        rect(surface, PANEL, (744, 86, 432, 620), 16)
-        rect(surface, EDGE, (744, 86, 432, 620), 16, 1)
-        txt(surface, "布防参谋", 765, 118, 22, INK, True)
-        txt(surface, game.current_modifier.name, 876, 119, 14, GOLD, True, maxw=155)
-        game.btn(1061, 101, 96, 35, "退出  Esc", "close", n=14)
+        draw_panel(surface, (744, 86, 432, 620), style="panel", accent=TEAL)
+        draw_icon(surface, "advisor", 768, 118, 20, TEAL)
+        txt(surface, "布防参谋", 788, 118, TYPO["h1"] - 3, INK, True)
+        if game.current_modifier.key != "none":
+            draw_badge(
+                surface,
+                886,
+                107,
+                game.current_modifier.name,
+                color=GOLD,
+                font_size=TYPO["caption"] - 1,
+                height=22,
+            )
+        game.btn(1058, 100, 100, 36, "退出", "close", n=TYPO["body"] - 1, badge="Esc")
         if self.busy:
             self._progress(game)
             return
-        for i, (key, label) in enumerate(
-            (("auto", "优选"), ("single", "单建"), ("manual", "自选"))
-        ):
-            game.btn(
-                763 + i * 86, 151, 79, 35, label, key, "main" if self.tab == key else "normal", n=15
-            )
+        tab_btns = draw_tabs(
+            surface,
+            (762, 149, 250, 38),
+            (("auto", "优选"), ("single", "单建"), ("manual", "自选")),
+            self.tab,
+            mouse=game.mouse,
+            accent=TEAL,
+            font_size=TYPO["body"] - 1,
+        )
+        game.buttons.extend(tab_btns)
         game.btn(
-            1024,
-            151,
-            133,
-            35,
-            "节约优先  E" if self.economy else "防守优先  E",
+            1020,
+            149,
+            138,
+            38,
+            "节约优先" if self.economy else "防守优先",
             "sort",
             "gold" if self.economy else "normal",
-            14,
+            TYPO["caption"],
+            badge="E",
         )
         if self.details and self.choice:
             self._matrix(game, self.choice)
@@ -302,8 +329,10 @@ class AdvisorPanel:
             "center",
         )
         txt(s, f"已完成 {total} 次试放", 960, 423, 16, TEAL, True, "center")
-        txt(s, "每次试放后，演练队伍都会重新寻路", 960, 481, 14, MUTED, False, "center")
-        game.btn(744, 718, 432, 66, "取消试算    Esc", "close")
+        txt(
+            s, "每次试放后，演练队伍都会重新寻路", 960, 481, TYPO["caption"], MUTED, False, "center"
+        )
+        game.btn(744, 718, 432, 66, "取消试算", "close", n=TYPO["h2"], icon="close", badge="Esc")
 
     def _cards(self, game: "Game") -> None:
         s = game.s
@@ -327,54 +356,96 @@ class AdvisorPanel:
             game.buttons.append((area, f"pick:{index}"))
             active = self.selected == index
             hover = area.collidepoint(game.mouse)
-            fill = "#1d3b40" if active else "#253949" if hover else "#192939"
-            rect(s, fill, area, 10)
-            rect(s, TEAL if active else EDGE, area, 10, 2 if active else 1)
-            txt(s, index + 1, 779, y + 24, 14, TEAL if active else MUTED, True, "center")
+            draw_card(s, area, selected=active, hover=hover, accent=TEAL, stripe=active, radius=10)
+            txt(
+                s,
+                index + 1,
+                780,
+                y + 24,
+                TYPO["caption"],
+                TEAL if active else MUTED,
+                True,
+                "center",
+            )
             for j, item in enumerate(result.builds):
                 tower(s, 808 + j * 29, y + 24, item.kind, 15)
             names = " + ".join(p.name for p in result.builds)
-            txt(s, names, 863, y + 15, 15, INK, True, maxw=196)
-            txt(s, f"{result.cost} 金    建后余额 {game.cash - result.cost}", 863, y + 35, 13, GOLD)
+            txt(s, names, 863, y + 15, TYPO["body"], INK, True, maxw=196, ellipsis=True)
+            txt(
+                s,
+                f"{result.cost} 金 · 余 {game.cash - result.cost}",
+                863,
+                y + 35,
+                TYPO["caption"],
+                GOLD,
+            )
             color = TEAL if result.saved > 0 else RED if result.saved < 0 else MUTED
-            txt(s, f"{result.after.mean:.1f}", 1141, y + 24, 21, color, True, "right")
+            txt(s, f"{result.after.mean:.1f}", 1141, y + 24, 20, color, True, "right")
 
     def _comparison(self, game: "Game", choice: Comparison) -> None:
         """每条细灰线表示现有均值，彩色线表示新均值，所有入口共用相同刻度。"""
         s = game.s
         before, after = choice.before, choice.after
         ln(s, EDGE, (765, 451), (1155, 451))
-        txt(s, "各门平均损血", 765, 475, 16, INK, True)
-        txt(s, "当前   →   试放", 1153, 475, 14, MUTED, False, "right")
+        txt(s, "各门平均损血", 765, 475, TYPO["body"] + 1, INK, True)
+        txt(s, "当前 → 试放", 1153, 475, TYPO["caption"], MUTED, False, "right")
         scale = max(1, before.peak, after.peak)
         for i, (a, b) in enumerate(zip(before.gates, after.gates, strict=True)):
             y = 505 + i * 26
             color = TEAL if b.mean < a.mean else RED if b.mean > a.mean else MUTED
-            txt(s, a.name, 766, y, 14, INK)
-            rect(s, EDGE, (818, y - 5, 190, 11), 4)
-            rect(s, MUTED, (818, y - 5, round(a.mean / scale * 190), 4), 2)
-            rect(s, color, (818, y + 1, round(b.mean / scale * 190), 5), 2)
-            txt(s, f"{a.mean:.1f}", 1071, y, 15, MUTED, False, "right")
-            txt(s, "→", 1092, y, 14, MUTED, False, "center")
-            txt(s, f"{b.mean:.1f}", 1153, y, 16, color, True, "right")
+            txt(s, a.name, 766, y, TYPO["caption"] + 1, INK)
+            draw_stat_bar(
+                s,
+                (818, y - 5, 190, 11),
+                b.mean,
+                scale,
+                color=color,
+                bg=EDGE,
+                compare_value=a.mean,
+                radius=4,
+            )
+            txt(s, f"{a.mean:.1f}", 1071, y, TYPO["body"], MUTED, False, "right")
+            txt(s, "→", 1092, y, TYPO["caption"], MUTED, False, "center")
+            txt(s, f"{b.mean:.1f}", 1153, y, TYPO["body"] + 1, color, True, "right")
         txt(
             s,
             f"失守 {before.defeats} → {after.defeats} / {after.case_count} 组",
             766,
             613,
-            14,
+            TYPO["caption"] + 1,
             INK,
             True,
         )
-        txt(s, f"最大损血 {before.peak} → {after.peak}", 1153, 613, 14, INK, True, "right")
+        txt(
+            s,
+            f"最大损血 {before.peak} → {after.peak}",
+            1153,
+            613,
+            TYPO["caption"] + 1,
+            INK,
+            True,
+            "right",
+        )
         text = choice.explain()
         if self.economy:
             text = f"每 10 金平均少损血 {choice.efficiency:.2f}" if choice.saved > 0 else text
-        txt(s, text, 766, 643, 15, TEAL if choice.useful else GOLD, True, maxw=268)
+        txt(
+            s,
+            text,
+            766,
+            643,
+            TYPO["body"],
+            TEAL if choice.useful else GOLD,
+            True,
+            maxw=266,
+            ellipsis=True,
+        )
         if self.pin or len(choice.builds) == 1:
-            game.btn(1041, 629, 116, 29, "取消固定" if self.pin else "固定后加建", "pin", n=13)
-        txt(s, "基于公开队形演练，实战可能不同", 766, 681, 13, MUTED)
-        game.btn(1032, 667, 125, 29, "查看明细  Tab", "detail", n=13)
+            game.btn(
+                1041, 629, 116, 29, "取消固定" if self.pin else "固定加建", "pin", n=TYPO["caption"]
+            )
+        txt(s, "基于公开队形演练，实战可能不同", 766, 681, TYPO["caption"], MUTED)
+        game.btn(1032, 667, 125, 29, "明细", "detail", n=TYPO["caption"], badge="Tab")
 
     def _matrix(self, game: "Game", choice: Comparison) -> None:
         """展示每种队形的两次损血，避免只显示平均值而忽略恶化方向。"""
@@ -426,21 +497,42 @@ class AdvisorPanel:
             True,
             maxw=386,
         )
-        game.btn(763, 654, 394, 37, "返回选址列表    Tab", "detail", n=14)
+        game.btn(
+            763,
+            654,
+            394,
+            37,
+            "返回选址列表",
+            "detail",
+            n=TYPO["body"] - 1,
+            icon="arrow_left",
+            badge="Tab",
+        )
 
     def _footer(self, game: "Game") -> None:
         choice = self.choice
         if not choice or not choice.useful:
-            game.btn(744, 718, 432, 66, "保留金币，返回布防", "close", "main", 18)
+            game.btn(
+                744,
+                718,
+                432,
+                66,
+                "保留金币，返回布防",
+                "close",
+                "main",
+                TYPO["h2"],
+                icon="arrow_left",
+            )
             return
-        game.btn(744, 718, 126, 66, "暂不建造", "close")
+        game.btn(744, 718, 126, 66, "暂不建造", "close", n=TYPO["body"])
         game.btn(
             882,
             718,
             294,
             66,
-            f"建造 {len(choice.builds)} 座    ·    {choice.cost} 金",
+            f"建造 {len(choice.builds)} 座 · {choice.cost} 金",
             "buy",
             "main",
-            18,
+            TYPO["h2"],
+            icon="check",
         )
