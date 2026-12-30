@@ -22,14 +22,16 @@ from scripts.advisor_experiment import (
 
 class ExperimentTests(unittest.TestCase):
     def test_control_keeps_types_and_price(self):
+        from emberhold.config import TOWERS
+
         board = {(4, 6): 1}
         advisor = Advisor(board, 120, 0, HP)
-        builds = (Placement((7, 7), 2), Placement((8, 8), 0))
+        builds = (Placement((7, 7), 2), Placement((9, 9), 0))
         control = random_control(advisor, builds, 5)
         self.assertEqual(control, random_control(advisor, builds, 5))
         self.assertEqual([p.kind for p in control], [2, 0])
         updated, left = preview_purchase(board, 120, control, CLASSIC_MAP)
-        self.assertEqual(left, 27)
+        self.assertEqual(left, 120 - TOWERS[2].cost - TOWERS[0].cost)
         self.assertEqual(len(updated), 3)
         self.assertEqual(random_control(advisor, (), 5), ())
 
@@ -47,7 +49,7 @@ class ExperimentTests(unittest.TestCase):
     def test_repeated_case_and_roundtrip(self):
         row = run_case(CLASSIC_SPEC, 42, 1, sites=1, pair_limit=0)
         self.assertEqual(row, run_case(CLASSIC_SPEC, 42, 1, sites=1, pair_limit=0))
-        self.assertEqual(row.hold_damage, 9)
+        self.assertEqual(row.hold_damage, 6)
         self.assertIn("同价随机", summary([row]))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "实验.csv"

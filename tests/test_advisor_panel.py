@@ -8,7 +8,7 @@ import pygame as pg
 from emberhold.advisor_panel import AdvisorPanel
 from emberhold.archive import DesktopGame
 from emberhold.art import center
-from emberhold.config import TOWERS
+from emberhold.config import START, TOWERS
 from emberhold.review_panel import ReviewPanel
 
 
@@ -67,7 +67,7 @@ class GamePanelTests(unittest.TestCase):
         g.key(pg.K_ESCAPE)
         g.update(1)
         self.assertIsNone(g.advisor)
-        self.assertEqual((g.board, g.undo, g.cash), ({}, [], 120))
+        self.assertEqual((g.board, g.undo, g.cash), ({}, [], START))
 
     def test_modal_blocks_gameplay_and_archive_shortcuts(self):
         g = self.game
@@ -88,15 +88,15 @@ class GamePanelTests(unittest.TestCase):
         g = self.game
         choice = self.ready().choice
         self.assertEqual(len(choice.builds), 2)
-        self.assertEqual((g.board, g.cash), ({}, 120))
+        self.assertEqual((g.board, g.cash), ({}, START))
         self.press("buy")
         g.click(1)
         self.assertIsNone(g.advisor)
         self.assertEqual(g.board, {b.cell: b.kind for b in choice.builds})
-        self.assertEqual(g.cash, 120 - choice.cost)
-        self.assertEqual(g.undo, [({}, 120)])
+        self.assertEqual(g.cash, START - choice.cost)
+        self.assertEqual(g.undo, [({}, START)])
         g.key(pg.K_z)
-        self.assertEqual((g.board, g.cash, g.undo), ({}, 120, []))
+        self.assertEqual((g.board, g.cash, g.undo), ({}, START, []))
 
     def test_manual_pin_rejects_overlap_and_accepts_another_cell(self):
         g = self.game
@@ -172,7 +172,7 @@ class GamePanelTests(unittest.TestCase):
         self.press("buy")
         self.assertIsNone(g.advisor)
         self.assertIn("变化", g.message)
-        self.assertEqual((g.board, g.cash, g.undo), ({}, 121, []))
+        self.assertEqual((g.board, g.cash, g.undo), ({}, START + 1, []))
 
     def test_second_build_rejected_after_preview(self):
         g = self.game
@@ -181,7 +181,7 @@ class GamePanelTests(unittest.TestCase):
             self.press("buy")
         self.assertEqual(check.call_count, 2)
         self.assertIn("通路已封闭", g.message)
-        self.assertEqual((g.board, g.cash, g.undo), ({}, 120, []))
+        self.assertEqual((g.board, g.cash, g.undo), ({}, START, []))
 
     def test_four_gate_matrix_and_cancel(self):
         self.game = DesktopGame(seed=42, map_key="citadel")
@@ -221,14 +221,16 @@ class GamePanelTests(unittest.TestCase):
         self.press("replan")
         g.update(1)
         self.assertTrue(panel.alternate)
-        self.assertEqual(panel.alternative.damage, 7)
+        self.assertGreater(panel.alternative.damage, original.result.damage)
+        expected_alt = panel.alternative.damage
         self.press("replan")
         self.assertFalse(panel.alternate)
         self.press("forward")
         self.assertIsNone(panel.alternative)
-        self.pick((4, 8))
-        self.assertEqual(panel.choice.cell, (4, 8))
-        self.assertEqual(panel.alternative.damage, 7)
+        first_cell = panel.review.rows[0].cell
+        self.pick(first_cell)
+        self.assertEqual(panel.choice.cell, first_cell)
+        self.assertEqual(panel.alternative.damage, expected_alt)
         for action in ("buy", "retry", "return", "replay", "start"):
             g.action(action)
         self.press("close")
@@ -238,7 +240,7 @@ class GamePanelTests(unittest.TestCase):
         self.assertFalse(g.pending)
         self.save.assert_not_called()
         g.action("retry")
-        self.assertEqual((g.board, g.cash, g.history), ({}, 120, []))
+        self.assertEqual((g.board, g.cash, g.history), ({}, START, []))
 
     def test_historical_report_uses_locked_board(self):
         g = self.game

@@ -14,22 +14,45 @@ from .modifiers import NONE_MODIFIER, WaveModifier
 from .terrain import CLASSIC_MAP, MapLayout, check_connectivity
 
 
+def has_adjacent_attack_tower(board: Board, cell: Cell) -> bool:
+    """判断给定格子的 8 邻（含四邻与斜邻，切比雪夫距离 <= 1）内是否存在攻击塔。
+
+    规则依据与边界条件：
+    - 仅检查攻击塔（kind != 3）；路障（kind == 3）不触发间距冲突，允许贴邻衔接。
+    - 不检查 cell 自身是否已占用，供建造预检与战报防线核验共用。
+    """
+    cx, cy = cell
+    return any(
+        kind != 3 and (qx, qy) != cell and max(abs(cx - qx), abs(cy - qy)) <= 1
+        for (qx, qy), kind in board.items()
+    )
+
+
+def valid_tower_spacing(board: Board) -> bool:
+    """核验整张防线是否满足攻击塔 8 邻禁贴规则（路障不受限）。"""
+    return not any(
+        kind != 3 and has_adjacent_attack_tower(board, cell) for cell, kind in board.items()
+    )
+
+
 def connected(blocks: set[Cell], terrain: MapLayout = CLASSIC_MAP) -> bool:
-    """检查防线是否同时满足全部城门全连通与双不共格通路。
+    """检查防线是否同时满足全部城门全连通与足够条数的不共格入核通路。
 
     规则依据：
     - 全部城门各自均须存在通往炉心的通路，禁止用建筑封死单门；
-    - 炉心到入口集合须保留两条除炉心外不共用格子的通路，防止所有敌人被挤进同一必经格。
+    - 炉心到入口集合须保留至少 spec.min_disjoint_paths 条除炉心外不共格通路
+      （灰壁关隘 2 条，余烬中庭 3 条），防止所有敌人被挤进极窄漏斗。
     """
     spec = terrain.spec
-    all_gates, two_paths = check_connectivity(
+    all_gates, enough_paths = check_connectivity(
         terrain.ground,
         terrain.adj,
         blocks,
         core=spec.core,
         gates=spec.gates,
+        min_paths=spec.min_disjoint_paths,
     )
-    return all_gates and two_paths
+    return all_gates and enough_paths
 
 
 def build_error(
@@ -41,29 +64,32 @@ def build_error(
 ) -> str:
     """返回用户能读懂的失败原因。空字符串代表试放通过。
 
-    按顺序检查：炉心护域禁建、位置可建性与重复占用、路障全局上限、金币余额、
-    全部城门连通以及双不共格通路。
+    按顺序检查：炉心护域禁建、位置可建性与重复占用、攻击塔 8 邻禁贴（路障例外）、
+    路障全局上限、金币余额、全部城门连通以及不共格入核通路数。
     """
     spec = terrain.spec
     if p in terrain.core_zone:
         return "炉心护域禁建，请在外围布防"
     if p not in terrain.buildable or p in board:
         return "此处无法建造"
+    if k != 3 and has_adjacent_attack_tower(board, p):
+        return "攻击塔不能紧贴相邻（含斜邻），请保留间距或改用路障"
     if k == 3 and sum(1 for kind in board.values() if kind == 3) >= spec.max_barricades:
         return f"路障已达上限（最多 {spec.max_barricades} 座）"
     if cash < TOWERS[k].cost:
         return "金币不足，试试更便宜的建筑"
-    all_gates, two_paths = check_connectivity(
+    all_gates, enough_paths = check_connectivity(
         terrain.ground,
         terrain.adj,
         set(board) | {p},
         core=spec.core,
         gates=spec.gates,
+        min_paths=spec.min_disjoint_paths,
     )
     if not all_gates:
         return "不能封死任意敌军入口"
-    if not two_paths:
-        return "请保留两条互不重合的通路"
+    if not enough_paths:
+        return f"请保留至少 {spec.min_disjoint_paths} 条互不重合的通路"
     return ""
 
 

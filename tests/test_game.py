@@ -36,11 +36,11 @@ class Tests(unittest.TestCase):
         self.assertTrue(build_error({(1, 1): 0}, 34, (1, 1), 3))
 
     def test_adaptation(self):
-        """只改变一座塔的行坐标，检查电脑是否换门，并验证相同输入可复现。"""
+        """只改变一座塔的行坐标，检查电脑是否切换绕行路线，并验证相同输入可复现。"""
         for y, gate in [(6, 2), (12, 0)]:
             d = plan({(4, y): 1}, 0, HP)
             self.assertEqual(d.team[0][1][0], GATES[gate])
-            self.assertEqual((d.forecast, d.alternative), (9, 0))
+            self.assertEqual((d.forecast, d.alternative), (6, 0))
             self.assertEqual(d.team, plan({(4, y): 1}, 0, HP).team)
 
     def test_firing(self):
@@ -51,11 +51,11 @@ class Tests(unittest.TestCase):
         self.assertEqual((len(r.frames), r.damage), (1, 0))
         r = Field({}).simulate(((1, path),), True)
         self.assertEqual(r.frames[0].after[0][0], r.frames[1].after[0][0])
-        self.assertEqual(r.damage, 7)
+        self.assertEqual(r.damage, 5)
         with self.assertRaises(ValueError):
             validate({}, 0, ((2, path),))
         with self.assertRaises(ValueError):
-            validate({}, 0, team * 4)
+            validate({}, 0, team * 6)
         self.assertEqual(Field({}).simulate(((2, path),), True, 2).damage, 2)
 
     def test_report(self):
@@ -98,10 +98,10 @@ class Tests(unittest.TestCase):
                 g.draw()
                 g.mouse = center((4, 6))
                 g.click(1)
-                self.assertEqual(g.cash, 72)
+                self.assertEqual(g.cash, START - TOWERS[1].cost)
                 g.key(pg.K_5)
                 g.click(1)
-                self.assertEqual(g.cash, 100)
+                self.assertEqual(g.cash, START - TOWERS[1].cost + TOWERS[1].cost * 3 // 5)
                 g.key(pg.K_z)
                 g.key(pg.K_z)
                 self.assertEqual(g.cash, START)

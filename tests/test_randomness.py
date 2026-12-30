@@ -189,10 +189,16 @@ class RandomnessTests(unittest.TestCase):
             self.assertIn("炉心护域", g.message)
 
             build_spots = sorted(g.terrain.buildable, key=lambda c: (abs(c[0] - 11), abs(c[1] - 8)))
+            first_spot = build_spots[0]
+            second_spot = next(
+                c
+                for c in build_spots[1:]
+                if max(abs(c[0] - first_spot[0]), abs(c[1] - first_spot[1])) > 1
+            )
             g.tool = 2  # 迫击炮
-            g.edit(build_spots[0])
+            g.edit(first_spot)
             g.tool = 0  # 机枪塔
-            g.edit(build_spots[1])
+            g.edit(second_spot)
             self.assertEqual(len(g.board), 2)
 
             # 悬停炉心护域与已建塔绘制，再执行第 1、2 波完整推进（覆盖词条波次与迫击炮溅射动画）。

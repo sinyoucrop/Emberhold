@@ -74,7 +74,7 @@ def summarize_wave(battle: Battle, wave: int) -> WaveSummary:
     - gates 按 GATES 固定顺序去重；unit_counts 包含全部已配置兵种（未出场记 0）。
     - 输入波次索引、生命/伤害范围、建筑或兵种编号、入口坐标或开火坐标非法时抛出 ValueError。
     """
-    spec = get_map_spec(battle.map_key)
+    spec = get_map_spec(battle.map_key, battle.difficulty)
     if type(wave) is not int or not 0 <= wave < len(spec.budget):
         raise ValueError(f"波次索引无效: {wave!r}")
     wave_no = wave + 1
@@ -146,7 +146,7 @@ def summarize_match(history: list[Battle]) -> MatchSummary:
     """
     if not history:
         raise ValueError("战报波数不能为空")
-    spec = get_map_spec(history[0].map_key)
+    spec = get_map_spec(history[0].map_key, history[0].difficulty)
     total_waves = len(spec.budget)
     if len(history) > total_waves:
         raise ValueError(f"战报波数须为 1–{total_waves}，实际为 {len(history)}")
@@ -156,6 +156,8 @@ def summarize_match(history: list[Battle]) -> MatchSummary:
     for wave_idx, battle in enumerate(history):
         if battle.map_key != spec.key:
             raise ValueError(f"第 {wave_idx + 1} 波地图类型与前序波次不一致")
+        if battle.difficulty != spec.difficulty:
+            raise ValueError(f"第 {wave_idx + 1} 波难度档位与前序波次不一致")
         if prev_hp_after == 0:
             raise ValueError(f"第 {wave_idx} 波炉心已归零，不应存在第 {wave_idx + 1} 波")
         summary = summarize_wave(battle, wave_idx)

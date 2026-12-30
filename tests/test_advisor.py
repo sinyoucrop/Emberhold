@@ -28,12 +28,12 @@ from emberhold.terrain import CLASSIC_MAP, generate_map
 
 class DrillTests(unittest.TestCase):
     def test_classic_opening(self):
-        """空场中三斥候、错峰三斥候、单重甲分别造成 9、9、7 点。"""
+        """空场中五斥候、错峰五斥候、单重甲配斥候分别造成 5、5、6 点。"""
         result = Drill(0, 8).measure({})
         self.assertEqual(result.case_count, 9)
-        self.assertEqual([g.losses for g in result.gates], [(9, 9, 7)] * 3)
-        self.assertEqual(result.rank, (6, 9, 75))
-        self.assertAlmostEqual(result.mean, 75 / 9)
+        self.assertEqual([g.losses for g in result.gates], [(5, 5, 6)] * 3)
+        self.assertEqual(result.rank, (0, 6, 48))
+        self.assertAlmostEqual(result.mean, 48 / 9)
 
     def test_attack_profiles_are_legal(self):
         """所有地图和合法词条下，费用、解锁和延迟均符合裁判规则。"""
@@ -97,12 +97,13 @@ class PlacementTests(unittest.TestCase):
     def test_purchase_does_not_modify_input(self):
         board = {(4, 6): 1}
         builds = (Placement((4, 12), 1), Placement((7, 7), 0))
-        updated, left = preview_purchase(board, 86, builds, CLASSIC_MAP)
+        cost = sum(item.cost for item in builds)
+        updated, left = preview_purchase(board, cost, builds, CLASSIC_MAP)
         self.assertEqual(board, {(4, 6): 1})
         self.assertEqual(left, 0)
         self.assertEqual(updated, {(4, 6): 1, (4, 12): 1, (7, 7): 0})
         with self.assertRaisesRegex(ValueError, "金币不足"):
-            preview_purchase(board, 85, builds, CLASSIC_MAP)
+            preview_purchase(board, cost - 1, builds, CLASSIC_MAP)
         self.assertEqual(board, {(4, 6): 1})
 
     def test_combination_cannot_close_a_gate(self):

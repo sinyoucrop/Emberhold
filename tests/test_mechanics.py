@@ -5,12 +5,16 @@ import unittest
 from emberhold.agent import Decision, plan
 from emberhold.config import (
     BUDGET,
+    CITADEL_SPEC,
+    CLASSIC_SPEC,
     CORE,
     CORE_ZONE,
     GATES,
+    HEAVY_ARMOR,
     HP,
     INCOME,
     MAX_BARRICADES,
+    MORTAR_SPLASH_RATIO,
     START,
     TOWERS,
     UNITS,
@@ -18,10 +22,18 @@ from emberhold.config import (
 )
 from emberhold.modifiers import ACTIVE_MODIFIERS, MODIFIERS, NONE_MODIFIER
 from emberhold.reports import Battle
-from emberhold.rules import build_error, connected, price, validate
+from emberhold.rules import (
+    build_error,
+    connected,
+    has_adjacent_attack_tower,
+    price,
+    valid_tower_spacing,
+    validate,
+)
 from emberhold.runner import run_match
-from emberhold.simulation import Field
+from emberhold.simulation import Field, effective_damage
 from emberhold.stats import summarize_wave
+from emberhold.terrain import CITADEL_MAP
 
 
 class AntiTurtlingAndMechanicsTests(unittest.TestCase):
@@ -98,7 +110,7 @@ class AntiTurtlingAndMechanicsTests(unittest.TestCase):
             validate({crossed: 0}, 2, ((2, bypass),))
 
     def test_mortar_splash_hits_radius_one_and_records_stats(self):
-        """迫击炮主目标 34 伤，距主目标 <= 1 格敌军受 17 点溅射，>= 2 格不受溅射。"""
+        """迫击炮主目标 30 伤，距主目标 <= 1 格敌军受 65%（19 点）溅射，>= 2 格不受溅射。"""
         routes = Field({}).routes()
         mid_route = next(p for p in routes if p[0] == GATES[1])
         north_route = next(p for p in routes if p[0] == GATES[0])
@@ -107,9 +119,14 @@ class AntiTurtlingAndMechanicsTests(unittest.TestCase):
         team = ((0, mid_route), (0, mid_route), (0, north_route))
         result = Field(board).simulate(team, record=True)
         first_shots = result.frames[0].shots
+        expected_direct = TOWERS[2].damage
+        expected_splash = int(expected_direct * MORTAR_SPLASH_RATIO)
         self.assertEqual(len(first_shots), 2)
-        self.assertEqual(first_shots[0], ((2, 8), 0, 34, True))
-        self.assertEqual(first_shots[1], ((2, 8), 1, 17, False))
+        self.assertEqual(first_shots[0], ((2, 8), 0, expected_direct, True))
+        # 斥候 18 血恰好被迫击炮 65%（19 点）溅射一发清群；幽影 24 血则可抗住一次溅射。
+        self.assertEqual(first_shots[1], ((2, 8), 1, expected_splash, True))
+        shadow_res = Field(board).simulate(((2, mid_route), (2, mid_route)), record=True)
+        self.assertEqual(shadow_res.frames[0].shots[1], ((2, 8), 1, expected_splash, False))
 
         # 汇总统计应准确计入迫击炮的溅射伤害与总击杀。
         decision = Decision(team, result.damage, team, result.damage, 1, len(routes), 1)
@@ -117,8 +134,69 @@ class AntiTurtlingAndMechanicsTests(unittest.TestCase):
         summary = summarize_wave(battle, 0)
         mortar_stat = summary.towers[0]
         self.assertEqual(mortar_stat.name, "迫击炮")
-        self.assertGreaterEqual(mortar_stat.damage, 51)
+        self.assertGreaterEqual(mortar_stat.damage, expected_direct + expected_splash)
         self.assertEqual(mortar_stat.kills, summary.kills)
+
+    def test_attack_tower_8_neighbor_spacing_and_barricade_exemption(self):
+        """攻击塔 8 邻（含正交与斜邻）均禁止再建攻击塔；路障不受限制且不阻挡邻格建攻击塔。"""
+        center_cell = (5, 5)
+        board = {center_cell: 0}
+        self.assertTrue(valid_tower_spacing(board))
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if dx == 0 and dy == 0:
+                    continue
+                cell = (center_cell[0] + dx, center_cell[1] + dy)
+                with self.subTest(neighbor=cell):
+                    self.assertTrue(has_adjacent_attack_tower(board, cell))
+                    for attack_kind in (0, 1, 2):
+                        err = build_error(board, 999, cell, attack_kind)
+                        self.assertIn("攻击塔不能紧贴相邻", err)
+                    # 路障允许紧贴攻击塔建造。
+                    self.assertEqual(build_error(board, 999, cell, 3), "")
+
+        # 切比雪夫距离为 2 的格子允许建攻击塔；路障贴邻攻击塔仍保持整板合法。
+        self.assertEqual(build_error(board, 999, (7, 5), 1), "")
+        self.assertEqual(build_error(board, 999, (7, 7), 2), "")
+        self.assertTrue(valid_tower_spacing({(5, 5): 0, (6, 5): 3, (6, 6): 3, (7, 5): 1}))
+        self.assertFalse(valid_tower_spacing({(5, 5): 0, (6, 6): 1}))
+
+    def test_heavy_armor_and_sniper_piercing_mechanics(self):
+        """重甲 3 点护甲削减机枪与迫击炮直击/溅射伤害（保底 1 伤），狙击塔破甲无视护甲。"""
+        self.assertEqual(effective_damage(12, 0, 0), 12)
+        self.assertEqual(effective_damage(12, 0, 1), 12 - HEAVY_ARMOR)
+        self.assertEqual(effective_damage(22, 1, 1), 22)
+        self.assertEqual(effective_damage(30, 2, 1), 30 - HEAVY_ARMOR)
+        self.assertEqual(effective_damage(2, 0, 1), 1)
+        self.assertEqual(effective_damage(0, 0, 1), 0)
+
+        # 实战模拟校验：机枪塔打重甲每拍扣 9 血，狙击塔打重甲扣 22 血，迫击炮溅射重甲扣 19-3=16 血。
+        mid_route = next(p for p in Field({}).routes() if p[0] == GATES[1])
+        mg_res = Field({(2, 8): 0}).simulate(((1, mid_route),), record=True)
+        self.assertEqual(mg_res.frames[0].shots[0][2], TOWERS[0].damage - HEAVY_ARMOR)
+
+        sniper_res = Field({(2, 8): 1}).simulate(((1, mid_route),), record=True)
+        self.assertEqual(sniper_res.frames[0].shots[0][2], TOWERS[1].damage)
+
+        mortar_res = Field({(2, 8): 2}).simulate(((1, mid_route), (1, mid_route)), record=True)
+        self.assertEqual(mortar_res.frames[0].shots[0][2], TOWERS[2].damage - HEAVY_ARMOR)
+        self.assertEqual(
+            mortar_res.frames[0].shots[1][2],
+            int(TOWERS[2].damage * MORTAR_SPLASH_RATIO) - HEAVY_ARMOR,
+        )
+
+    def test_citadel_emp_scales_to_two_towers(self):
+        """电磁干扰在灰壁关隘干扰 1 座最近塔，在余烬中庭干扰 2 座最近塔，并同步更新文案。"""
+        emp = MODIFIERS["emp"]
+        self.assertEqual(emp.effective_emp_count(CLASSIC_SPEC), 1)
+        self.assertEqual(emp.effective_emp_count(CITADEL_SPEC), 2)
+        self.assertIn("1 座", emp.summary_for(CLASSIC_SPEC))
+        self.assertIn("2 座", emp.summary_for(CITADEL_SPEC))
+
+        citadel_board = {(8, 8): 1, (12, 8): 1, (12, 12): 2, (8, 5): 0}
+        emp_field = Field(citadel_board, terrain=CITADEL_MAP, modifier=emp)
+        self.assertEqual(len(emp_field.jammed_towers), 2)
+        self.assertEqual(emp_field.jammed_towers, frozenset({(8, 8), (12, 8)}))
 
     def test_all_wave_modifiers_affect_simulation_and_match_forecast(self):
         """验证全部 6 类波次词条的规则语义，以及智能体预演与实战损血严格一致。"""

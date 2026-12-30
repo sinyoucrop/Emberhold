@@ -287,6 +287,12 @@ class ReportLoaderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load(_write_json(root, replay_bad, "replay_bad.json"))
 
+            # 篡改攻击塔 8 邻紧贴（含斜邻）须被拒绝。
+            adj_towers = copy.deepcopy(base)
+            adj_towers[0]["towers"] = [[[5, 5], "机枪塔"], [[6, 6], "狙击塔"]]
+            with self.assertRaisesRegex(ValueError, "8 邻禁贴"):
+                load(_write_json(root, adj_towers, "adj_towers.json"))
+
             # 仍满足 comparison_damage <= forecast，但与备选方案重算结果不一致。
             alt_replay_bad = copy.deepcopy(base)
             self.assertGreater(alt_replay_bad[0]["comparison_damage"], 0)

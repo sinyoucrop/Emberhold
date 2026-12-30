@@ -62,17 +62,24 @@ from .audio import SoundBank
 from .config import (
     ALL_MAP_SPECS,
     CLASSIC_SPEC,
+    DEFAULT_DIFFICULTY,
+    DIFFICULTIES,
+    DIFFICULTY_DESCRIPTIONS,
+    DIFFICULTY_LABELS,
+    HEAVY_ARMOR,
     HP,
+    MORTAR_SPLASH_RATIO,
     TOWERS,
     UNITS,
     dist,
     get_map_spec,
+    validate_difficulty,
 )
 from .defense_review import plan_wave
 from .modifiers import NONE_MODIFIER, WaveModifier, get_modifier, roll_modifiers
 from .reports import Battle, save
 from .review_panel import ReviewPanel
-from .rules import build_error, price
+from .rules import build_error, has_adjacent_attack_tower, price
 from .simulation import Field
 from .tactics import analyze_defense, preview_placement, risk_level
 from .terrain import CLASSIC_MAP, MapLayout, default_map, generate_map
@@ -88,9 +95,10 @@ class Game:
         seed: int | None = None,
         map_key: str = CLASSIC_SPEC.key,
         ai_mode: str = DEFAULT_AI_MODE,
+        difficulty: str = DEFAULT_DIFFICULTY,
         muted: bool = False,
     ):
-        """创建逻辑画布并初始化对局；默认进入随机模式与完全体协同 AI。"""
+        """创建逻辑画布并初始化对局；默认进入随机模式、标准攻势与完全体协同 AI。"""
         self.s = pg.Surface((W, H))
         self.mouse = (-1, -1)
         self.buttons = []
@@ -98,7 +106,9 @@ class Game:
         self.audio = SoundBank(muted=muted)
         self._last_sound_tick: int | None = None
         self.classic = classic
-        self.map_key = get_map_spec(map_key).key
+        self.difficulty = validate_difficulty(difficulty)
+        self._modal_difficulty = self.difficulty
+        self.map_key = get_map_spec(map_key, self.difficulty).key
         self._modal_map_key = self.map_key
         self.ai_mode = validate_ai_mode(ai_mode)
         self._modal_ai_mode = self.ai_mode
@@ -109,7 +119,13 @@ class Game:
         self.modifiers: tuple[WaveModifier, ...] = (NONE_MODIFIER,) * len(CLASSIC_SPEC.budget)
         self.seed: int | None = None
         self.bg = None
-        self.reset(classic=classic, seed=seed, map_key=self.map_key, ai_mode=self.ai_mode)
+        self.reset(
+            classic=classic,
+            seed=seed,
+            map_key=self.map_key,
+            ai_mode=self.ai_mode,
+            difficulty=self.difficulty,
+        )
 
     @property
     def spec(self):
@@ -123,11 +139,15 @@ class Game:
         seed: int | None = None,
         map_key: str | None = None,
         ai_mode: str | None = None,
+        difficulty: str | None = None,
     ):
-        """清空资源和对局历史，按地图、模式与 AI 档位初始化，默认进入布防并选中狙击塔。"""
+        """清空资源和对局历史，按地图、难度、模式与 AI 档位初始化，默认进入布防并选中狙击塔。"""
+        if difficulty is not None:
+            self.difficulty = validate_difficulty(difficulty)
+        self._modal_difficulty = self.difficulty
         if map_key is not None:
-            self.map_key = get_map_spec(map_key).key
-        spec = get_map_spec(self.map_key)
+            self.map_key = get_map_spec(map_key, self.difficulty).key
+        spec = get_map_spec(self.map_key, self.difficulty)
         self._modal_map_key = spec.key
         if ai_mode is not None:
             self.ai_mode = validate_ai_mode(ai_mode)
@@ -183,7 +203,13 @@ class Game:
     def defense_map(self):
         """按当前布防棋盘、地形与词条缓存态势分析结果，避免 60 FPS 重绘时重复寻路。"""
         mod = self.current_modifier
-        key = (tuple(sorted(self.board.items())), self.spec.key, self.terrain.seed, mod.key)
+        key = (
+            tuple(sorted(self.board.items())),
+            self.spec.key,
+            self.spec.difficulty,
+            self.terrain.seed,
+            mod.key,
+        )
         if key != self._defense_key:
             self._defense_key = key
             self._defense_cache = analyze_defense(self.board, terrain=self.terrain, modifier=mod)
@@ -303,6 +329,7 @@ class Game:
                 modifier=mod.key,
                 seed=self.seed,
                 map_key=self.spec.key,
+                difficulty=self.difficulty,
             )
         )
         self.index = w
@@ -416,20 +443,43 @@ class Game:
             self.reset()
         elif a == "reset_random":
             self._fixed_seed = None
-            self.reset(classic=False, map_key=self._modal_map_key, ai_mode=self._modal_ai_mode)
-            suffix = (
+            self.reset(
+                classic=False,
+                map_key=self._modal_map_key,
+                ai_mode=self._modal_ai_mode,
+                difficulty=self._modal_difficulty,
+            )
+            diff_suffix = (
+                f" · {DIFFICULTY_LABELS[self.difficulty]}"
+                if self.difficulty != DEFAULT_DIFFICULTY
+                else ""
+            )
+            ai_suffix = (
                 f" · AI：{AI_MODE_LABELS[self.ai_mode]}" if self.ai_mode != DEFAULT_AI_MODE else ""
             )
-            self.toast(f"已切换 {self.spec.name} 随机图  #{self.seed}{suffix}")
+            self.toast(f"已切换 {self.spec.name} 随机图  #{self.seed}{diff_suffix}{ai_suffix}")
         elif a == "reset_classic":
-            self.reset(classic=True, map_key=self._modal_map_key, ai_mode=self._modal_ai_mode)
-            suffix = (
+            self.reset(
+                classic=True,
+                map_key=self._modal_map_key,
+                ai_mode=self._modal_ai_mode,
+                difficulty=self._modal_difficulty,
+            )
+            diff_suffix = (
+                f" · {DIFFICULTY_LABELS[self.difficulty]}"
+                if self.difficulty != DEFAULT_DIFFICULTY
+                else ""
+            )
+            ai_suffix = (
                 f" · AI：{AI_MODE_LABELS[self.ai_mode]}" if self.ai_mode != DEFAULT_AI_MODE else ""
             )
-            self.toast(f"已切换 {self.spec.name} 经典固定图（无波次词条）{suffix}")
+            self.toast(f"已切换 {self.spec.name} 经典固定图（无波次词条）{diff_suffix}{ai_suffix}")
         elif isinstance(a, str) and a.startswith("choose_map:"):
             chosen_key = a.split(":", 1)[1]
             self._modal_map_key = get_map_spec(chosen_key).key
+        elif isinstance(a, str) and a.startswith("choose_difficulty:"):
+            chosen_diff = a.split(":", 1)[1]
+            self._modal_difficulty = validate_difficulty(chosen_diff)
         elif isinstance(a, str) and a.startswith("choose_ai:"):
             chosen_ai = a.split(":", 1)[1]
             self._modal_ai_mode = validate_ai_mode(chosen_ai)
@@ -461,10 +511,12 @@ class Game:
                     self.toast(f"已切换 {self.spec.name} 经典固定图（无波次词条）")
             else:
                 self._modal_map_key = self.spec.key
+                self._modal_difficulty = self.difficulty
                 self._modal_ai_mode = self.ai_mode
                 self.modal = "new"
         elif a == "new":
             self._modal_map_key = self.spec.key
+            self._modal_difficulty = self.difficulty
             self._modal_ai_mode = self.ai_mode
             self.modal = "new"
         elif a == "stats" and self.mode == "report" and self.history:
@@ -810,7 +862,7 @@ class Game:
             if defense is not None
             else (
                 Field(board, terrain=self.terrain, modifier=mod).jammed_towers
-                if mod.emp_count > 0 and board
+                if mod.effective_emp_count(spec) > 0 and board
                 else frozenset()
             )
         )
@@ -836,7 +888,14 @@ class Game:
             a, b = center(p, m)
             enemy_tip = self._hover_enemy_tip(p) if not self.advisor else ""
             k = board.get(p, self.tool if self.prep else None)
-            valid = p in self.terrain.buildable and p not in board
+            spacing_blocked = (
+                self.prep
+                and p not in board
+                and k is not None
+                and k < 3
+                and has_adjacent_attack_tower(board, p)
+            )
+            valid = p in self.terrain.buildable and p not in board and not spacing_blocked
             if k is not None and k < 3 and (valid or p in board):
                 r = mod.effective_radius(TOWERS[k].radius)
                 cover = pg.Surface((tile_size, tile_size), pg.SRCALPHA)
@@ -863,10 +922,12 @@ class Game:
                     tip += f"    实战命中 {len(shots)} 次    击杀 {sum(q[-1] for q in shots)}"
                 elif k != 3:
                     tip += f"    射程 {eff_r}    伤害 {hit}    每 {eff_delay} 拍开火"
-                    if k == 2:
-                        tip += "    1格溅射"
+                    if k == 1:
+                        tip += "    破甲"
+                    elif k == 2:
+                        tip += f"    1格{round(MORTAR_SPLASH_RATIO * 100)}%溅射"
                 else:
-                    tip += "    阻挡步兵（幽影可穿行）"
+                    tip += "    可贴塔导流（幽影可穿行）"
                 if p in jammed:
                     tip += "    [电磁干扰]"
                 if enemy_tip:
@@ -881,11 +942,13 @@ class Game:
             elif p == spec.core:
                 tip = f"炉心（{spec.name}）    守住六波，生命值不能归零"
             elif p in self.terrain.core_zone:
-                tip = "炉心护域    禁建防塔与路障，防止贴核围堵"
+                tip = f"炉心护域（{spec.core_buffer} 格）    禁建防塔与路障，防止贴核围堵"
             elif p in self.terrain.rocks:
                 tip = "岩石    阻挡通行，不阻挡射击"
             elif self.prep and k is not None and k < 4:
-                if defense is not None:
+                if spacing_blocked:
+                    tip = f"{TOWERS[k].name}    攻击塔不能紧贴相邻（含斜邻），请保留间距或改用路障"
+                elif defense is not None:
                     cur_risk = defense.risk.get(p, 0.0)
                     cur_cov = defense.coverage.get(p, 0)
                     preview = self.placement_preview(p, k)
@@ -905,9 +968,10 @@ class Game:
                             f"此格 {cur_risk:.0f}/拍({cur_cov}塔)   "
                             f"新覆盖 +{preview.new_covered} 格"
                         )
+                    tower(s, a, b, k, max(10, round(15 * m.scale)))
                 else:
                     tip = f"{TOWERS[k].name}    花费 {TOWERS[k].cost} 金币    左键放置    右键取消"
-                tower(s, a, b, k, max(10, round(15 * m.scale)))
+                    tower(s, a, b, k, max(10, round(15 * m.scale)))
             elif defense is not None and p in defense.risk:
                 cur_risk = defense.risk[p]
                 cur_cov = defense.coverage[p]
@@ -1155,9 +1219,11 @@ class Game:
             txt(s, name, 833, y + 21, 18, c, True)
             txt(s, f"[ {k + 1} ]", 913, y + 21, 13, MUTED)
             if k == 3:
-                info = f"限 {barricades_used}/{spec.max_barricades} 座 · 阻挡步兵（幽影可穿）"
+                info = f"限 {barricades_used}/{spec.max_barricades} 座 · 可贴塔导流（幽影可穿）"
             elif k == 2:
-                info = f"射程 {mod.effective_radius(r)}   伤害 {hit}   1格溅射 · {delay}拍"
+                info = f"射程 {mod.effective_radius(r)}   伤害 {hit}   {round(MORTAR_SPLASH_RATIO * 100)}%溅射 · {delay}拍"
+            elif k == 1:
+                info = f"射程 {mod.effective_radius(r)}   伤害 {hit}   破甲 · {delay}拍"
             else:
                 info = f"射程 {mod.effective_radius(r)}   伤害 {hit}   每 {delay} 拍开火"
             txt(s, info, 833, y + 47, 14, MUTED, maxw=310)
@@ -1177,17 +1243,28 @@ class Game:
         self.btn(958, 472, 200, 54, "查看往期战报", "history", n=15, enabled=bool(self.history))
         rect(s, PANEL, (744, 562, 432, 142), 16)
         txt(s, "敌军情报", 765, 585, 18, INK, True)
+        badges: list[str] = []
+        if self.difficulty != DEFAULT_DIFFICULTY:
+            badges.append(DIFFICULTY_LABELS[self.difficulty])
         if self.ai_mode != DEFAULT_AI_MODE:
-            badge_col = ORANGE if self.ai_mode == "basic" else CYAN
+            badges.append(f"AI·{AI_MODE_LABELS[self.ai_mode]}")
+        if badges:
+            badge_col = (
+                RED
+                if self.difficulty != DEFAULT_DIFFICULTY
+                else ORANGE
+                if self.ai_mode == "basic"
+                else CYAN
+            )
             txt(
                 s,
-                f"AI·{AI_MODE_LABELS[self.ai_mode]}",
+                " · ".join(badges),
                 856,
                 585,
                 13,
                 badge_col,
                 True,
-                maxw=155,
+                maxw=185,
             )
         budget_now = mod.effective_budget(self.w, spec.budget)
         txt(
@@ -1222,6 +1299,8 @@ class Game:
             txt(s, name, x + 23, 649, 15, MUTED if locked else INK, True)
             if locked:
                 sub = "第 3 波解锁"
+            elif i == 1:
+                sub = f"-{damage}生命 · {HEAVY_ARMOR}护甲"
             elif i == 2:
                 sub = f"-{damage}生命 · 穿路障"
             else:
@@ -1618,21 +1697,26 @@ class Game:
         shade.fill((4, 10, 17, 200))
         s.blit(shade, (0, 0))
         if self.modal == "new":
-            rect(s, PANEL, (278, 166, 644, 484), 18)
-            rect(s, EDGE, (278, 166, 644, 484), 18, 1)
-            txt(s, "重新开始 / 选择地图", 600, 204, 23, INK, True, "center")
+            rect(s, PANEL, (278, 108, 644, 584), 18)
+            rect(s, EDGE, (278, 108, 644, 584), 18, 1)
+            txt(s, "重新开始 / 选择地图与难度", 600, 144, 23, INK, True, "center")
+            cur_diff = (
+                f" · {DIFFICULTY_LABELS[self.difficulty]}"
+                if self.difficulty != DEFAULT_DIFFICULTY
+                else ""
+            )
             cur_ai = (
                 f" · AI：{AI_MODE_LABELS[self.ai_mode]}" if self.ai_mode != DEFAULT_AI_MODE else ""
             )
             cur_desc = (
-                f"当前：{self.spec.name} · 固定地形（无词条）{cur_ai}"
+                f"当前：{self.spec.name} · 固定地形（无词条）{cur_diff}{cur_ai}"
                 if self.classic
-                else f"当前：{self.spec.name} · 随机地形 #{self.seed}{cur_ai}"
+                else f"当前：{self.spec.name} · 随机地形 #{self.seed}{cur_diff}{cur_ai}"
             )
-            txt(s, cur_desc, 600, 236, 14, GOLD, True, "center", 584)
+            txt(s, cur_desc, 600, 176, 14, GOLD, True, "center", 584)
             for idx, m_spec in enumerate(ALL_MAP_SPECS):
                 mx = 308 + idx * 298
-                box = pg.Rect(mx, 262, 286, 118)
+                box = pg.Rect(mx, 200, 286, 114)
                 selected = self._modal_map_key == m_spec.key
                 hover = box.collidepoint(self.mouse)
                 self.buttons.append((box, f"choose_map:{m_spec.key}"))
@@ -1649,12 +1733,12 @@ class Game:
                     12,
                     2 if selected else 1,
                 )
-                txt(s, m_spec.name, mx + 16, 288, 19, TEAL if selected else INK, True)
+                txt(s, m_spec.name, mx + 16, 224, 19, TEAL if selected else INK, True)
                 txt(
                     s,
                     f"{m_spec.size}×{m_spec.size}",
                     mx + 270,
-                    288,
+                    224,
                     14,
                     GOLD if selected else MUTED,
                     True,
@@ -1665,22 +1749,71 @@ class Game:
                     if m_spec.key == CLASSIC_SPEC.key
                     else "四面四门 · 中心炉心"
                 )
-                txt(s, layout_desc, mx + 16, 320, 14, INK)
+                txt(s, layout_desc, mx + 16, 256, 14, INK)
                 txt(
                     s,
                     f"初始 {m_spec.start_cash}金 · 每波 +{m_spec.income} · 路障限 {m_spec.max_barricades}",
                     mx + 16,
-                    350,
+                    284,
                     13,
                     MUTED,
                     maxw=254,
                 )
-            txt(s, "攻城 AI 策略", 308, 405, 14, INK, True)
-            txt(s, "选择后开新局生效", 892, 405, 12, MUTED, False, "right")
+            txt(s, "攻城难度", 308, 338, 14, INK, True)
+            txt(s, "高压攻势显著提升每波预算", 892, 338, 12, MUTED, False, "right")
+            diff_accents = {"standard": TEAL, "hard": RED}
+            for idx, diff_key in enumerate(DIFFICULTIES):
+                bx = 308 + idx * 298
+                box = pg.Rect(bx, 356, 286, 44)
+                selected = self._modal_difficulty == diff_key
+                hover = box.collidepoint(self.mouse)
+                accent = diff_accents[diff_key]
+                self.buttons.append((box, f"choose_difficulty:{diff_key}"))
+                rect(
+                    s,
+                    "#213847" if selected else "#1d2f3f" if hover else "#172534",
+                    box,
+                    10,
+                )
+                rect(
+                    s,
+                    accent if selected else "#476477" if hover else EDGE,
+                    box,
+                    10,
+                    2 if selected else 1,
+                )
+                label = (
+                    f"{DIFFICULTY_LABELS[diff_key]}（默认）"
+                    if diff_key == DEFAULT_DIFFICULTY
+                    else DIFFICULTY_LABELS[diff_key]
+                )
+                txt(
+                    s,
+                    label,
+                    *box.center,
+                    15,
+                    accent if selected else INK,
+                    selected,
+                    "center",
+                    260,
+                )
+            txt(
+                s,
+                DIFFICULTY_DESCRIPTIONS[self._modal_difficulty],
+                600,
+                420,
+                13,
+                diff_accents[self._modal_difficulty],
+                False,
+                "center",
+                584,
+            )
+            txt(s, "攻城 AI 策略", 308, 446, 14, INK, True)
+            txt(s, "选择后开新局生效", 892, 446, 12, MUTED, False, "right")
             mode_accents = {"basic": ORANGE, "standard": CYAN, "tactical": TEAL}
             for idx, mode_key in enumerate(AI_MODES):
                 bx = 308 + idx * 199
-                box = pg.Rect(bx, 424, 186, 44)
+                box = pg.Rect(bx, 464, 186, 44)
                 selected = self._modal_ai_mode == mode_key
                 hover = box.collidepoint(self.mouse)
                 accent = mode_accents[mode_key]
@@ -1712,29 +1845,29 @@ class Game:
                 s,
                 AI_MODE_DESCRIPTIONS[self._modal_ai_mode],
                 600,
-                490,
+                528,
                 13,
                 mode_accents[self._modal_ai_mode],
                 False,
                 "center",
                 584,
             )
-            ln(s, EDGE, (308, 514), (892, 514))
-            chosen_spec = get_map_spec(self._modal_map_key)
+            ln(s, EDGE, (308, 550), (892, 550))
+            chosen_spec = get_map_spec(self._modal_map_key, self._modal_difficulty)
             txt(
                 s,
-                f"将以「{chosen_spec.name} · {AI_MODE_LABELS[self._modal_ai_mode]}」开新局，当前进度与未保存回放会被清除。",
+                f"将以「{chosen_spec.name} · {DIFFICULTY_LABELS[self._modal_difficulty]} · {AI_MODE_LABELS[self._modal_ai_mode]}」开新局，当前进度会被清除。",
                 600,
-                540,
+                576,
                 13,
                 MUTED,
                 False,
                 "center",
                 584,
             )
-            self.btn(308, 566, 174, 52, "继续对局", "quitmodal", n=15)
-            self.btn(498, 566, 200, 52, "随机新图", "reset_random", "main", n=15)
-            self.btn(714, 566, 178, 52, "经典固定图", "reset_classic", "gold", n=15)
+            self.btn(308, 602, 174, 52, "继续对局", "quitmodal", n=15)
+            self.btn(498, 602, 200, 52, "随机新图", "reset_random", "main", n=15)
+            self.btn(714, 602, 178, 52, "经典固定图", "reset_classic", "gold", n=15)
         elif self.modal == "stats":
             self.stats_modal()
         else:
@@ -1750,7 +1883,7 @@ class Game:
                 ),
                 (
                     "防堵规则",
-                    f"炉心 2 格护域禁建；{len(spec.gates)} 座城门全须可达且留两条不共格通路；路障上限 {spec.max_barricades} 座。",
+                    f"炉心 {spec.core_buffer} 格护域禁建；留 {spec.min_disjoint_paths} 条不共格通路；攻击塔 8 邻禁贴（路障除外）。",
                 ),
                 (
                     "双地图",
@@ -1758,7 +1891,7 @@ class Game:
                 ),
                 (
                     "建筑与溅射",
-                    "1–4 建造，5 出售，Z 撤销，B 参谋，H/R 态势；迫击炮 1 格 50% 溅射。",
+                    f"1–4 建塔，5 出售，Z 撤销，B 参谋，H/R 态势；狙击破甲，炮 {round(MORTAR_SPLASH_RATIO * 100)}% 溅射。",
                 ),
                 (
                     "攻城决策",
@@ -1783,7 +1916,11 @@ class Game:
                 txt(s, f"{name}      造价 {cost}      生命 {hp}      突破伤害 {dmg}", 306, y, 16)
                 txt(
                     s,
-                    ["每拍 1 格", "偶数拍走 1 格", "每拍 2 格 · 第 3 波解锁 · 可穿路障"][j],
+                    [
+                        "每拍 1 格",
+                        f"偶数拍走 1 格 · {HEAVY_ARMOR} 点护甲",
+                        "每拍 2 格 · 第 3 波解锁 · 可穿路障",
+                    ][j],
                     708,
                     y,
                     15,
@@ -1794,7 +1931,7 @@ class Game:
             txt(s, "实战提示", 266, 640, 16, GOLD, True)
             txt(
                 s,
-                "留意本波词条提前调防：迫击炮克集群，狙击补远射，幽影无视路障请用火力拦截。",
+                "留意本波词条提前调防：机枪清脆皮，狙击破重甲，迫击炮压集群，路障衔接导流。",
                 266,
                 672,
                 15,

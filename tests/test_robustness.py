@@ -21,7 +21,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertIn("(11, 6)", trial.reason)
 
     def test_repeatable(self):
-        a, b = [simulate("机枪", LAYOUTS["机枪"], 1000) for _ in range(2)]
+        a, b = [simulate("机枪", LAYOUTS["机枪"], 1006) for _ in range(2)]
         self.assertIsNotNone(a.hp)
         self.assertEqual((a.hp, a.waves), (b.hp, b.waves))
 
@@ -48,9 +48,9 @@ class ScenarioTests(unittest.TestCase):
             batch({"甲": []}, [1, 1])
 
     def test_paired(self):
-        rows = batch({"双狙": LAYOUTS["双狙"], "机枪": LAYOUTS["机枪"]}, [1000, 1003])
+        rows = batch({"双狙": LAYOUTS["双狙"], "机枪": LAYOUTS["机枪"]}, [1000, 1006])
         self.assertEqual(len(rows), 4)
-        self.assertEqual([r.seed for r in common_trials(rows)], [1003, 1003])
+        self.assertEqual([r.seed for r in common_trials(rows)], [1006, 1006])
 
     def test_export(self):
         with TemporaryDirectory() as tmp:

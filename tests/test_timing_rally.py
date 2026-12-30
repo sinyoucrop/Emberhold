@@ -19,7 +19,9 @@ from emberhold.config import (
     HP,
     MAX_RALLY_GROUPS,
     MAX_SPAWN_DELAY,
+    MORTAR_SPLASH_RATIO,
     START,
+    TOWERS,
     Order,
     compact_order,
     normalize_order,
@@ -43,7 +45,7 @@ class TimingAndRallyTests(unittest.TestCase):
 
         valid_team = (Order(0, path, delay=0, rally=1), Order(0, path, delay=2, rally=1))
         validate({}, 0, valid_team)
-        self.assertEqual(price(valid_team), 24)
+        self.assertEqual(price(valid_team), 14)
 
         bad_orders = [
             Order(0, path, delay=-1, rally=0),
@@ -93,8 +95,11 @@ class TimingAndRallyTests(unittest.TestCase):
         validate(mortar_pair, 5, staggered_shadows)
         res_bunched = pair_field.simulate(bunched_shadows, record=True)
         res_staggered = pair_field.simulate(staggered_shadows, record=True)
-        bunched_splash = sum(1 for fr in res_bunched.frames for s in fr.shots if s[2] == 17)
-        staggered_splash = sum(1 for fr in res_staggered.frames for s in fr.shots if s[2] == 17)
+        splash_dmg = int(TOWERS[2].damage * MORTAR_SPLASH_RATIO)
+        bunched_splash = sum(1 for fr in res_bunched.frames for s in fr.shots if s[2] == splash_dmg)
+        staggered_splash = sum(
+            1 for fr in res_staggered.frames for s in fr.shots if s[2] == splash_dmg
+        )
         self.assertGreater(bunched_splash, 0)
         self.assertEqual(staggered_splash, 0)
         self.assertEqual(res_bunched.damage, 0)
@@ -190,7 +195,7 @@ class TimingAndRallyTests(unittest.TestCase):
 
     def test_reports_roundtrip_with_delay_rally_and_tamper_checks(self):
         """带 delay/rally 的战报可完整存读重演；不含时序指令时保持经典精简格式；非法值被拦截。"""
-        board = {(10, 7): 0}
+        board = {(10, 6): 0}
         field = Field(board, terrain=CITADEL_MAP)
         north_path = field.find_route((10, 0), weight=0.0)
         assert north_path is not None
@@ -265,7 +270,7 @@ class TimingAndRallyTests(unittest.TestCase):
 
         with patch("emberhold.game.save"):
             g = Game(classic=True, map_key="citadel")
-            g.board = {(10, 7): 0}
+            g.board = {(10, 6): 0}
             field = Field(g.board, terrain=g.terrain)
             north_path = field.find_route((10, 0), weight=0.0)
             assert north_path is not None

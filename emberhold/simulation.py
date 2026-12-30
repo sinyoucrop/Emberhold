@@ -5,10 +5,12 @@ from heapq import heappop, heappush
 from typing import NamedTuple
 
 from .config import (
+    HEAVY_ARMOR,
     HP,
     MAX_RALLY_WAIT_FACTOR,
     MORTAR_SPLASH_RADIUS,
     MORTAR_SPLASH_RATIO,
+    SNIPER_PIERCES_ARMOR,
     TOWERS,
     UNITS,
     Board,
@@ -92,6 +94,21 @@ class Soldier:
         self.step = min(len(self.path) - 1, self.step + stride)
 
 
+def effective_damage(raw_damage: int, tower_kind: int, unit_kind: int) -> int:
+    """计算单次命中（含直击与溅射）结算重甲护甲与狙击破甲后的实际伤害。
+
+    规则依据与边界条件：
+    - 仅重甲（unit_kind == 1）拥有 HEAVY_ARMOR 固定减伤，单次受击保底 1 点伤害。
+    - 狙击塔（tower_kind == 1）在 SNIPER_PIERCES_ARMOR 为真时无视护甲。
+    - raw_damage <= 0 时返回 0，避免无伤害事件产生伪扣血。
+    """
+    if raw_damage <= 0:
+        return 0
+    if unit_kind == 1 and not (SNIPER_PIERCES_ARMOR and tower_kind == 1):
+        return max(1, raw_damage - HEAVY_ARMOR)
+    return raw_damage
+
+
 class Field:
     """固定布防、地形与波次词条下的可通行格、射程与风险图。一波内所有编队共用。"""
 
@@ -113,12 +130,13 @@ class Field:
             if board[p] != 3
         ]
         jammed: set[Cell] = set()
-        if modifier.emp_count > 0 and raw_towers:
+        emp_count = modifier.effective_emp_count(terrain.spec)
+        if emp_count > 0 and raw_towers:
             core = terrain.spec.core
             nearest = sorted(
                 raw_towers, key=lambda item: (dist(item[0], core), item[0][1], item[0][0])
             )
-            jammed = {item[0] for item in nearest[: modifier.emp_count]}
+            jammed = {item[0] for item in nearest[:emp_count]}
         self.jammed_towers: frozenset[Cell] = frozenset(jammed)
 
         self.towers: list[tuple[Cell, Tower]] = []
@@ -292,21 +310,24 @@ class Field:
                 if target is None:
                     continue
                 target_pos = target.position
-                target.health -= tower.damage
+                tower_kind = self.tower_kinds[idx]
+                hit_damage = effective_damage(tower.damage, tower_kind, target.kind)
+                target.health -= hit_damage
                 if target.health <= 0 and target.kind != 1 and heavy_outside:
                     desync_deaths += 1
                 if record:
-                    shots.append((pos, target.index, tower.damage, target.health <= 0))
-                # 迫击炮具备范围溅射：对距主目标曼哈顿距离 <= 1 的其余在场敌军造成半额伤害。
-                if self.tower_kinds[idx] == 2:
-                    splash = int(tower.damage * MORTAR_SPLASH_RATIO)
-                    if splash > 0:
+                    shots.append((pos, target.index, hit_damage, target.health <= 0))
+                # 迫击炮具备范围溅射：对距主目标曼哈顿距离 <= 1 的其余在场敌军造成溅射伤害（计入重甲护甲）。
+                if tower_kind == 2:
+                    raw_splash = int(tower.damage * MORTAR_SPLASH_RATIO)
+                    if raw_splash > 0:
                         for other in active:
                             if (
                                 other is not target
                                 and other.health > 0
                                 and dist(other.position, target_pos) <= MORTAR_SPLASH_RADIUS
                             ):
+                                splash = effective_damage(raw_splash, tower_kind, other.kind)
                                 other.health -= splash
                                 splash_hits += 1
                                 if other.health <= 0 and other.kind != 1 and heavy_outside:
