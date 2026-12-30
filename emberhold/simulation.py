@@ -345,7 +345,7 @@ class Field:
                     desync_deaths += 1
                 if record:
                     shots.append((pos, target.index, hit_damage, target.health <= 0))
-                # 迫击炮具备范围溅射：对距主目标曼哈顿距离 <= 1 的其余在场敌军造成溅射伤害（计入重甲护甲）。
+                # 迫击炮具备范围溅射：对距主目标曼哈顿距离 <= MORTAR_SPLASH_RADIUS 的其余在场敌军造成溅射伤害（计入重甲护甲）。
                 if tower_kind == 2:
                     raw_splash = int(tower.damage * MORTAR_SPLASH_RATIO)
                     if raw_splash > 0:
