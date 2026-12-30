@@ -43,6 +43,7 @@ PLAYBACK = {
     "skip",
     "left",
     "right",
+    "mute",
 }
 
 
@@ -82,8 +83,9 @@ class Archive(Game):
 
     def __init__(self, live: DesktopGame, folder: Path):
         """扫描本地目录，缺失时显示空列表，单个无效战报不会阻止查看其余记录。"""
-        super().__init__(classic=True)
+        super().__init__(classic=True, muted=live.audio.muted)
         self.live = live
+        self.audio = live.audio
         self.mode = "library"
         self.digits = ""
         self.error = ""
