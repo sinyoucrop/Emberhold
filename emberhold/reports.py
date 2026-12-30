@@ -8,7 +8,6 @@ from pathlib import Path
 
 from .agent import Decision
 from .config import (
-    BUDGET,
     CLASSIC_SPEC,
     HP,
     MAX_RALLY_GROUPS,
@@ -255,8 +254,8 @@ def load(path: Path | str) -> list[Battle]:
         return team
 
     raw_data = json.loads(Path(path).read_text(encoding="utf8"))
-    if not isinstance(raw_data, list) or not 1 <= len(raw_data) <= len(BUDGET):
-        raise ValueError(f"战报顶层必须是长度为 1–{len(BUDGET)} 的列表")
+    if not isinstance(raw_data, list) or not raw_data:
+        raise ValueError("战报顶层必须是非空列表")
 
     history: list[Battle] = []
     prev_remaining: int | None = None
@@ -281,6 +280,10 @@ def load(path: Path | str) -> list[Battle]:
             match_map_key = spec.key
             match_rocks = terrain.rocks
             match_seed = wave_seed
+            if len(raw_data) > len(spec.budget):
+                raise ValueError(
+                    f"战报顶层列表长度超出地图 {spec.key!r} 总波数上限 {len(spec.budget)}: {len(raw_data)}"
+                )
         else:
             if spec.key != match_map_key:
                 raise ValueError(f"第 {wave_no} 波地图类型与前序波次不一致")

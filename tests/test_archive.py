@@ -1,5 +1,6 @@
 """无窗口档案交互与活动对局隔离测试。"""
 
+import dataclasses
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ import pygame as pg
 
 from emberhold.archive import PAGE_SIZE, DesktopGame
 from emberhold.art import font, label
-from emberhold.config import HP, START
+from emberhold.config import BUDGET, CLASSIC_SPEC, HP, START
 from emberhold.modifiers import roll_modifiers
 from emberhold.reports import save
 from emberhold.runner import run_match
@@ -161,3 +162,25 @@ class ArchiveTests(unittest.TestCase):
         self.assertTrue(a.error)
         self.assertIsNone(a.target)
         self.assertEqual(a.mode, "library")
+
+    def test_library_completion_label_uses_spec_budget(self):
+        """战报档案列表按对应地图 spec.budget 长度判定通关标签。"""
+        short_spec = dataclasses.replace(CLASSIC_SPEC, budget=BUDGET[:2])
+        save(run_match([(1, 11, 6), (1, 11, 10)], limit=40)[:2], self.root)
+        self.live.key(pg.K_F2)
+        archive = self.live.active
+        rendered = []
+        from emberhold import archive as archive_mod
+
+        real_txt = archive_mod.txt
+
+        def spy_txt(surf, text, *args, **kwargs):
+            rendered.append(str(text))
+            return real_txt(surf, text, *args, **kwargs)
+
+        with (
+            patch("emberhold.archive.get_map_spec", return_value=short_spec),
+            patch("emberhold.archive.txt", spy_txt),
+        ):
+            archive.draw()
+        self.assertTrue(any("通关  ·  2 波" in t for t in rendered))

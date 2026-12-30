@@ -22,7 +22,7 @@ from .art import (
     rect,
     txt,
 )
-from .config import ALL_MAP_SPECS, BUDGET, HP, get_map_spec
+from .config import ALL_MAP_SPECS, HP, get_map_spec
 from .game import Game
 from .reports import Battle, load, report_folder
 from .terrain import build_map, default_map, generate_map
@@ -347,7 +347,7 @@ class Archive(Game):
             )
             txt(s, name, 355, y + 32, 17, GOLD, True, maxw=185)
             hp = last.hp - last.result.damage
-            result = "失守" if not hp else "通关" if len(history) == len(BUDGET) else "未完"
+            result = "失守" if not hp else "通关" if len(history) == len(spec.budget) else "未完"
             txt(
                 s, f"{result}  ·  {len(history)} 波", 548, y + 32, 17, RED if not hp else TEAL, True
             )

@@ -13,12 +13,13 @@ os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame as pg
 
 from emberhold.agent import plan
-from emberhold.art import center
+from emberhold.art import ENEMY, center, font, label
 from emberhold.config import BUILDABLE, CORE, GATES, HP, ROCKS, START, TOWERS
 from emberhold.game import Game
+from emberhold.modifiers import get_modifier
 from emberhold.reports import Battle, save
 from emberhold.rules import build_error, connected, validate
-from emberhold.simulation import Field
+from emberhold.simulation import Field, Frame, Result
 from scripts.balance import LAYOUTS
 
 
@@ -167,6 +168,110 @@ class Tests(unittest.TestCase):
         print(
             f"{games} matches / {waves} waves, wins {won}, plan mean {sum(elapsed) / waves:.1f} ms, max {max(elapsed)} ms"
         )
+
+    def test_armored_hp_bar_clamped(self):
+        """重甲强化词条下单单位与散开多单位血条宽度均不得超出背景框宽度。"""
+        pg.font.init()
+        font.cache_clear()
+        label.cache_clear()
+        self.addCleanup(label.cache_clear)
+        self.addCleanup(font.cache_clear)
+        self.addCleanup(pg.font.quit)
+
+        armored = get_modifier("armored")
+        for map_key in ("pass", "citadel"):
+            for unit_count in (1, 2):
+                with self.subTest(map_key=map_key, unit_count=unit_count):
+                    g = Game(classic=True, map_key=map_key)
+                    path = Field({}, terrain=g.terrain, modifier=armored).routes()[0]
+                    team = tuple((kind % 2, path) for kind in range(unit_count))
+                    # 构造满血及人为超上限血量，确认单单位与散开分支均严格钳位。
+                    before = [
+                        (idx, kind, path[2], armored.unit_health(kind) + (15 if idx == 0 else 0))
+                        for idx, (kind, _) in enumerate(team)
+                    ]
+                    after = {idx: (path[2], hp, len(path) - 3) for idx, _, _, hp in before}
+                    result = Result(0, 0, [Frame(before, [], after, [], 0)])
+                    decision = plan({}, 1, HP, limit=10, terrain=g.terrain, modifier=armored)
+                    decision = decision.__class__(
+                        team, 0, decision.rival, 0, decision.count, decision.paths, decision.ms
+                    )
+                    g.history = [
+                        Battle(
+                            {},
+                            HP,
+                            g.cash,
+                            decision,
+                            result,
+                            ({}, g.cash),
+                            modifier="armored",
+                            map_key=map_key,
+                        )
+                    ]
+                    g.index = 0
+                    g.mode = "play"
+                    g.frame = 0.1
+
+                    drawn_rects = []
+                    from emberhold import game as game_mod
+
+                    real_rect = game_mod.rect
+
+                    def spy_rect(surf, color, r, rad=0, b=0):
+                        drawn_rects.append((color, tuple(r)))
+                        return real_rect(surf, color, r, rad, b)
+
+                    with patch("emberhold.game.rect", spy_rect):
+                        g.animate()
+
+                    bg_bars = [r for color, r in drawn_rects if color == "#0a121b"]
+                    fg_bars = [r for color, r in drawn_rects if color in ENEMY]
+                    self.assertEqual(len(bg_bars), unit_count)
+                    self.assertEqual(len(fg_bars), unit_count)
+                    for bg_r, fg_r in zip(bg_bars, fg_bars):
+                        self.assertEqual(fg_r[0], bg_r[0])
+                        self.assertEqual(fg_r[1], bg_r[1])
+                        self.assertGreaterEqual(fg_r[2], 1)
+                        self.assertLessEqual(fg_r[2], bg_r[2])
+                        self.assertEqual(fg_r[2], bg_r[2])
+
+    def test_help_modal_renders_archive_and_review_copy(self):
+        """F1 帮助弹窗须包含 F2 档案与 B 键逐塔复盘说明，且正文不发生横向挤压或越界。"""
+        pg.font.init()
+        font.cache_clear()
+        label.cache_clear()
+        self.addCleanup(label.cache_clear)
+        self.addCleanup(font.cache_clear)
+        self.addCleanup(pg.font.quit)
+
+        from emberhold import game as game_mod
+
+        real_txt = game_mod.txt
+        for map_key in ("pass", "citadel"):
+            with self.subTest(map_key=map_key):
+                g = Game(classic=True, map_key=map_key)
+                g.key(pg.K_F1)
+                self.assertEqual(g.modal, "help")
+
+                calls = []
+
+                def spy_txt(surf, text, x, y, n=16, c="#edf5f6", b=False, anchor="left", maxw=None):
+                    calls.append((str(text), x, y, n, maxw))
+                    return real_txt(surf, text, x, y, n, c, b, anchor, maxw)
+
+                with patch("emberhold.game.txt", spy_txt):
+                    g.draw()
+
+                texts = [item[0] for item in calls]
+                self.assertTrue(any("F2" in t and "战报档案" in t for t in texts))
+                self.assertTrue(any("B" in t and "逐塔复盘" in t for t in texts))
+                for text, x, y, size, maxw in calls:
+                    if x == 352 and maxw is not None:
+                        width = label(text, size, "#edf5f6", False).get_width()
+                        self.assertLessEqual(width, maxw, msg=f"帮助文本过宽：{text}")
+                        self.assertLess(y, 457)
+                g.key(pg.K_F1)
+                self.assertEqual(g.modal, "")
 
 
 if __name__ == "__main__":

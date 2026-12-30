@@ -1,13 +1,15 @@
 """战报读取与校验回归测试。所有临时文件均写入系统临时目录。"""
 
 import copy
+import dataclasses
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from emberhold.agent import plan
-from emberhold.config import BUDGET, CORE, GATES, HP, INCOME, ROCKS, START, TOWERS
+from emberhold.config import BUDGET, CLASSIC_SPEC, CORE, GATES, HP, INCOME, ROCKS, START, TOWERS
 from emberhold.reports import Battle, load, save
 from emberhold.simulation import Field
 from scripts.balance import LAYOUTS
@@ -291,6 +293,22 @@ class ReportLoaderTests(unittest.TestCase):
             alt_replay_bad[0]["comparison_damage"] -= 1
             with self.assertRaises(ValueError):
                 load(_write_json(root, alt_replay_bad, "alt_replay_bad.json"))
+
+    def test_load_uses_spec_budget_length(self):
+        """reports.load 按战报地图规格的 budget 长度校验波数上限。"""
+        short_spec = dataclasses.replace(CLASSIC_SPEC, budget=BUDGET[:2])
+        win_history = _build_match(LAYOUTS["双狙"])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            two_wave = save(win_history[:2], root)
+            three_wave = save(win_history[:3], root)
+            with (
+                patch("emberhold.reports.get_map_spec", return_value=short_spec),
+                patch("emberhold.terrain.DEFAULT_MAPS", {}),
+            ):
+                self.assertEqual(len(load(two_wave)), 2)
+                with self.assertRaises(ValueError):
+                    load(three_wave)
 
 
 if __name__ == "__main__":

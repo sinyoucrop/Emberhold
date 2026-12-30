@@ -824,6 +824,7 @@ class Game:
         m = self.metrics
         scale = m.scale
         b = self.battle
+        mod = get_modifier(b.modifier)
         t = int(self.frame)
         f = self.frame - t
         frame = b.result.frames[t]
@@ -920,6 +921,7 @@ class Game:
                 for (dx, dy), (_, k, hp, _) in zip(spread_offsets[len(units)], units):
                     ux, uy = x + dx, y + dy
                     enemy(s, ux, uy, k, sub_r)
+                    ratio = min(1.0, max(0.0, hp / mod.unit_health(k)))
                     rect(s, "#0a121b", (ux - sub_bar_w // 2, uy - sub_bar_y, sub_bar_w, 3), 1)
                     rect(
                         s,
@@ -927,7 +929,7 @@ class Game:
                         (
                             ux - sub_bar_w // 2,
                             uy - sub_bar_y,
-                            max(1, int(sub_bar_w * hp / UNITS[k].health)),
+                            max(1, int(sub_bar_w * ratio)),
                             3,
                         ),
                         1,
@@ -947,11 +949,12 @@ class Game:
                     True,
                     "center",
                 )
+            ratio = min(1.0, max(0.0, hp / mod.unit_health(k)))
             rect(s, "#0a121b", (x - bar_w // 2, y - bar_y_off, bar_w, 4), 1)
             rect(
                 s,
                 ENEMY[k],
-                (x - bar_w // 2, y - bar_y_off, max(1, int(bar_w * hp / UNITS[k].health)), 4),
+                (x - bar_w // 2, y - bar_y_off, max(1, int(bar_w * ratio)), 4),
                 1,
             )
         if events and f > 0.74:
@@ -1512,7 +1515,7 @@ class Game:
             lines = [
                 (
                     "胜负条件",
-                    f"守住 {len(spec.budget)} 波且炉心存活即胜。前五波守住各得 {spec.income} 金币，炉心不回血。",
+                    f"守住 {len(spec.budget)} 波且炉心存活即胜。前 {len(spec.budget) - 1} 波守住各得 {spec.income} 金币，炉心不回血。",
                 ),
                 (
                     "防堵规则",
@@ -1524,17 +1527,24 @@ class Game:
                 ),
                 (
                     "建筑与溅射",
-                    "按 1–4 建造，5 出售，Z 撤销，B 打开参谋，H/R 看态势。迫击炮有 1 格 50% 溅射。",
+                    "1–4 建造，5 出售，Z 撤销，B 参谋，H/R 态势；迫击炮 1 格 50% 溅射。",
                 ),
                 (
                     "攻城决策",
                     "A* 寻路、束搜索与遗传协同，支持分兵错峰防溅射与射程外等慢兵集结强冲。",
                 ),
-                ("回放控制", "空格暂停，方向键/点进度条跳转，战报按 Tab 看统计，F11 全屏。"),
+                (
+                    "回放与复盘",
+                    "空格暂停，方向键/进度条跳转；战报 Tab 统计、B 逐塔复盘、F11 全屏。",
+                ),
+                (
+                    "战报档案",
+                    "按 F2 打开战报档案，支持本地只读回放、按种子开局与同图挑战。",
+                ),
             ]
             for j, (key, val) in enumerate(lines):
-                txt(s, key, 251, 177 + j * 48, 16, TEAL, True)
-                txt(s, val, 352, 177 + j * 48, 16, INK, maxw=594)
+                txt(s, key, 251, 173 + j * 42, 16, TEAL, True)
+                txt(s, val, 352, 173 + j * 42, 16, INK, maxw=594)
             ln(s, EDGE, (250, 457), (950, 457))
             for j, (name, cost, hp, dmg) in enumerate(UNITS):
                 y = 491 + j * 43

@@ -9,8 +9,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from emberhold.config import BUDGET, BUILDABLE, CORE, GATES, ROCKS, START, TOWERS
+from emberhold.config import BUDGET, BUILDABLE, CITADEL_SPEC, CORE, GATES, ROCKS, START, TOWERS
 from emberhold.reports import load, save
 from emberhold.runner import (
     evaluate_layouts,
@@ -323,6 +324,87 @@ class EvaluateCliTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(no_pg.returncode, 0, msg=no_pg.stderr)
+
+    def test_cli_citadel_random_terrain_and_modifiers(self):
+        """验证余烬中庭地图、随机地形、波次词条、默认推演上限及战报保存闭环。"""
+        with tempfile.TemporaryDirectory() as folder:
+            report_dir = Path(folder) / "citadel_reports"
+            code, out, err = _run_main(
+                [
+                    "--map",
+                    "citadel",
+                    "--layouts",
+                    "空地",
+                    "四面均衡",
+                    "--limit",
+                    "30",
+                    "--json",
+                ]
+            )
+            self.assertEqual((code, err), (0, ""))
+            payload = json.loads(out)
+            self.assertEqual(payload["map"], "citadel")
+            self.assertEqual(payload["map_name"], "余烬中庭")
+            self.assertFalse(payload["random_terrain"])
+            self.assertIsNone(payload["seed"])
+            self.assertEqual(payload["modifiers"], [])
+            self.assertEqual(payload["total_layouts"], 2)
+            self.assertEqual(payload["results"][0]["summary"]["final_hp"], 0)
+            self.assertGreaterEqual(payload["results"][1]["summary"]["waves_played"], 1)
+
+            tcode, tout, terr = _run_main(
+                [
+                    "--map",
+                    "citadel",
+                    "--random-terrain",
+                    "--modifiers",
+                    "--random",
+                    "1",
+                    "--seed",
+                    "42",
+                    "--buildings",
+                    "4",
+                    "--limit",
+                    "30",
+                    "--save-reports",
+                    str(report_dir),
+                ]
+            )
+            self.assertEqual((tcode, terr), (0, ""))
+            self.assertIn("余烬中庭(citadel)", tout)
+            self.assertIn("随机地形#42", tout)
+            self.assertIn("词条：", tout)
+            saved_files = sorted(report_dir.glob("*.json"))
+            self.assertEqual(len(saved_files), 1)
+            raw = json.loads(saved_files[0].read_text(encoding="utf8"))
+            self.assertEqual(raw[0]["map"], "citadel")
+            self.assertEqual(raw[0]["seed"], 42)
+            self.assertEqual(len(raw[0]["rocks"]), CITADEL_SPEC.random_rock_count)
+            audit_report(saved_files[0])
+
+            mcode, mout, merr = _run_main(
+                ["--map", "pass", "--modifiers", "--layouts", "空地", "--limit", "30", "--json"]
+            )
+            self.assertEqual((mcode, merr), (0, ""))
+            mpayload = json.loads(mout)
+            self.assertEqual(mpayload["map"], "pass")
+            self.assertEqual(mpayload["seed"], 42)
+            self.assertEqual(len(mpayload["modifiers"]), len(BUDGET))
+            self.assertEqual(mpayload["modifiers"][0], "none")
+
+            # 传入其他地图的预设名应返回退出码 1。
+            bad_code, bad_out, bad_err = _run_main(["--map", "citadel", "--layouts", "双狙"])
+            self.assertEqual(bad_code, 1)
+            self.assertEqual(bad_out, "")
+            self.assertIn("未知预设布局", bad_err)
+
+            # 不传 --limit 时余烬中庭默认采用 CITADEL_SPEC.max_plans（600）。
+            from emberhold.runner import evaluate_layouts as real_eval
+
+            with patch("scripts.evaluate.evaluate_layouts", wraps=real_eval) as spy_eval:
+                dcode, _, derr = _run_main(["--map", "citadel", "--layouts", "空地", "--json"])
+            self.assertEqual((dcode, derr), (0, ""))
+            self.assertEqual(spy_eval.call_args.kwargs["limit"], CITADEL_SPEC.max_plans)
 
 
 if __name__ == "__main__":
