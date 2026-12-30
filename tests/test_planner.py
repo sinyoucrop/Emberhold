@@ -1,15 +1,18 @@
 """混合规划器回归：路线最优性、候选合法性、可复现性和真实试算预算。"""
 
+import contextlib
+import io
 import unittest
 from heapq import heappop, heappush
 from unittest.mock import patch
 
 from emberhold.agent import plan
-from emberhold.config import CORE, GATES, HP
-from emberhold.modifiers import NONE_MODIFIER, get_modifier
+from emberhold.config import CITADEL_SPEC, CORE, GATES, HP
+from emberhold.modifiers import NONE_MODIFIER, get_modifier, roll_modifiers
 from emberhold.rules import validate
 from emberhold.simulation import Field
-from scripts.compare_planners import compare
+from emberhold.terrain import generate_map
+from scripts.compare_planners import compare, main
 
 
 def dijkstra_cost(field, gate, weight, shadow):
@@ -106,3 +109,33 @@ class PlannerTests(unittest.TestCase):
             plan({}, -1, HP)
         with self.assertRaises(ValueError):
             plan({}, 0, 0)
+
+    def test_compare_citadel_uses_map_spec(self):
+        """余烬中庭对比须使用对应地图规格、词条与 600 队搜索上限。"""
+        with patch("scripts.compare_planners.plan", wraps=plan) as spy_plan:
+            trials = list(compare(1, map_key="citadel"))
+        self.assertEqual([t.wave for t in trials], [3, 4, 5, 6])
+        terrain = generate_map(1, spec=CITADEL_SPEC)
+        mods = roll_modifiers(1, waves=len(CITADEL_SPEC.budget))
+        for trial in trials:
+            self.assertEqual(trial.beam.genetic_count, 0)
+            self.assertGreater(trial.hybrid.genetic_count, 0)
+            self.assertLessEqual(trial.beam.count, CITADEL_SPEC.max_plans)
+            self.assertLessEqual(trial.hybrid.count, CITADEL_SPEC.max_plans)
+            validate(
+                {},
+                trial.wave - 1,
+                trial.hybrid.team,
+                terrain=terrain,
+                modifier=mods[trial.wave - 1],
+            )
+        self.assertTrue(
+            all(call.kwargs["limit"] == CITADEL_SPEC.max_plans for call in spy_plan.call_args_list)
+        )
+
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            main(["--map", "citadel", "--start", "1", "--seeds", "1"])
+        output = stdout.getvalue()
+        self.assertIn("余烬中庭（citadel）", output)
+        self.assertIn(f"最多 {CITADEL_SPEC.max_plans} 队", output)

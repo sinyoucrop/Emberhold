@@ -4,10 +4,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from statistics import mean, pstdev
 
+from .config import CLASSIC_SPEC, get_map_spec
 from .modifiers import roll_modifiers
 from .runner import BuildStep, run_match
 from .stats import summarize_match
-from .terrain import CLASSIC_MAP, generate_map
+from .terrain import default_map, generate_map
 
 MODES = ("classic", "terrain", "full")
 
@@ -24,15 +25,23 @@ class Trial:
     reason: str = ""
 
 
-def simulate(name: str, steps: Sequence[BuildStep], seed: int, *, mode: str = "full") -> Trial:
+def simulate(
+    name: str,
+    steps: Sequence[BuildStep],
+    seed: int,
+    *,
+    mode: str = "full",
+    map_key: str = CLASSIC_SPEC.key,
+) -> Trial:
     """按原顺序购买建筑。静态地形冲突或实际落子失败时记录原因，其余错误向上抛出。"""
     if type(seed) is not int or seed < 0:
         raise ValueError("场景种子必须是非负整数")
     if mode not in MODES:
         raise ValueError("未知场景模式")
+    spec = get_map_spec(map_key)
     # 对照组也传入决策种子，避免切换模式同时改变同分方案选择规则。
-    terrain = CLASSIC_MAP if mode == "classic" else generate_map(seed)
-    modifiers = roll_modifiers(seed) if mode == "full" else None
+    terrain = default_map(spec) if mode == "classic" else generate_map(seed, spec=spec)
+    modifiers = roll_modifiers(seed, waves=len(spec.budget)) if mode == "full" else None
     try:
         history = run_match(steps, terrain=terrain, modifiers=modifiers, seed=seed)
     except ValueError as exc:
@@ -82,13 +91,20 @@ def metrics(rows: Sequence[Trial]) -> Metrics:
 
 
 def batch(
-    layouts: Mapping[str, Sequence[BuildStep]], seeds: Sequence[int], *, mode: str = "full"
+    layouts: Mapping[str, Sequence[BuildStep]],
+    seeds: Sequence[int],
+    *,
+    mode: str = "full",
+    map_key: str = CLASSIC_SPEC.key,
 ) -> list[Trial]:
     """每个种子下测试全部布局，拒绝重复种子以避免重复加权。"""
     if len(set(seeds)) != len(seeds):
         raise ValueError("场景种子不能重复")
+    spec = get_map_spec(map_key)
     return [
-        simulate(name, steps, seed, mode=mode) for seed in seeds for name, steps in layouts.items()
+        simulate(name, steps, seed, mode=mode, map_key=spec.key)
+        for seed in seeds
+        for name, steps in layouts.items()
     ]
 
 

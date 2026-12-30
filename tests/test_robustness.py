@@ -1,13 +1,16 @@
 """随机场景布防实验回归测试。"""
 
+import contextlib
 import csv
+import io
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from emberhold.config import CITADEL_SPEC
 from emberhold.robustness import Trial, batch, common_trials, metrics, simulate
-from scripts.balance import LAYOUTS
+from scripts.balance import CITADEL_LAYOUTS, LAYOUTS
 from scripts.scenario_experiment import export, main
 
 
@@ -85,3 +88,67 @@ class ScenarioTests(unittest.TestCase):
             self.assertEqual(terrain["terrain"], full["terrain"])
             self.assertIsNone(terrain["modifiers"])
             self.assertIsNotNone(full["modifiers"])
+
+    def test_citadel_map_support(self):
+        """验证 robustness 与 scenario_experiment 均支持余烬中庭地图并校验预设名。"""
+        from emberhold.runner import run_match
+
+        classic_trial = simulate(
+            "四面均衡", CITADEL_LAYOUTS["四面均衡"], 1000, mode="classic", map_key="citadel"
+        )
+        self.assertIsNotNone(classic_trial.hp)
+        self.assertGreater(classic_trial.waves, 0)
+
+        with patch("emberhold.robustness.run_match", wraps=run_match) as run:
+            rows = batch({"空地": CITADEL_LAYOUTS["空地"]}, [1], mode="full", map_key="citadel")
+        self.assertEqual(len(rows), 1)
+        kwargs = run.call_args.kwargs
+        self.assertEqual(kwargs["terrain"].spec, CITADEL_SPEC)
+        self.assertEqual(kwargs["terrain"].seed, 1)
+        self.assertEqual(len(kwargs["modifiers"]), len(CITADEL_SPEC.budget))
+        self.assertEqual(kwargs["seed"], 1)
+
+        with self.assertRaises(ValueError):
+            simulate("空地", [], 1, map_key="unknown")
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "citadel_results"
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                main(
+                    [
+                        "--map",
+                        "citadel",
+                        "--mode",
+                        "classic",
+                        "--count",
+                        "1",
+                        "--layouts",
+                        "空地",
+                        "--output",
+                        str(folder),
+                    ]
+                )
+            self.assertIn("余烬中庭（citadel）", stdout.getvalue())
+            with (folder / "scenario_details.csv").open(encoding="utf-8-sig", newline="") as file:
+                data = list(csv.DictReader(file))
+            self.assertEqual(len(data), 1)
+            self.assertEqual(data[0]["布局"], "空地")
+            self.assertEqual(data[0]["剩余生命"], "0")
+
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                main(
+                    [
+                        "--map",
+                        "citadel",
+                        "--layouts",
+                        "双狙",
+                        "--output",
+                        str(Path(tmp) / "bad_out"),
+                    ]
+                )
+            self.assertEqual(ctx.exception.code, 2)
