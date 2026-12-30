@@ -29,7 +29,7 @@ from emberhold.config import (
 from emberhold.game import Game
 from emberhold.reports import Battle, load, save
 from emberhold.rules import price, validate
-from emberhold.simulation import Field
+from emberhold.simulation import Field, effective_damage
 from emberhold.terrain import CITADEL_MAP
 
 
@@ -45,7 +45,7 @@ class TimingAndRallyTests(unittest.TestCase):
 
         valid_team = (Order(0, path, delay=0, rally=1), Order(0, path, delay=2, rally=1))
         validate({}, 0, valid_team)
-        self.assertEqual(price(valid_team), 14)
+        self.assertEqual(price(valid_team), 10)
 
         bad_orders = [
             Order(0, path, delay=-1, rally=0),
@@ -61,8 +61,8 @@ class TimingAndRallyTests(unittest.TestCase):
                     validate({}, 0, (bad,))
 
     def test_delay_stagger_avoids_mortar_splash(self):
-        """同路齐发会被迫击炮 1 格溅射波及；错峰拉开 >= 2 格后全程零溅射，高血量重甲突破伤害严格提升。"""
-        # 1. 斥候错峰 2 拍：验证零溅射与 pending_gates 标记。
+        """同路齐发会被迫击炮 2 格溅射波及；错峰拉开 >= 3 格后全程零溅射，突破伤害严格提升。"""
+        # 1. 斥候错峰 3 拍（大于迫击炮 2 格溅射半径）：验证零溅射与 pending_gates 标记。
         board = {(4, 8): 2}
         field = Field(board)
         mid_path = next(p for p in field.routes() if p[0] == (0, 8))
@@ -73,8 +73,8 @@ class TimingAndRallyTests(unittest.TestCase):
         )
         staggered_scouts = (
             Order(0, mid_path, delay=0),
-            Order(0, mid_path, delay=2),
-            Order(0, mid_path, delay=4),
+            Order(0, mid_path, delay=3),
+            Order(0, mid_path, delay=6),
         )
         validate(board, 0, bunched_scouts)
         validate(board, 0, staggered_scouts)
@@ -84,18 +84,18 @@ class TimingAndRallyTests(unittest.TestCase):
         self.assertTrue(all(len(frame.shots) <= 1 for frame in res_staggered_scouts.frames))
         self.assertIn((0, 8), res_staggered_scouts.frames[0].pending_gates)
 
-        # 2. 双迫击炮扼守中门前段：4 幽影齐发在首拍被双炮溅射全灭（0 伤），错峰 1 拍零溅射并成功突防。
-        mortar_pair = {(1, 4): 2, (1, 12): 2}
+        # 2. 双迫击炮扼守中门前段：4 幽影齐发在首拍被双炮溅射全灭（0 伤），错峰避开装填拍零溅射并成功突防。
+        mortar_pair = {(1, 4): 2, (0, 12): 2}
         pair_field = Field(mortar_pair)
         pair_path = pair_field.find_route((0, 8), weight=0.0)
         assert pair_path is not None
         bunched_shadows = tuple(Order(2, pair_path, delay=0) for _ in range(4))
-        staggered_shadows = tuple(Order(2, pair_path, delay=i) for i in range(4))
+        staggered_shadows = tuple(Order(2, pair_path, delay=d) for d in (0, 1, 4, 7))
         validate(mortar_pair, 5, bunched_shadows)
         validate(mortar_pair, 5, staggered_shadows)
         res_bunched = pair_field.simulate(bunched_shadows, record=True)
         res_staggered = pair_field.simulate(staggered_shadows, record=True)
-        splash_dmg = int(TOWERS[2].damage * MORTAR_SPLASH_RATIO)
+        splash_dmg = effective_damage(int(TOWERS[2].damage * MORTAR_SPLASH_RATIO), 2, 2)
         bunched_splash = sum(1 for fr in res_bunched.frames for s in fr.shots if s[2] == splash_dmg)
         staggered_splash = sum(
             1 for fr in res_staggered.frames for s in fr.shots if s[2] == splash_dmg

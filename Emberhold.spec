@@ -5,7 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[('assets/ui', 'assets/ui')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

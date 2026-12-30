@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .agent import Decision
+from .agent import DEFAULT_AI_MODE, Decision, validate_ai_mode
 from .config import (
     CLASSIC_SPEC,
     DEFAULT_DIFFICULTY,
@@ -45,6 +45,7 @@ class Battle:
     seed: int | None = None
     map_key: str = CLASSIC_SPEC.key
     difficulty: str = DEFAULT_DIFFICULTY
+    ai_mode: str = DEFAULT_AI_MODE
 
 
 def report_folder() -> Path:
@@ -57,15 +58,17 @@ def report_folder() -> Path:
     return root / "reports"
 
 
-def save(history: list[Battle], folder: Path | None = None) -> Path:
-    """终局写入 UTF-8 文件。源码模式跟随仓库根目录，打包后跟随可执行文件。
+def serialize_history(
+    history: list[Battle],
+    *,
+    ai_mode_override: str | None = None,
+) -> list[dict[str, object]]:
+    """将对战历史列表编码为可 JSON 序列化的战报条目列表。
 
-    经典无词条对局严格输出原有 15 字段；启用随机地形或波次词条时，向后兼容地
-    追加可选字段（seed、rocks、modifier），供 load() 完整重建地形与词条并校验。
+    经典默认配置下严格输出原有 15 字段；仅在非默认地图、难度、随机地形、波次词条
+    或非默认 AI 档位时向后兼容地追加可选字段。
     """
-    if folder is None:
-        folder = report_folder()
-    folder.mkdir(parents=True, exist_ok=True)
+    override = validate_ai_mode(ai_mode_override) if ai_mode_override is not None else None
 
     def orders(team: Team) -> list[dict]:
         """坐标元组由 JSON 编码为数组，仅在存在延迟或集结时追加可选字段。"""
@@ -80,10 +83,11 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
             items.append(row)
         return items
 
-    data = []
+    data: list[dict[str, object]] = []
     for w, battle in enumerate(history):
         decision = battle.decision
         difficulty = validate_difficulty(battle.difficulty)
+        ai_mode = override if override is not None else validate_ai_mode(battle.ai_mode)
         spec = get_map_spec(battle.map_key, difficulty)
         mod = get_modifier(battle.modifier)
         # 波次在文件里从 1 开始。记录预演和实战两栏，方便排查两者不一致的问题。
@@ -108,6 +112,8 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
             entry["map"] = spec.key
         if difficulty != DEFAULT_DIFFICULTY:
             entry["difficulty"] = difficulty
+        if ai_mode != DEFAULT_AI_MODE:
+            entry["ai_mode"] = ai_mode
         if battle.seed is not None:
             entry["seed"] = battle.seed
         if battle.rocks is not None and frozenset(battle.rocks) != spec.classic_rocks:
@@ -115,23 +121,26 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
         if not mod.is_none:
             entry["modifier"] = mod.key
         data.append(entry)
+    return data
+
+
+def save(history: list[Battle], folder: Path | None = None) -> Path:
+    """终局写入 UTF-8 文件。源码模式跟随仓库根目录，打包后跟随可执行文件。
+
+    经典无词条对局严格输出原有 15 字段；启用随机地形、波次词条或非默认 AI 档位时，
+    向后兼容地追加可选字段（seed、rocks、modifier、ai_mode），供 load() 完整重建校验。
+    """
+    if folder is None:
+        folder = report_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    data = serialize_history(history)
     output = folder / (datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".json")
     output.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
     return output
 
 
-def load(path: Path | str) -> list[Battle]:
-    """读取并校验终局或阶段性战报 JSON，通过确定性模拟重建回放帧。
-
-    输入为 save() 生成的 UTF-8 JSON 文件路径。兼容经典 15 字段格式以及包含可选
-    seed / rocks / modifier 的随机模式战报。所有字段校验均采用严格类型检查
-    （拒绝以 bool 冒充 int），并核验地形连通、路障上限、编队合法性与重算损血一致。
-    若文件不存在将抛出 FileNotFoundError；内容格式、规则或数值不一致时抛出
-    ValueError（含 JSONDecodeError / UnicodeDecodeError）。
-
-    边界说明：存档不含建造前的 opening 快照，还原后的 Battle.opening 仅以锁定态
-    (dict(board), cash) 独立副本填充，仅供只读回放与复盘，不应直接用于重试本波。
-    """
+def deserialize_history(raw_data: object, *, allow_empty: bool = False) -> list[Battle]:
+    """校验已解析的战报 JSON 对象列表，并通过确定性模拟重建 Battle 回放历史。"""
     required_keys = {
         "wave",
         "hp",
@@ -267,14 +276,18 @@ def load(path: Path | str) -> list[Battle]:
             raise ValueError(f"第 {wave_no} 波 {label} 非法: {exc}") from exc
         return team
 
-    raw_data = json.loads(Path(path).read_text(encoding="utf8"))
-    if not isinstance(raw_data, list) or not raw_data:
+    if not isinstance(raw_data, list):
+        raise ValueError("战报顶层必须是非空列表")
+    if not raw_data:
+        if allow_empty:
+            return []
         raise ValueError("战报顶层必须是非空列表")
 
     history: list[Battle] = []
     prev_remaining: int | None = None
     match_map_key: str | None = None
     match_difficulty: str | None = None
+    match_ai_mode: str | None = None
     match_rocks: frozenset[Cell] | None = None
     match_seed: int | None = None
     for w, entry in enumerate(raw_data):
@@ -290,10 +303,15 @@ def load(path: Path | str) -> list[Battle]:
             raise ValueError(f"第 {wave_no} 波编号不连续: {entry['wave']}")
 
         terrain, wave_seed, wave_difficulty = parse_terrain(entry, wave_no)
+        raw_ai_mode = entry.get("ai_mode", DEFAULT_AI_MODE)
+        if raw_ai_mode is None:
+            raw_ai_mode = DEFAULT_AI_MODE
+        wave_ai_mode = validate_ai_mode(raw_ai_mode)
         spec = terrain.spec
         if match_rocks is None:
             match_map_key = spec.key
             match_difficulty = wave_difficulty
+            match_ai_mode = wave_ai_mode
             match_rocks = terrain.rocks
             match_seed = wave_seed
             if len(raw_data) > len(spec.budget):
@@ -305,6 +323,8 @@ def load(path: Path | str) -> list[Battle]:
                 raise ValueError(f"第 {wave_no} 波地图类型与前序波次不一致")
             if wave_difficulty != match_difficulty:
                 raise ValueError(f"第 {wave_no} 波难度档位与前序波次不一致")
+            if wave_ai_mode != match_ai_mode:
+                raise ValueError(f"第 {wave_no} 波 AI 策略档位与前序波次不一致")
             if terrain.rocks != match_rocks:
                 raise ValueError(f"第 {wave_no} 波地形岩石布局与前序波次不一致")
             if wave_seed != match_seed:
@@ -375,7 +395,24 @@ def load(path: Path | str) -> list[Battle]:
                 seed=wave_seed,
                 map_key=spec.key,
                 difficulty=wave_difficulty,
+                ai_mode=wave_ai_mode,
             )
         )
         prev_remaining = remaining
     return history
+
+
+def load(path: Path | str) -> list[Battle]:
+    """读取并校验终局或阶段性战报 JSON，通过确定性模拟重建回放帧。
+
+    输入为 save() 生成的 UTF-8 JSON 文件路径。兼容经典 15 字段格式以及包含可选
+    seed / rocks / modifier / ai_mode 的战报。所有字段校验均采用严格类型检查
+    （拒绝以 bool 冒充 int），并核验地形连通、路障上限、编队合法性与重算损血一致。
+    若文件不存在将抛出 FileNotFoundError；内容格式、规则或数值不一致时抛出
+    ValueError（含 JSONDecodeError / UnicodeDecodeError）。
+
+    边界说明：存档不含建造前的 opening 快照，还原后的 Battle.opening 仅以锁定态
+    (dict(board), cash) 独立副本填充，仅供只读回放与复盘，不应直接用于重试本波。
+    """
+    raw_data = json.loads(Path(path).read_text(encoding="utf8"))
+    return deserialize_history(raw_data, allow_empty=False)

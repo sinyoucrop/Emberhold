@@ -28,12 +28,12 @@ from emberhold.terrain import CLASSIC_MAP, generate_map
 
 class DrillTests(unittest.TestCase):
     def test_classic_opening(self):
-        """空场中五斥候、错峰五斥候、单重甲配斥候分别造成 5、5、6 点。"""
-        result = Drill(0, 8).measure({})
+        """空场中五斥候、错峰五斥候、单重甲配斥候分别造成 10、10、9 点。"""
+        result = Drill(0, 12).measure({})
         self.assertEqual(result.case_count, 9)
-        self.assertEqual([g.losses for g in result.gates], [(5, 5, 6)] * 3)
-        self.assertEqual(result.rank, (0, 6, 48))
-        self.assertAlmostEqual(result.mean, 48 / 9)
+        self.assertEqual([g.losses for g in result.gates], [(10, 10, 9)] * 3)
+        self.assertEqual(result.rank, (0, 10, 87))
+        self.assertAlmostEqual(result.mean, 87 / 9)
 
     def test_attack_profiles_are_legal(self):
         """所有地图和合法词条下，费用、解锁和延迟均符合裁判规则。"""
@@ -135,12 +135,14 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(advisor.at((2, 4)), [])
 
     def test_cash_filters_and_save_option(self):
-        for cash in (0, 13, 14, 37):
+        for cash in (0, 10, 14, TOWERS[0].cost - 1):
             with self.subTest(cash=cash):
                 advisor = Advisor({}, cash, 0, HP)
                 self.assertIsNone(advisor.recommend())
                 self.assertTrue(all(p.cost <= cash for p in advisor.candidates()))
-        self.assertEqual([r.builds[0].kind for r in Advisor({}, 38, 0, HP).at((4, 6))], [0, 3])
+        self.assertEqual(
+            [r.builds[0].kind for r in Advisor({}, TOWERS[0].cost, 0, HP).at((4, 6))], [0, 3]
+        )
 
     def test_advisor_snapshot_and_cache(self):
         board = {(4, 6): 1}

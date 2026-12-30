@@ -8,7 +8,7 @@ Board = dict[Cell, int]  # 建筑格 -> 建筑编号；空地不写入字典。
 Route = tuple[Cell, ...]  # 同时包含入口、沿途格子和炉心。
 
 # 个体出生延迟与射程外集结的安全上限，防止非法超长等待或模拟死锁。
-MAX_SPAWN_DELAY = 24
+MAX_SPAWN_DELAY = 60
 MAX_RALLY_GROUPS = 8
 MAX_RALLY_WAIT_FACTOR = 2
 
@@ -132,10 +132,14 @@ GATE_NAMES = ("北门", "中门", "南门")
 CORE = (15, 8)
 CORE_BUFFER = 2  # 炉心周围曼哈顿距离 <= 2 的格子划为护域，禁止建造建筑。
 MAX_BARRICADES = 6  # 全图路障数量上限，防止无限堆叠迷宫。
-MORTAR_SPLASH_RADIUS = 1  # 迫击炮溅射曼哈顿半径（含主目标同格）。
-MORTAR_SPLASH_RATIO = 0.65  # 迫击炮溅射伤害系数（向下取整，30 伤 -> 19 溅射伤）。
-HEAVY_ARMOR = 3  # 重甲固定护甲减伤（非破甲伤害单次减免 3 点，保底 1 伤）。
+MORTAR_SPLASH_RADIUS = 2  # 迫击炮溅射曼哈顿半径（含主目标同格，大范围清群）。
+MORTAR_SPLASH_RATIO = 0.70  # 迫击炮溅射伤害系数（向下取整，30 伤 -> 21 溅射伤）。
+HEAVY_ARMOR = 8  # 重甲固定护甲减伤（非破甲伤害单次减免 8 点，保底 1 伤；轻机枪打上去仅刮痧）。
 SNIPER_PIERCES_ARMOR = True  # 狙击塔具备破甲特性，无视重甲护甲减伤。
+SNIPER_HEAVY_BONUS = 18  # 狙击塔对重甲额外穿甲重创加成（24 + 18 = 42，两枪蒸发重甲）。
+SNIPER_CORE_SAVE_STEPS = 3  # 狙击塔默认优先点杀重甲；若有敌军距炉心 <= 3 格则优先救核。
+MG_SHADOW_BONUS = 6  # 机枪塔高频锁影加成：对高速幽影额外 +6 伤（12 + 6 = 18，一发秒杀）。
+SHADOW_MORTAR_RESIST = 0.50  # 幽影灵动闪避重炮：受到迫击炮直击与溅射伤害减半（保底 1 伤）。
 ROCKS = {
     (2, 4),
     (3, 4),
@@ -180,17 +184,17 @@ BUILDABLE = GROUND - set(GATES) - {CORE} - CORE_ZONE
 
 # 编号由元组下标决定。快捷键、图标和预设布防都依赖这个顺序。
 TOWERS = (
-    Tower("机枪塔", 38, 4, 12, 1),
-    Tower("狙击塔", 50, 7, 22, 2),
-    Tower("迫击炮", 56, 5, 30, 3),
-    Tower("路障", 12, 0, 0, 1),
+    Tower("机枪塔", 36, 5, 12, 1),
+    Tower("狙击塔", 48, 7, 24, 2),
+    Tower("迫击炮", 52, 5, 30, 3),
+    Tower("路障", 10, 0, 0, 1),
 )
-UNITS = (Unit("斥候", 7, 18, 1), Unit("重甲", 22, 96, 5), Unit("幽影", 17, 24, 3))
-BUDGET = (35, 42, 51, 60, 70, 82)  # 每波攻城方独立预算（标准攻势），剩余部分不结转。
-HARD_BUDGET = (42, 49, 56, 66, 77, 89)  # 高压攻势每波独立预算。
-HP = 30  # 炉心初始生命
-START = 140  # 初始金币
-INCOME = 44  # 仅成功守住非终局波次时发放
+UNITS = (Unit("斥候", 5, 10, 2), Unit("重甲", 22, 84, 7), Unit("幽影", 15, 14, 4))
+BUDGET = (28, 36, 46, 54, 62, 72)  # 每波攻城方独立预算（标准攻势），剩余部分不结转。
+HARD_BUDGET = (34, 42, 52, 60, 70, 80)  # 高压攻势每波独立预算。
+HP = 20  # 炉心初始生命（更紧凑的高风险防线，漏兵代价鲜明）
+START = 160  # 初始金币
+INCOME = 52  # 仅成功守住非终局波次时发放
 BEAM_WIDTH = 12
 MAX_PLANS = 400
 
@@ -250,7 +254,7 @@ CLASSIC_SPEC = MapSpec(
     max_barricades=MAX_BARRICADES,
     start_cash=START,
     income=INCOME,
-    bounty_bonus=14,
+    bounty_bonus=16,
     budget=BUDGET,
     hard_budget=HARD_BUDGET,
     classic_rocks=frozenset(ROCKS),
@@ -271,11 +275,11 @@ CITADEL_SPEC = MapSpec(
     gates=CITADEL_GATES,
     gate_names=CITADEL_GATE_NAMES,
     max_barricades=12,
-    start_cash=220,
-    income=74,
-    bounty_bonus=20,
-    budget=(63, 77, 94, 112, 132, 154),
-    hard_budget=(70, 84, 102, 120, 142, 166),
+    start_cash=240,
+    income=82,
+    bounty_bonus=24,
+    budget=(56, 72, 90, 108, 128, 148),
+    hard_budget=(78, 98, 122, 150, 180, 214),
     classic_rocks=CITADEL_ROCKS,
     random_rock_count=48,
     step_range=(10, 22),

@@ -15,7 +15,7 @@ from emberhold.game import Game
 from emberhold.rules import validate
 from emberhold.simulation import Field
 from emberhold.terrain import CITADEL_MAP
-from scripts.balance import CITADEL_LAYOUTS, LAYOUTS
+from scripts.balance import CITADEL_LAYOUTS
 
 
 class TacticalAITests(unittest.TestCase):
@@ -71,12 +71,12 @@ class TacticalAITests(unittest.TestCase):
         self.assertGreater(d_pair.forecast, 0)
 
     def test_ai_uses_outside_range_rally_for_heavy_push(self):
-        """面对中场防线，启用协同战术可主动利用射程外等重甲合流强冲取得更高损血。"""
-        board = {(x, y): k for k, x, y in LAYOUTS["中场"][:3]}
-        base = plan(board, 2, HP, use_tactics=False)
-        tact = plan(board, 2, HP, use_tactics=True)
+        """面对核前机枪阵，启用协同战术可主动利用射程外等重甲合流强冲取得更高损血。"""
+        board = {(14, 6): 0, (14, 10): 0, (11, 6): 0, (11, 10): 0}
+        base = plan(board, 3, HP, use_tactics=False)
+        tact = plan(board, 3, HP, use_tactics=True)
 
-        validate(board, 2, tact.team)
+        validate(board, 3, tact.team)
         out = Field(board).simulate(tact.team, record=True, hp=HP)
         self.assertEqual(out.damage, tact.forecast)
         self.assertGreater(tact.forecast, base.forecast)

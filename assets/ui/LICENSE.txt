@@ -1,0 +1,41 @@
+Emberhold UI Assets — License & Attribution
+============================================
+
+All PNG UI skins and icons in this directory (`skins/` and `icons/`) are
+derived from Kenney's official game asset packs, distributed under the
+Creative Commons Zero (CC0 1.0 Universal — Public Domain Dedication) license:
+
+    https://creativecommons.org/publicdomain/zero/1.0/
+
+You may copy, modify, distribute, and use these assets for personal,
+educational, and commercial purposes without permission or attribution.
+
+GitHub Source Repository (Verified CC0 Mirror):
+- https://github.com/Tiddybub/2d-assets
+  (LICENSE: CC0 1.0 Universal; per-pack License.txt verified CC0)
+
+Included Kenney Packs (Creator: Kenney, https://www.kenney.nl):
+1. Kenney UI Pack 2.0 (`ui/ui-pack/PNG/`)
+   - `skins/btn_rect_gloss.png`, `btn_rect_flat.png`, `btn_rect_gradient.png`,
+     `btn_rect_pressed.png`, `btn_rect_border.png`, `btn_square_gloss.png`,
+     `btn_square_pressed.png`, `panel_border.png`, `panel_flat.png`,
+     `slider_track.png`, `slider_fill.png`, `slider_knob.png`,
+     `arrow_pointer_{n,e,s,w}.png`
+2. Kenney Game Icons (`ui/game-icons/PNG/White/1x/`)
+   - `icons/play.png`, `pause.png`, `speed.png`, `skip.png`, `prev.png`,
+     `settings.png`, `save.png`, `blueprint.png`, `sandbox.png`, `archive.png`,
+     `career.png`, `audio_on.png`, `audio_off.png`, `clear.png`, `home.png`,
+     `close.png`, `check.png`, `help.png`, `heatmap.png`, `stats.png`,
+     `quit.png`, `star.png`, `lock.png`, `retry.png`,
+     `arrow_{up,down,left,right}.png`
+3. Kenney Game Icons Expansion (`ui/game-icons-expansion/PNG/White/1x/`)
+   - `icons/load.png`, `advisor.png`, `coin.png`, `flag.png`
+4. Kenney Board Game Icons (`ui/board-game-icons/PNG/Default (64px)/`)
+   - `icons/undo.png`, `redo.png`, `tutorial.png`, `shield.png`, `sword.png`,
+     `heart.png`, `map.png`
+
+Modifications:
+- Icons were normalized to pure-white RGBA silhouettes (preserving original
+  anti-aliased alpha channels) and losslessly re-encoded without metadata
+  chunks so `emberhold/ui_skin.py` can dynamically tint them to match the
+  Emberhold palette while keeping total vendored size compact (< 40 KB).

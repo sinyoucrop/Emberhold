@@ -10,7 +10,9 @@ import pygame as pg
 DEFAULT_SAMPLE_RATE = 22050
 MAX_SHOTS_PER_TICK = 2
 SHOT_COOLDOWN_SEC = 0.045
+IMPACT_COOLDOWN_SEC = 0.06
 SHOT_EVENTS = frozenset({"shot_mg", "shot_sniper", "shot_mortar"})
+IMPACT_EVENTS = frozenset({"kill", "kill_shadow", "kill_multi", "armor_hit", "pierce_hit"})
 SOUND_EVENTS = (
     "build",
     "sell",
@@ -21,6 +23,15 @@ SOUND_EVENTS = (
     "victory",
     "defeat",
     "click",
+    "error",
+    "undo",
+    "wave_start",
+    "select",
+    "kill",
+    "kill_shadow",
+    "kill_multi",
+    "armor_hit",
+    "pierce_hit",
 )
 
 
@@ -104,6 +115,47 @@ def _chord_samples(
     return mix
 
 
+def _noise_samples(
+    duration: float,
+    sample_rate: int,
+    *,
+    volume: float = 0.16,
+    decay: float = 8.0,
+    seed: int = 1337,
+    smooth: int = 1,
+) -> list[float]:
+    """生成确定性短促噪声脉冲，用于枪口冲击与迫击炮爆破余震。"""
+    if duration <= 0 or sample_rate <= 0:
+        return []
+    total = max(1, int(sample_rate * duration))
+    state = seed & 0xFFFFFFFF
+    raw: list[float] = []
+    acc = 0.0
+    alpha = 1.0 / max(1, smooth)
+    for idx in range(total):
+        state = (1664525 * state + 1013904223) & 0xFFFFFFFF
+        white = ((state / 0xFFFFFFFF) * 2.0) - 1.0
+        acc += (white - acc) * alpha
+        raw.append(acc * volume * _envelope(idx, total, attack_ratio=0.02, decay=decay))
+    return raw
+
+
+def _mix_layers(*layers: list[float]) -> list[float]:
+    """将多条采样层叠合并平滑限幅至 [-0.88, 0.88]，防止高潮齐射削波爆音。"""
+    total = max((len(layer) for layer in layers), default=0)
+    if total <= 0:
+        return []
+    out = [0.0] * total
+    for layer in layers:
+        for i, v in enumerate(layer):
+            out[i] += v
+    peak = max((abs(v) for v in out), default=0.0)
+    if peak > 0.88:
+        scale = 0.88 / peak
+        out = [v * scale for v in out]
+    return out
+
+
 def synthesize_pcm(event: str, sample_rate: int = DEFAULT_SAMPLE_RATE, channels: int = 1) -> bytes:
     """程序化生成指定事件的 16-bit 有符号小端 PCM 字节流。
 
@@ -132,51 +184,71 @@ def synthesize_pcm(event: str, sample_rate: int = DEFAULT_SAMPLE_RATE, channels:
             waveform="triangle",
         )
     elif event == "shot_mg":
-        samples = _tone_samples(
-            ((920.0, 290.0),),
-            0.048,
+        body = _tone_samples(
+            ((1080.0, 260.0),),
+            0.046,
             sample_rate,
-            volume=0.15,
-            decay=7.0,
+            volume=0.18,
+            decay=7.2,
             waveform="triangle",
         )
+        punch = _noise_samples(0.028, sample_rate, volume=0.14, decay=11.0, seed=101, smooth=2)
+        samples = _mix_layers(body, punch)
     elif event == "shot_sniper":
-        samples = _tone_samples(
-            ((1280.0, 340.0),),
-            0.088,
+        rail = _tone_samples(
+            ((1860.0, 420.0),),
+            0.105,
             sample_rate,
-            volume=0.20,
-            decay=5.2,
+            volume=0.22,
+            decay=4.6,
             waveform="soft_square",
         )
+        zing = _tone_samples(
+            ((2480.0, 880.0),),
+            0.075,
+            sample_rate,
+            volume=0.11,
+            decay=6.2,
+            waveform="sine",
+        )
+        crack = _noise_samples(0.032, sample_rate, volume=0.16, decay=12.0, seed=202, smooth=1)
+        samples = _mix_layers(rail, zing, crack)
     elif event == "shot_mortar":
-        samples = _tone_samples(
-            ((150.0, 52.0),),
-            0.155,
+        thump = _tone_samples(
+            ((136.0, 38.0),),
+            0.22,
             sample_rate,
-            volume=0.28,
-            decay=3.6,
+            volume=0.34,
+            decay=3.2,
             waveform="soft_square",
         )
+        rumble = _noise_samples(0.20, sample_rate, volume=0.22, decay=4.6, seed=303, smooth=5)
+        samples = _mix_layers(thump, rumble)
     elif event == "leak":
         first = _tone_samples(
-            ((240.0, 175.0),),
-            0.10,
-            sample_rate,
-            volume=0.28,
-            decay=2.8,
-            waveform="soft_square",
-        )
-        gap = [0.0] * max(1, int(sample_rate * 0.03))
-        second = _tone_samples(
-            ((205.0, 150.0),),
+            ((260.0, 170.0),),
             0.11,
             sample_rate,
-            volume=0.30,
-            decay=2.8,
+            volume=0.32,
+            decay=2.4,
             waveform="soft_square",
         )
-        samples = first + gap + second
+        gap = [0.0] * max(1, int(sample_rate * 0.028))
+        second = _tone_samples(
+            ((215.0, 138.0),),
+            0.14,
+            sample_rate,
+            volume=0.34,
+            decay=2.2,
+            waveform="soft_square",
+        )
+        alarm = _chord_samples(
+            ((520.0, 0.0, 4.5), (415.0, 0.13, 3.8)),
+            0.28,
+            sample_rate,
+            volume=0.18,
+        )
+        samples = _mix_layers(first + gap + second, alarm)
     elif event == "victory":
         samples = _chord_samples(
             ((392.0, 0.0, 2.5), (493.88, 0.07, 2.6), (587.33, 0.14, 2.8), (783.99, 0.21, 3.0)),
@@ -201,6 +273,88 @@ def synthesize_pcm(event: str, sample_rate: int = DEFAULT_SAMPLE_RATE, channels:
             waveform="sine",
             harmonic=0.05,
         )
+    elif event == "error":
+        samples = _tone_samples(
+            ((220.0, 165.0), (165.0, 130.0)),
+            0.11,
+            sample_rate,
+            volume=0.22,
+            decay=4.4,
+            waveform="triangle",
+        )
+    elif event == "undo":
+        samples = _tone_samples(
+            ((587.33, 440.0),),
+            0.08,
+            sample_rate,
+            volume=0.18,
+            decay=4.2,
+            waveform="sine",
+            harmonic=0.10,
+        )
+    elif event == "wave_start":
+        samples = _chord_samples(
+            ((329.63, 0.0, 3.0), (440.0, 0.05, 3.0), (659.25, 0.10, 3.2)),
+            0.28,
+            sample_rate,
+            volume=0.22,
+        )
+    elif event == "select":
+        samples = _tone_samples(
+            ((880.0, 680.0),),
+            0.026,
+            sample_rate,
+            volume=0.12,
+            decay=7.5,
+            waveform="sine",
+            harmonic=0.05,
+        )
+    elif event == "kill":
+        pop = _tone_samples(
+            ((620.0, 980.0),),
+            0.068,
+            sample_rate,
+            volume=0.19,
+            decay=5.2,
+            waveform="triangle",
+        )
+        snap = _noise_samples(0.024, sample_rate, volume=0.11, decay=13.0, seed=404, smooth=2)
+        samples = _mix_layers(pop, snap)
+    elif event == "kill_shadow":
+        samples = _chord_samples(
+            ((659.25, 0.0, 4.2), (987.77, 0.035, 3.8), (1318.5, 0.075, 3.4)),
+            0.22,
+            sample_rate,
+            volume=0.21,
+        )
+    elif event == "kill_multi":
+        chime = _chord_samples(
+            ((587.33, 0.0, 4.6), (880.0, 0.03, 4.2), (1174.66, 0.06, 3.6)),
+            0.18,
+            sample_rate,
+            volume=0.22,
+        )
+        pop = _noise_samples(0.025, sample_rate, volume=0.12, decay=12.0, seed=505, smooth=2)
+        samples = _mix_layers(chime, pop)
+    elif event == "armor_hit":
+        samples = _tone_samples(
+            ((1420.0, 1180.0),),
+            0.042,
+            sample_rate,
+            volume=0.14,
+            decay=9.0,
+            waveform="triangle",
+        )
+    elif event == "pierce_hit":
+        samples = _tone_samples(
+            ((1760.0, 1040.0), (1320.0, 880.0)),
+            0.062,
+            sample_rate,
+            volume=0.17,
+            decay=6.5,
+            waveform="sine",
+            harmonic=0.22,
+        )
     else:
         raise ValueError(f"未知音效事件: {event!r}")
 
@@ -213,16 +367,28 @@ def synthesize_pcm(event: str, sample_rate: int = DEFAULT_SAMPLE_RATE, channels:
     return pcm.tobytes()
 
 
+def _clamp_volume(volume: float) -> float:
+    """将输入音量钳制到 [0.0, 1.0]；非有限数值或布尔值抛出 ValueError。"""
+    if (
+        isinstance(volume, bool)
+        or not isinstance(volume, (int, float))
+        or not math.isfinite(volume)
+    ):
+        raise ValueError(f"音量必须是有限数值: {volume!r}")
+    return max(0.0, min(1.0, float(volume)))
+
+
 class SoundBank:
-    """管理程序化音效、静音开关与同拍防爆音节流。
+    """管理程序化音效、全局音量、静音开关与同拍防爆音节流。
 
     在 dummy 驱动、无音频设备或混音器初始化失败时静默降级为 no-op，
     保证桌面端与无窗口测试环境都不会因音频子系统异常而中断。
     """
 
-    def __init__(self, *, muted: bool = False):
+    def __init__(self, *, muted: bool = False, volume: float = 0.8):
         """创建音效库；默认静音时延迟初始化混音器，减少无声启动开销。"""
         self.muted = bool(muted)
+        self.volume = _clamp_volume(volume)
         self.enabled = False
         self._initialized = False
         self._sounds: dict[str, pg.mixer.Sound] = {}
@@ -254,7 +420,9 @@ class SoundBank:
             sounds: dict[str, pg.mixer.Sound] = {}
             for event in SOUND_EVENTS:
                 raw = synthesize_pcm(event, sample_rate=sample_rate, channels=channels)
-                sounds[event] = pg.mixer.Sound(buffer=raw)
+                sound = pg.mixer.Sound(buffer=raw)
+                sound.set_volume(self.volume)
+                sounds[event] = sound
             self._sounds = sounds
             self.enabled = True
             return True
@@ -262,6 +430,16 @@ class SoundBank:
             self._sounds = {}
             self.enabled = False
             return False
+
+    def set_volume(self, volume: float) -> float:
+        """设置全局音量（钳制至 0.0..1.0），并同步更新所有已缓存音效对象。"""
+        self.volume = _clamp_volume(volume)
+        for sound in self._sounds.values():
+            try:
+                sound.set_volume(self.volume)
+            except pg.error:
+                pass
+        return self.volume
 
     def toggle_mute(self) -> bool:
         """切换静音状态并返回切换后的布尔值（True 表示已静音）。"""
@@ -308,6 +486,11 @@ class SoundBank:
             return False
         if event in SHOT_EVENTS and not self._allow_shot(event, tick):
             return False
+        if event in IMPACT_EVENTS:
+            now = time.monotonic()
+            if now - self._last_shot_time.get(event, -1.0) < IMPACT_COOLDOWN_SEC:
+                return False
+            self._last_shot_time[event] = now
         try:
             sound.play()
             return True

@@ -51,7 +51,7 @@ class ArchiveTests(unittest.TestCase):
         self.click("replan")
         view.update(0.016)
         view.draw()
-        self.assertEqual(view.advisor.alternative.damage, 6)
+        self.assertEqual(view.advisor.alternative.damage, 10)
         self.assertTrue(view.advisor.alternate)
         self.assertEqual(view.battle.board, source.board)
         self.assertFalse({"retry", "challenge", "buy", "list"} & {k for _, k in view.buttons})

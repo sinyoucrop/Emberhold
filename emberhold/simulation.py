@@ -8,8 +8,12 @@ from .config import (
     HEAVY_ARMOR,
     HP,
     MAX_RALLY_WAIT_FACTOR,
+    MG_SHADOW_BONUS,
     MORTAR_SPLASH_RADIUS,
     MORTAR_SPLASH_RATIO,
+    SHADOW_MORTAR_RESIST,
+    SNIPER_CORE_SAVE_STEPS,
+    SNIPER_HEAVY_BONUS,
     SNIPER_PIERCES_ARMOR,
     TOWERS,
     UNITS,
@@ -95,15 +99,26 @@ class Soldier:
 
 
 def effective_damage(raw_damage: int, tower_kind: int, unit_kind: int) -> int:
-    """计算单次命中（含直击与溅射）结算重甲护甲与狙击破甲后的实际伤害。
+    """计算单次命中（含直击与溅射）结算机制克制后的实际伤害。
 
     规则依据与边界条件：
-    - 仅重甲（unit_kind == 1）拥有 HEAVY_ARMOR 固定减伤，单次受击保底 1 点伤害。
-    - 狙击塔（tower_kind == 1）在 SNIPER_PIERCES_ARMOR 为真时无视护甲。
+    - 狙击塔（tower_kind == 1）打重甲（unit_kind == 1）时无视护甲并触发穿甲重创
+      （+SNIPER_HEAVY_BONUS），两枪即可击杀重甲。
+    - 机枪塔（tower_kind == 0）打幽影（unit_kind == 2）时触发高频锁影加成
+      （+MG_SHADOW_BONUS），一发秒杀灵动幽影。
+    - 幽影（unit_kind == 2）面对慢速迫击炮（tower_kind == 2）具备闪避减伤
+      （乘以 SHADOW_MORTAR_RESIST，向下取整，保底 1 伤）。
+    - 重甲（unit_kind == 1）对非破甲攻击拥有 HEAVY_ARMOR 固定减伤，保底 1 伤。
     - raw_damage <= 0 时返回 0，避免无伤害事件产生伪扣血。
     """
     if raw_damage <= 0:
         return 0
+    if tower_kind == 1 and unit_kind == 1 and SNIPER_PIERCES_ARMOR:
+        return raw_damage + SNIPER_HEAVY_BONUS
+    if tower_kind == 0 and unit_kind == 2:
+        return raw_damage + MG_SHADOW_BONUS
+    if tower_kind == 2 and unit_kind == 2:
+        return max(1, int(raw_damage * SHADOW_MORTAR_RESIST))
     if unit_kind == 1 and not (SNIPER_PIERCES_ARMOR and tower_kind == 1):
         return max(1, raw_damage - HEAVY_ARMOR)
     return raw_damage
@@ -302,15 +317,28 @@ class Field:
                         targets.setdefault(idx, []).append(unit)
             for idx in sorted(targets):
                 pos, tower = self.towers[idx]
-                target = min(
-                    (unit for unit in targets[idx] if unit.health > 0),
-                    key=lambda u: (u.left, u.health, u.index),
-                    default=None,
-                )
+                tower_kind = self.tower_kinds[idx]
+                if tower_kind == 1:
+                    # 狙击塔优先点杀射程内的重甲目标；若有敌军逼近炉心（<= SNIPER_CORE_SAVE_STEPS 格）则紧急救核。
+                    target = min(
+                        (unit for unit in targets[idx] if unit.health > 0),
+                        key=lambda u: (
+                            0 if u.left <= SNIPER_CORE_SAVE_STEPS else (1 if u.kind == 1 else 2),
+                            u.left,
+                            -u.health,
+                            u.index,
+                        ),
+                        default=None,
+                    )
+                else:
+                    target = min(
+                        (unit for unit in targets[idx] if unit.health > 0),
+                        key=lambda u: (u.left, u.health, u.index),
+                        default=None,
+                    )
                 if target is None:
                     continue
                 target_pos = target.position
-                tower_kind = self.tower_kinds[idx]
                 hit_damage = effective_damage(tower.damage, tower_kind, target.kind)
                 target.health -= hit_damage
                 if target.health <= 0 and target.kind != 1 and heavy_outside:

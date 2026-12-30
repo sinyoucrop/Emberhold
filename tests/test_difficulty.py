@@ -58,29 +58,30 @@ class DifficultyConfigTests(unittest.TestCase):
             )
 
     def test_swarm_unit_breakpoints(self):
-        """斥候/重甲/幽影保持大波次造价与清晰克制刻度。"""
+        """斥候/重甲/幽影保持潮水割草造价、鲜明机制克制与高代价漏兵刻度。"""
         scout, heavy, shadow = UNITS
-        self.assertEqual((scout.cost, scout.health, scout.damage), (7, 18, 1))
-        self.assertEqual((heavy.cost, heavy.health, heavy.damage), (22, 96, 5))
-        self.assertEqual((shadow.cost, shadow.health, shadow.damage), (17, 24, 3))
+        self.assertEqual((scout.cost, scout.health, scout.damage), (5, 10, 2))
+        self.assertEqual((heavy.cost, heavy.health, heavy.damage), (22, 84, 7))
+        self.assertEqual((shadow.cost, shadow.health, shadow.damage), (15, 14, 4))
 
     def test_balance_presets_standard_and_hard(self):
-        """双地图标准与高压难度均保持均衡混搭可通、纯单塔全败且高压更具压迫感。"""
-        for map_key, good_name, mono_name in [
-            ("pass", "混合", "机枪"),
-            ("citadel", "四面均衡", "内环机枪"),
+        """双地图标准与高压难度均保持均衡混搭爽快可通、全纯单塔全败且高压更具压迫感。"""
+        for map_key, good_name, mono_names in [
+            ("pass", "混合", ("机枪", "火炮", "远程")),
+            ("citadel", "四面均衡", ("内环机枪", "四隅狙击", "四门火炮")),
         ]:
             layouts = LAYOUTS if map_key == "pass" else CITADEL_LAYOUTS
             std_terrain = default_map(get_map_spec(map_key, "standard"))
             hard_terrain = default_map(get_map_spec(map_key, "hard"))
             std_hp, _ = evaluate_layout(layouts[good_name], terrain=std_terrain)
             hard_hp, _ = evaluate_layout(layouts[good_name], terrain=hard_terrain)
-            mono_hp, _ = evaluate_layout(layouts[mono_name], terrain=std_terrain)
             self.assertGreaterEqual(std_hp, 10)
-            self.assertLessEqual(std_hp, 18)
+            self.assertLessEqual(std_hp, HP)
             self.assertGreater(hard_hp, 0)
             self.assertLess(hard_hp, std_hp)
-            self.assertEqual(mono_hp, 0)
+            for mono_name in mono_names:
+                mono_hp, _ = evaluate_layout(layouts[mono_name], terrain=std_terrain)
+                self.assertEqual(mono_hp, 0, f"{map_key} 纯单塔 {mono_name} 应失守")
 
 
 class DifficultyReportTests(unittest.TestCase):

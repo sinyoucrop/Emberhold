@@ -11,7 +11,7 @@ from .config import (
     dist,
 )
 from .modifiers import NONE_MODIFIER, WaveModifier
-from .rules import connected
+from .rules import connected, has_adjacent_attack_tower
 from .simulation import Field
 from .terrain import CLASSIC_MAP, MapLayout
 
@@ -41,7 +41,7 @@ class PlacementPreview(NamedTuple):
 
 @dataclass(frozen=True)
 class DefenseMap:
-    """当前防线的火力覆盖、盲区、受干扰防塔与三门避火路线摘要。"""
+    """当前防线的火力覆盖、盲区、受干扰防塔与各门避火路线摘要。"""
 
     risk: dict[Cell, float]
     coverage: dict[Cell, int]
@@ -52,6 +52,8 @@ class DefenseMap:
     safest_routes: tuple[GateRoute, ...]
     weakest_gate: GateRoute | None
     jammed_towers: frozenset[Cell] = frozenset()
+    shadow_routes: tuple[GateRoute, ...] = ()
+    shadow_weakest_gate: GateRoute | None = None
 
     @property
     def coverage_ratio(self) -> float:
@@ -76,9 +78,10 @@ def risk_level(value: float) -> int:
     return 4
 
 
-def route_exposure(field: Field, path: Route) -> float:
+def route_exposure(field: Field, path: Route, *, pass_barricades: bool = False) -> float:
     """累计路线沿途所有离开格（不含炉心终点）的平均火力暴露值。"""
-    return sum(field.risk[cell] for cell in path[:-1])
+    risk_map = field._shadow_risk if pass_barricades else field.risk
+    return sum(risk_map[cell] for cell in path[:-1])
 
 
 def analyze_defense(
@@ -86,14 +89,16 @@ def analyze_defense(
     *,
     terrain: MapLayout = CLASSIC_MAP,
     modifier: WaveModifier = NONE_MODIFIER,
+    include_shadow: bool = False,
 ) -> DefenseMap:
-    """基于当前公开棋盘、地形与词条计算火力热力图、盲区与三门避火路线。
+    """基于当前公开棋盘、地形与词条计算火力热力图、盲区与各门避火路线。
 
     规则依据与边界说明：
     - 火力口径与 Field.risk 完全一致：对覆盖该格的攻击塔累加有效 damage / interval，
       路障占格但不产生火力覆盖；浓雾减射程与电磁干扰减速均实时计入。
     - 每扇可达城门取 weight=1.0 的避火路线，按 (暴露火力, 步数, 入口编号)
       选出最薄弱入口（weakest_gate），便于玩家直观发现防线缺口。
+    - 当 include_shadow=True 且棋盘存在路障时，额外计算幽影穿障避火路线与最薄弱入口。
     - 本函数只读，不修改输入 board，也不触发智能体配兵搜索。
     """
     field = Field(board, terrain=terrain, modifier=modifier)
@@ -120,6 +125,28 @@ def analyze_defense(
     weakest = min(
         routes, key=lambda item: (item.exposure, item.steps, item.gate_index), default=None
     )
+
+    shadow_routes: list[GateRoute] = []
+    shadow_weakest: GateRoute | None = None
+    if include_shadow and any(kind == 3 for kind in board.values()):
+        for idx, gate in enumerate(spec.gates):
+            path = field.find_route(gate, weight=1.0, pass_barricades=True)
+            if path is not None:
+                shadow_routes.append(
+                    GateRoute(
+                        gate_index=idx,
+                        gate_name=spec.gate_names[idx],
+                        path=path,
+                        steps=len(path) - 1,
+                        exposure=route_exposure(field, path, pass_barricades=True),
+                    )
+                )
+        shadow_weakest = min(
+            shadow_routes,
+            key=lambda item: (item.exposure, item.steps, item.gate_index),
+            default=None,
+        )
+
     return DefenseMap(
         risk=risk,
         coverage=coverage,
@@ -130,6 +157,8 @@ def analyze_defense(
         safest_routes=tuple(routes),
         weakest_gate=weakest,
         jammed_towers=field.jammed_towers,
+        shadow_routes=tuple(shadow_routes),
+        shadow_weakest_gate=shadow_weakest,
     )
 
 
@@ -145,9 +174,12 @@ def preview_placement(
     """预估在指定空位建造一座建筑后的覆盖增量与路线变化。
 
     输入为当前棋盘、目标格坐标与建筑编号（0–3）。若位置不可建造、位于炉心护域、
-    已被占用、路障超上限、编号越界或建造后会破坏连通约束，则返回 None。原棋盘不变。
+    已被占用、攻击塔与已有攻击塔 8 邻紧贴、路障超上限、编号越界或建造后会破坏
+    连通约束，则返回 None。原棋盘不变。
     """
     if cell not in terrain.buildable or cell in board or tower_kind not in range(len(TOWERS)):
+        return None
+    if tower_kind < 3 and has_adjacent_attack_tower(board, cell):
         return None
     if tower_kind == 3 and sum(1 for k in board.values() if k == 3) >= terrain.spec.max_barricades:
         return None

@@ -16,6 +16,7 @@ htmlcov/
 /build/
 /dist/
 /reports/
+/userdata/
 *.exe
 *.log
 *.egg-info/

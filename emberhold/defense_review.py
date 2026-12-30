@@ -78,6 +78,7 @@ class DefenseReview:
             raise ValueError("战报与地图不匹配")
         self.terrain = terrain
         self.modifier = get_modifier(battle.modifier)
+        self.ai_mode = validate_ai_mode(battle.ai_mode)
         self.hp = battle.hp
         self.seed = battle.seed
         self.previous = history[:index]
@@ -116,7 +117,13 @@ class DefenseReview:
         if cell not in self._replanned:
             board = self._without(cell)
             decision = plan_wave(
-                board, self.hp, self.previous, self.terrain, self.modifier, self.seed
+                board,
+                self.hp,
+                self.previous,
+                self.terrain,
+                self.modifier,
+                self.seed,
+                ai_mode=self.ai_mode,
             )
             result = self._simulate(board, decision.team)
             if result.damage != decision.forecast:
