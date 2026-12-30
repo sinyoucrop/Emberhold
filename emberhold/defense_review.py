@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .agent import Decision, plan
+from .agent import DEFAULT_AI_MODE, Decision, plan, validate_ai_mode
 from .config import Board, Cell, Team
 from .defense_memory import prefer_less_covered
 from .modifiers import WaveModifier, get_modifier
@@ -19,11 +19,22 @@ def plan_wave(
     terrain: MapLayout,
     modifier: WaveModifier,
     seed: int | None,
+    *,
+    ai_mode: str = DEFAULT_AI_MODE,
 ) -> Decision:
     """正式进攻与战后重算共用同一入口，只允许用本波之前的防线破平局。"""
+    validate_ai_mode(ai_mode)
     wave = len(previous)
-    decision = plan(board, wave, hp, terrain=terrain, modifier=modifier, seed=seed)
-    if wave and not terrain.is_classic:
+    decision = plan(
+        board,
+        wave,
+        hp,
+        terrain=terrain,
+        modifier=modifier,
+        seed=seed,
+        ai_mode=ai_mode,
+    )
+    if wave and not terrain.is_classic and ai_mode != "basic":
         decision = prefer_less_covered(decision, (b.board for b in previous))
     return decision
 

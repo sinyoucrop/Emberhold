@@ -44,6 +44,28 @@ class Decision:
     genetic_count: int = data_field(default=0, compare=False)
 
 
+# 可选 AI 策略档位：供新局弹窗切换与基准对照实验复用；默认 tactical 与原 plan() 完全等价。
+AI_MODES: tuple[str, ...] = ("basic", "standard", "tactical")
+DEFAULT_AI_MODE = "tactical"
+AI_MODE_LABELS: dict[str, str] = {
+    "basic": "基础直攻",
+    "standard": "标准混合",
+    "tactical": "完全体协同",
+}
+AI_MODE_DESCRIPTIONS: dict[str, str] = {
+    "basic": "仅沿各城门地面最短路进攻，关闭避火、穿障、遗传与协同战术。",
+    "standard": "启用 A* 避火穿障、束搜索与遗传优化，关闭分兵错峰集结。",
+    "tactical": "完整四阶段 AI：含避火分流、遗传优化与分兵错峰集结。",
+}
+
+
+def validate_ai_mode(ai_mode: str) -> str:
+    """校验并返回合法的 AI 策略档位标识；非法类型或未知档位抛出 ValueError。"""
+    if not isinstance(ai_mode, str) or ai_mode not in AI_MODE_LABELS:
+        raise ValueError(f"未知 AI 策略档位: {ai_mode!r}，可选值为 {', '.join(AI_MODES)}")
+    return ai_mode
+
+
 # 排序时以最小值为优，负号将伤害、突破数和花费转换为降序；同分时优先无冗余时序的简洁编队。
 Score = tuple[int, int, int, int, int, Team]
 
@@ -395,13 +417,18 @@ def plan(
     terrain: MapLayout = CLASSIC_MAP,
     modifier: WaveModifier = NONE_MODIFIER,
     seed: int | None = None,
-    use_genetic: bool = True,
-    use_tactics: bool = True,
+    use_genetic: bool | None = None,
+    use_tactics: bool | None = None,
+    ai_mode: str = DEFAULT_AI_MODE,
 ) -> Decision:
     """在固定的推演次数内比较编队。w 为从 0 开始的波次，hp 为当前炉心生命。
 
-    use_genetic=False 可在相同推演上限下单独测试束搜索；
-    use_tactics=False 可关闭分兵/错峰/射程外集结战术用于基线对照实验。
+    ai_mode 控制整体策略档位（默认 "tactical" 与原有行为 100% 等价）：
+    - "basic"：仅以各城门地面最短路为候选路线，强制关闭遗传优化与协同战术。
+    - "standard"：保留 A* 避火穿障、束搜索与遗传优化，默认关闭协同战术。
+    - "tactical"：启用完整四阶段协同搜索。
+    当显式传入 use_genetic / use_tactics（非 basic 档）时覆盖对应开关以兼容对照实验。
+    非法 ai_mode、推演上限、波次或炉心生命均抛出 ValueError。
     规则与随机性说明：
     - 地面兵种（斥候、重甲）沿绕开全部建筑的候选路线行军；第 3 波解锁的幽影额外
       获得穿行路障的候选路线，从而反制纯路障迷宫；存在迫击炮时额外生成避溅射分流路线。
@@ -409,6 +436,16 @@ def plan(
     - 当 seed 不为 None 时，在达到最高预测伤害的前 3 个同阶最优方案中按 (seed, w)
       确定性抽选，既保留最强破防能力又避免重复对局策略单一；seed=None 时完全按字典序决定。
     """
+    validate_ai_mode(ai_mode)
+    if ai_mode == "basic":
+        eff_genetic = False
+        eff_tactics = False
+    elif ai_mode == "standard":
+        eff_genetic = True if use_genetic is None else use_genetic
+        eff_tactics = False if use_tactics is None else use_tactics
+    else:
+        eff_genetic = True if use_genetic is None else use_genetic
+        eff_tactics = True if use_tactics is None else use_tactics
     spec = terrain.spec
     if limit is None:
         limit = spec.max_plans
@@ -420,13 +457,25 @@ def plan(
         raise ValueError("规划时炉心生命必须为正整数")
     start = perf_counter()
     field = Field(board, terrain=terrain, modifier=modifier)
-    ground_paths = field.routes(pass_barricades=False)
-    if not ground_paths:
-        raise ValueError("没有通往炉心的入口")
-    # 没有路障时两种通行图完全相同，复用寻路结果。
-    shadow_paths = ground_paths
-    if w >= 2 and field.shadow_cells != field.cells:
-        shadow_paths = field.routes(pass_barricades=True)
+    if ai_mode == "basic":
+        ground_paths = sorted(
+            {
+                path
+                for g in spec.gates
+                if (path := field.find_route(g, 0, pass_barricades=False)) is not None
+            }
+        )
+        if not ground_paths:
+            raise ValueError("没有通往炉心的入口")
+        shadow_paths = ground_paths
+    else:
+        ground_paths = field.routes(pass_barricades=False)
+        if not ground_paths:
+            raise ValueError("没有通往炉心的入口")
+        # 没有路障时两种通行图完全相同，复用寻路结果。
+        shadow_paths = ground_paths
+        if w >= 2 and field.shadow_cells != field.cells:
+            shadow_paths = field.routes(pass_barricades=True)
     unique_path_count = len(set(ground_paths) | set(shadow_paths))
 
     budget = modifier.effective_budget(w, spec.budget)
@@ -473,10 +522,10 @@ def plan(
     search_limit = max(1, limit - 1)
     ga_slots = (
         min(GA_GENERATIONS * GA_POPULATION, limit // 8)
-        if use_genetic and w >= 2 and limit >= 96
+        if eff_genetic and w >= 2 and limit >= 96
         else 0
     )
-    refine_slots = min(28, limit // 14) if use_tactics and field.towers and limit >= 64 else 0
+    refine_slots = min(28, limit // 14) if eff_tactics and field.towers and limit >= 64 else 0
     beam_limit = max(1, search_limit - ga_slots - refine_slots)
 
     def evaluate(team: Team) -> None:
@@ -517,7 +566,7 @@ def plan(
             if unit_costs[extra] <= spare:
                 evaluate(full + ((extra, path),) * (spare // unit_costs[extra]))
 
-    if use_tactics:
+    if eff_tactics:
         seed_cap = min(beam_limit, len(pool) + max(16, beam_limit // 5))
         _seed_tactical_templates(
             field,
@@ -572,7 +621,7 @@ def plan(
             field=field,
             ground_paths=ground_paths,
             shadow_paths=shadow_paths,
-            use_tactics=use_tactics,
+            use_tactics=eff_tactics,
         )
     genetic_count = len(pool) - beam_count
 

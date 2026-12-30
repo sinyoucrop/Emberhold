@@ -8,7 +8,16 @@ import pygame as pg
 
 from .advisor import preview_purchase
 from .advisor_panel import AdvisorPanel
-from .agent import describe, gates, tactics_tags
+from .agent import (
+    AI_MODE_DESCRIPTIONS,
+    AI_MODE_LABELS,
+    AI_MODES,
+    DEFAULT_AI_MODE,
+    describe,
+    gates,
+    tactics_tags,
+    validate_ai_mode,
+)
 from .analytics import build_wave_analytics, seek_tick_from_x
 from .art import (
     COLORS,
@@ -78,9 +87,10 @@ class Game:
         classic: bool = False,
         seed: int | None = None,
         map_key: str = CLASSIC_SPEC.key,
+        ai_mode: str = DEFAULT_AI_MODE,
         muted: bool = False,
     ):
-        """创建逻辑画布并初始化对局；默认进入随机模式（随机地形+波次词条）。"""
+        """创建逻辑画布并初始化对局；默认进入随机模式与完全体协同 AI。"""
         self.s = pg.Surface((W, H))
         self.mouse = (-1, -1)
         self.buttons = []
@@ -90,6 +100,8 @@ class Game:
         self.classic = classic
         self.map_key = get_map_spec(map_key).key
         self._modal_map_key = self.map_key
+        self.ai_mode = validate_ai_mode(ai_mode)
+        self._modal_ai_mode = self.ai_mode
         self._fixed_seed = seed
         self._seed_rng = random.SystemRandom()
         self.terrain: MapLayout = CLASSIC_MAP
@@ -97,7 +109,7 @@ class Game:
         self.modifiers: tuple[WaveModifier, ...] = (NONE_MODIFIER,) * len(CLASSIC_SPEC.budget)
         self.seed: int | None = None
         self.bg = None
-        self.reset(classic=classic, seed=seed, map_key=self.map_key)
+        self.reset(classic=classic, seed=seed, map_key=self.map_key, ai_mode=self.ai_mode)
 
     @property
     def spec(self):
@@ -110,12 +122,16 @@ class Game:
         classic: bool | None = None,
         seed: int | None = None,
         map_key: str | None = None,
+        ai_mode: str | None = None,
     ):
-        """清空资源和对局历史，按地图与模式生成地形与波次词条，默认进入布防并选中狙击塔。"""
+        """清空资源和对局历史，按地图、模式与 AI 档位初始化，默认进入布防并选中狙击塔。"""
         if map_key is not None:
             self.map_key = get_map_spec(map_key).key
         spec = get_map_spec(self.map_key)
         self._modal_map_key = spec.key
+        if ai_mode is not None:
+            self.ai_mode = validate_ai_mode(ai_mode)
+        self._modal_ai_mode = self.ai_mode
         if classic is not None:
             self.classic = classic
         if self.classic:
@@ -258,7 +274,15 @@ class Game:
         """锁定防线，让智能体选兵和选路，再记录一份可回放的正式结算。"""
         w = len(self.history)
         mod = self.modifiers[w]
-        d = plan_wave(self.board, self.hp, self.history, self.terrain, mod, self.seed)
+        d = plan_wave(
+            self.board,
+            self.hp,
+            self.history,
+            self.terrain,
+            mod,
+            self.seed,
+            ai_mode=self.ai_mode,
+        )
         result = Field(self.board, terrain=self.terrain, modifier=mod).simulate(
             d.team, True, self.hp
         )
@@ -392,14 +416,23 @@ class Game:
             self.reset()
         elif a == "reset_random":
             self._fixed_seed = None
-            self.reset(classic=False, map_key=self._modal_map_key)
-            self.toast(f"已切换 {self.spec.name} 随机图  #{self.seed}")
+            self.reset(classic=False, map_key=self._modal_map_key, ai_mode=self._modal_ai_mode)
+            suffix = (
+                f" · AI：{AI_MODE_LABELS[self.ai_mode]}" if self.ai_mode != DEFAULT_AI_MODE else ""
+            )
+            self.toast(f"已切换 {self.spec.name} 随机图  #{self.seed}{suffix}")
         elif a == "reset_classic":
-            self.reset(classic=True, map_key=self._modal_map_key)
-            self.toast(f"已切换 {self.spec.name} 经典固定图（无波次词条）")
+            self.reset(classic=True, map_key=self._modal_map_key, ai_mode=self._modal_ai_mode)
+            suffix = (
+                f" · AI：{AI_MODE_LABELS[self.ai_mode]}" if self.ai_mode != DEFAULT_AI_MODE else ""
+            )
+            self.toast(f"已切换 {self.spec.name} 经典固定图（无波次词条）{suffix}")
         elif isinstance(a, str) and a.startswith("choose_map:"):
             chosen_key = a.split(":", 1)[1]
             self._modal_map_key = get_map_spec(chosen_key).key
+        elif isinstance(a, str) and a.startswith("choose_ai:"):
+            chosen_ai = a.split(":", 1)[1]
+            self._modal_ai_mode = validate_ai_mode(chosen_ai)
         elif self.modal == "stats" and a in ("stats", "prev", "next"):
             if a == "stats":
                 self.modal = ""
@@ -428,9 +461,11 @@ class Game:
                     self.toast(f"已切换 {self.spec.name} 经典固定图（无波次词条）")
             else:
                 self._modal_map_key = self.spec.key
+                self._modal_ai_mode = self.ai_mode
                 self.modal = "new"
         elif a == "new":
             self._modal_map_key = self.spec.key
+            self._modal_ai_mode = self.ai_mode
             self.modal = "new"
         elif a == "stats" and self.mode == "report" and self.history:
             self.modal = "stats"
@@ -1142,6 +1177,18 @@ class Game:
         self.btn(958, 472, 200, 54, "查看往期战报", "history", n=15, enabled=bool(self.history))
         rect(s, PANEL, (744, 562, 432, 142), 16)
         txt(s, "敌军情报", 765, 585, 18, INK, True)
+        if self.ai_mode != DEFAULT_AI_MODE:
+            badge_col = ORANGE if self.ai_mode == "basic" else CYAN
+            txt(
+                s,
+                f"AI·{AI_MODE_LABELS[self.ai_mode]}",
+                856,
+                585,
+                13,
+                badge_col,
+                True,
+                maxw=155,
+            )
         budget_now = mod.effective_budget(self.w, spec.budget)
         txt(
             s,
@@ -1333,12 +1380,18 @@ class Game:
             "right",
         )
         # 展示实际运行的算法与本波采用的协同战术标签。
-        strategy = "A* 寻路   /   束搜索"
-        if d.genetic_count:
-            strategy += f"   /   遗传 +{d.genetic_count}"
-        tags = tactics_tags(d.team, spec)
-        if tags:
-            strategy += "   ·   " + "、".join(tags)
+        if self.ai_mode == "basic":
+            strategy = "仅最短路   ·   基础直攻"
+        else:
+            strategy = "A* 寻路   /   束搜索"
+            if d.genetic_count:
+                strategy += f"   /   遗传 +{d.genetic_count}"
+            if self.ai_mode == "standard":
+                strategy += "   ·   标准混合"
+            else:
+                tags = tactics_tags(d.team, spec)
+                if tags:
+                    strategy += "   ·   " + "、".join(tags)
         txt(s, strategy, 766, 429, 14, TEAL, maxw=386)
         team = d.rival if self.alternate else d.team
         txt(
@@ -1565,18 +1618,21 @@ class Game:
         shade.fill((4, 10, 17, 200))
         s.blit(shade, (0, 0))
         if self.modal == "new":
-            rect(s, PANEL, (278, 206, 644, 396), 18)
-            rect(s, EDGE, (278, 206, 644, 396), 18, 1)
-            txt(s, "重新开始 / 选择地图", 600, 248, 23, INK, True, "center")
-            cur_desc = (
-                f"当前：{self.spec.name} · 固定地形（无词条）"
-                if self.classic
-                else f"当前：{self.spec.name} · 随机地形 #{self.seed}"
+            rect(s, PANEL, (278, 166, 644, 484), 18)
+            rect(s, EDGE, (278, 166, 644, 484), 18, 1)
+            txt(s, "重新开始 / 选择地图", 600, 204, 23, INK, True, "center")
+            cur_ai = (
+                f" · AI：{AI_MODE_LABELS[self.ai_mode]}" if self.ai_mode != DEFAULT_AI_MODE else ""
             )
-            txt(s, cur_desc, 600, 282, 15, GOLD, True, "center")
+            cur_desc = (
+                f"当前：{self.spec.name} · 固定地形（无词条）{cur_ai}"
+                if self.classic
+                else f"当前：{self.spec.name} · 随机地形 #{self.seed}{cur_ai}"
+            )
+            txt(s, cur_desc, 600, 236, 14, GOLD, True, "center", 584)
             for idx, m_spec in enumerate(ALL_MAP_SPECS):
                 mx = 308 + idx * 298
-                box = pg.Rect(mx, 310, 286, 126)
+                box = pg.Rect(mx, 262, 286, 118)
                 selected = self._modal_map_key == m_spec.key
                 hover = box.collidepoint(self.mouse)
                 self.buttons.append((box, f"choose_map:{m_spec.key}"))
@@ -1593,12 +1649,12 @@ class Game:
                     12,
                     2 if selected else 1,
                 )
-                txt(s, m_spec.name, mx + 16, 336, 19, TEAL if selected else INK, True)
+                txt(s, m_spec.name, mx + 16, 288, 19, TEAL if selected else INK, True)
                 txt(
                     s,
                     f"{m_spec.size}×{m_spec.size}",
                     mx + 270,
-                    336,
+                    288,
                     14,
                     GOLD if selected else MUTED,
                     True,
@@ -1609,30 +1665,76 @@ class Game:
                     if m_spec.key == CLASSIC_SPEC.key
                     else "四面四门 · 中心炉心"
                 )
-                txt(s, layout_desc, mx + 16, 368, 14, INK)
+                txt(s, layout_desc, mx + 16, 320, 14, INK)
                 txt(
                     s,
                     f"初始 {m_spec.start_cash}金 · 每波 +{m_spec.income} · 路障限 {m_spec.max_barricades}",
                     mx + 16,
-                    398,
+                    350,
                     13,
                     MUTED,
                     maxw=254,
                 )
+            txt(s, "攻城 AI 策略", 308, 405, 14, INK, True)
+            txt(s, "选择后开新局生效", 892, 405, 12, MUTED, False, "right")
+            mode_accents = {"basic": ORANGE, "standard": CYAN, "tactical": TEAL}
+            for idx, mode_key in enumerate(AI_MODES):
+                bx = 308 + idx * 199
+                box = pg.Rect(bx, 424, 186, 44)
+                selected = self._modal_ai_mode == mode_key
+                hover = box.collidepoint(self.mouse)
+                accent = mode_accents[mode_key]
+                self.buttons.append((box, f"choose_ai:{mode_key}"))
+                rect(
+                    s,
+                    "#213847" if selected else "#1d2f3f" if hover else "#172534",
+                    box,
+                    10,
+                )
+                rect(
+                    s,
+                    accent if selected else "#476477" if hover else EDGE,
+                    box,
+                    10,
+                    2 if selected else 1,
+                )
+                txt(
+                    s,
+                    AI_MODE_LABELS[mode_key],
+                    *box.center,
+                    15,
+                    accent if selected else INK,
+                    selected,
+                    "center",
+                    168,
+                )
+            txt(
+                s,
+                AI_MODE_DESCRIPTIONS[self._modal_ai_mode],
+                600,
+                490,
+                13,
+                mode_accents[self._modal_ai_mode],
+                False,
+                "center",
+                584,
+            )
+            ln(s, EDGE, (308, 514), (892, 514))
             chosen_spec = get_map_spec(self._modal_map_key)
             txt(
                 s,
-                f"将以「{chosen_spec.name}」开新局，当前进度与未保存回放会被清除。",
+                f"将以「{chosen_spec.name} · {AI_MODE_LABELS[self._modal_ai_mode]}」开新局，当前进度与未保存回放会被清除。",
                 600,
-                464,
-                14,
+                540,
+                13,
                 MUTED,
                 False,
                 "center",
+                584,
             )
-            self.btn(308, 496, 174, 52, "继续对局", "quitmodal", n=15)
-            self.btn(498, 496, 200, 52, "随机新图", "reset_random", "main", n=15)
-            self.btn(714, 496, 178, 52, "经典固定图", "reset_classic", "gold", n=15)
+            self.btn(308, 566, 174, 52, "继续对局", "quitmodal", n=15)
+            self.btn(498, 566, 200, 52, "随机新图", "reset_random", "main", n=15)
+            self.btn(714, 566, 178, 52, "经典固定图", "reset_classic", "gold", n=15)
         elif self.modal == "stats":
             self.stats_modal()
         else:
