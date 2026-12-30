@@ -1,121 +1,200 @@
 # 余烬要塞 Emberhold
 
-一款用 Python 和 pygame-ce 编写的离线攻防游戏。玩家在 16×16 的战场上保护炉心。每当玩家锁定布防，电脑就重新选择进攻入口、行军路线和兵种组合。守住六波即获胜。
+一款用 Python 和 `pygame-ce` 编写的离线逆塔防游戏。玩家在两张正式地图上布置防塔与路障保护炉心，每当锁定布防，攻城智能体会重新选择进攻入口、行军路线、入场时序与兵种组合。守住六波即获胜。
 
-![余烬要塞布防界面](docs/preview.png)
+| 地图 | 标识 | 尺寸 | 炉心与城门 | 初始 / 每波 / 悬赏金币 | 路障上限 | 六波攻城预算 | 推演上限 |
+| --- | --- | :---: | --- | :---: | :---: | --- | ---: |
+| **灰壁关隘**（Ashwall Pass） | `pass` | `16×16` | 东端 `(15, 8)` · 西侧 3 门 | `120 / +35 / +12` | `6` | `36, 44, 54, 64, 76, 90` | `400` |
+| **余烬中庭**（Ember Citadel） | `citadel` | `21×21` | 中心 `(10, 10)` · 四面 4 门 | `200 / +60 / +18` | `12` | `72, 92, 114, 140, 170, 204` | `600` |
+
+![余烬中庭（21×21）火力热力图与避火路线实机界面](docs/citadel-preview.png)
 
 ## 攻城电脑如何决策
 
-智能体在玩家锁定防线后进行**启发式搜索与组合优化**。随机图还会参考本局前几波的公开塔位，在同编队、同伤害时优先走过去火力覆盖较少的路线。三个核心算法各自解决一个问题。
+玩家锁定防线后，默认采用**四阶段协同 AI**（无跨局训练，仅依据当前公开地图与本局已锁定塔位规划）：
 
-| 经典算法 | 在游戏中解决的问题 | 实现 |
+1. **战术热启动**：生成单路满编、多门分兵、迫击炮错峰以及重甲+快兵射程外集结模板。
+2. **束搜索（Beam Search）**：按人数逐层组合兵种与路线，每层最多保留 12 队继续扩展。
+3. **遗传算法（Genetic Algorithm）**：第 3 波解锁幽影后，在共享推演上限内执行交叉、变异与战术感知重组，探索提前剪枝漏掉的混编。
+4. **诊断式局部精炼**：依据单次模拟记录的溅射命中与快慢脱节计数，对 Top-4 强队定向尝试分兵、错峰与射程外集结（`rally`）。
+
+| 核心机制 | 解决的问题 | 实现 |
 | --- | --- | --- |
-| A* 启发式搜索 | 比较距离与火力暴露，分别为普通兵和幽影找路 | [Field.find_route](emberhold/simulation.py) |
-| 束搜索（Beam Search） | 按人数逐层组合兵种和路线，每层最多保留 12 队继续扩展 | [plan](emberhold/agent.py) |
-| 遗传算法（Genetic Algorithm） | 第 3 波起，在默认预算内交叉、变异并筛选编队，探索提前被剪掉的组合 | [_evolve](emberhold/agent.py) |
+| A* 启发式搜索 | 按距离与当前词条火力暴露，生成普通、迫击炮避溅射与幽影穿障路线 | [Field.find_route](emberhold/simulation.py) |
+| 四阶段协同规划 | 联合搜索兵种、路线、入场延迟与集结编组 | [plan](emberhold/agent.py) |
+| 遗传算法重组 | 第 3 波起在预算内交叉变异，补充束搜索盲区 | [_evolve](emberhold/agent.py) |
+| BFS 通路与防围城 | 检查炉心 2 格护域、路障上限、全门可达及两条不共格通路 | [rules.py](emberhold/rules.py) / [terrain.py](emberhold/terrain.py) |
 
-广度优先搜索（BFS）检查建造后能否通行。逐拍模拟器负责评估每队能打掉多少生命。战报中的“遗传算法新增”是新试算的不同队伍数，计入本波最多 400 队的额度。
+点击顶栏「地图/重开」可在开新局时同时选择地图、地形模式（随机地形含第 2–6 波词条 / 经典固定地形无词条）与三档 **AI 策略档位**：
+
+- **基础直攻（`basic`）**：仅沿各城门地面最短路进攻，关闭避火、穿障、遗传与协同战术。
+- **标准混合（`standard`）**：启用 A* 避火穿障、束搜索与遗传优化，关闭分兵错峰集结。
+- **完全体协同（`tactical`，默认）**：完整四阶段 AI，含避火分流、遗传优化与分兵错峰集结。
+
+![重新开始与选择地图弹窗：双地图卡片与三档 AI 策略](docs/ai-modes-modal.png)
+
+随机模式还会参考本局前几波的公开塔位，在同编队、同伤害时优先走历次火力覆盖较少的路线。战报中的「遗传算法新增」为新试算的不同编队数，计入本波推演上限。
 
 ![第 4 波战报显示路线数、推演数和遗传算法新增的编队数](docs/ai-planning.png)
 
-[算法原理与对照实验](docs/algorithms.md) 给出了评分规则、种子、测试结果与复现命令。要快速观察一个混编例子，在安装依赖后运行 `python -m scripts.compare_planners --start 5 --seeds 1`。
+完整数值、词条表与双地图固定地形平衡基线见 [智能体与平衡说明](docs/design.md)；评分规则、消融对照与复现命令见 [算法原理与对照实验](docs/algorithms.md)。
 
-## 在 Windows 上运行
+## 运行与演示启动
 
-本项目在 Windows 11、Python 3.14 和 pygame-ce 2.5.8 下测试。安装 Python 后，在包含 main.py 的项目根目录打开 PowerShell，依次运行以下命令。首次安装依赖需要联网。
+本项目基线环境为 Python `3.14` 与 `pygame-ce==2.5.8`（CI 运行于 `windows-latest`，`emberhold/art.py` 已内置 macOS 中文字体回退）。首次安装依赖需联网。
 
 ~~~powershell
+# Windows PowerShell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe main.py
 ~~~
 
-后续启动只需执行最后一行。游戏优先读取 Windows 的微软雅黑字体。终局战报保存在本机 reports 目录中，点击左上角「档案」或按 F2 即可查看往局。
+macOS / Linux 可将上述 Python 路径替换为 `.venv/bin/python`。后续启动只需运行最后一行。终局战报自动保存在本机 `reports/` 目录中，点击左上角「档案」或按 `F2` 即可浏览。
 
-## 开始一局
+`main.py` 支持以下命令行参数，方便复现与演示（无参时默认启动随机灰壁关隘）：
 
-坐标从左上角 (0,0) 开始，先列后行。橙色箭头是敌军入口，青色晶体是炉心。默认地形随机。想复现示例，请在开局空盘时通过顶栏切到经典图。开局有 120 金币，先尝试在 (11,6) 和 (11,10) 各放一座狙击塔。前五波每守住一波获得 35 金币，炉心不会自动回血。
+| 参数 | 说明 |
+| --- | --- |
+| `--map {pass,citadel}` | 选择初始地图（默认 `pass`） |
+| `--seed N` | 指定非负随机地形与波次词条种子（与 `--classic` 互斥） |
+| `--classic` | 使用经典固定地形且无波次词条（与 `--seed` 互斥） |
+| `--replay PATH` | 直接读取指定战报 JSON 并进入只读复盘视图 |
+| `--mute` | 启动时默认静音 |
+
+~~~powershell
+.\.venv\Scripts\python.exe main.py --map citadel --seed 42
+.\.venv\Scripts\python.exe main.py --map pass --classic --mute
+.\.venv\Scripts\python.exe main.py --replay reports\example.json
+~~~
+
+## 开始一局与界面特性
+
+坐标从左上角 `(0, 0)` 开始，先列后行。橙色箭头为敌军入口，青色晶体为炉心。默认进入随机地形与波次词条模式；空盘未开战时点击顶栏模式按钮可直接切换随机/经典地形，或通过「地图/重开」切换双地图与 AI 策略。
 
 | 操作 | 用途 |
 | --- | --- |
-| 1、2、3、4 | 选择机枪塔、狙击塔、迫击炮、路障 |
-| 左键、右键 | 放置所选建筑、取消选择 |
-| H、R、Tab | 布防时查看火力覆盖与路线，战后按 Tab 查看统计 |
-| B | 布防时试放单座或组合建筑，战报中逐座移除并比较敌军响应 |
-| 5、Z | 选择出售并点击建筑返还六成金币、撤销本轮操作 |
-| 空格、左右方向键 | 开战或暂停、逐拍查看 |
-| F1、F11 | 查看规则、切换全屏 |
-| 对比备选路线、重试本波 | 比较两种进攻计划、还原最近一波最初的防线与资金 |
+| `1`、`2`、`3`、`4` | 选择机枪塔、狙击塔、迫击炮、路障 |
+| `5`、`Z` | 选择出售（返还 60% 金币）、撤销本轮操作 |
+| 左键、右键 | 放置所选建筑、取消选择或关闭弹窗 |
+| `H`、`R`、`Tab` | 布防时循环切换热力图/避火路线；战报中按 `Tab` 打开单塔输出与整局统计 |
+| `B` | 布防时打开布防参谋；战报中逐座移除建筑并复盘敌军响应 |
+| `M` | 随时静音或开启程序化音效（点击棋盘右下角 `音效 M` 按钮效果相同） |
+| 空格、左右方向键 | 开战或暂停、逐拍前后查看（进度条支持点击跳转任意拍） |
+| `F1`、`F2`、`F11` | 查看玩法说明、打开战报档案与种子挑战、切换全屏 |
+| 对比备选路线、重试本波 | 比较实战与对照方案、还原最近一波锁定前的防线与资金 |
 
-### 试放建筑与战后复盘
+### 战斗悬停详情与程序化音效
 
-布防时按 **B** 打开参谋。选「优选」查看组合，或点击地图比较同一格的建筑。按 **E** 切换节约排序，按 **Tab** 查看各城门的损血明细。只有点击「建造」才会扣钱，组合建造可用 **Z** 一次撤销。
+交战播放或暂停时，悬停任意有敌军的格子可在底部状态栏查看实时血量、堆叠明细、`[射程外集结]` 与 `[分批待入场]` 状态；进度条标出青色击杀拍与红色突破拍并支持点击跳转；`重甲强化` 词条下的血条按实际最大生命归一化并贴合黑框。
 
-战报中按 **B** 逐座试验移除效果，按 **Tab** 让敌军重新选兵、选路。**Esc** 返回战报。F2 档案也能复盘。详见[两张实机截图、种子 42 演示步骤和 CSV 导出](docs/defense-advisor.md)。
+内置轻量程序化合成音效（[emberhold/audio.py](emberhold/audio.py)），涵盖建造、出售、三类防御塔开火、突破、守波成功、失守与点击，零额外第三方依赖与音频素材；在 `SDL_VIDEODRIVER=dummy` 或无音频设备环境下自动静默降级。
+
+![战斗暂停状态下悬停北门重甲敌军：重甲强化满血 150/150、射程外集结、时间轴击杀与突破标记及音效按钮](docs/combat-hover.png)
+
+### 布防参谋与逐塔复盘
+
+布防时按 `B` 打开参谋。选「优选」查看组合推荐，或点击地图比较同一格的建筑；按 `E` 切换节约排序，按 `Tab` 查看各城门损血明细。只有点击「建造」才会扣钱，组合建造可用 `Z` 一次撤销。
+
+战报中按 `B` 逐座试验移除效果，按 `Tab` 让敌军重新选兵、选路，`Esc` 返回战报。`F2` 档案同样支持复盘。详见 [布防参谋说明与种子 42 复现](docs/defense-advisor.md)。
 
 ### 战报档案和种子挑战
 
-按 F2 可暂停当前对局并打开档案。左右键翻页，点击「查看战报」进入只读复盘，
-可切换波次、按空格回放、逐拍查看或按 Tab 打开统计。Esc 返回上一级，F2 回到原局。
-档案使用保存的地形和词条，无法通过校验的文件会标明异常。
+按 `F2` 可暂停当前对局并打开档案：左右键翻页，点击「查看战报」进入只读复盘，支持切换波次、回放、逐拍查看和 `Tab` 统计。`Esc` 返回上一级，`F2` 回到原局。无法通过校验的文件会标明异常。
 
-在档案列表直接输入 1 至 9 位数字并按回车，或在往局战报选择「同图挑战」。
-确认后将替换当前对局，从第一波重新布防。挑战采用当前版本的规则和词条，
-旧图无法由种子还原时只提供回放。档案不会将历史快照用于重试。
+在档案列表直接输入 1 至 9 位数字并按回车，或在往局战报选择「同图挑战」，确认后从第一波重新布防。档案使用保存的地形与词条；历史战报仅含锁定快照，不用于「重试本波」。
 
 ![战报档案和逐波剩余生命](docs/archive.png)
 
+### 灰壁关隘经典布防预览
+
+以下保留灰壁关隘经典图早期界面示意图，供对照布局位置；当前建筑与兵种最新数值（如机枪塔 `38` 金 / `12` 伤、狙击塔 `22` 伤、迫击炮 `34` 伤、路障 `14` 金）请以 [docs/design.md](docs/design.md) 和 [emberhold/config.py](emberhold/config.py) 为准。
+
+![余烬要塞灰壁关隘经典布防界面历史截图](docs/preview.png)
+
 ### 验证电脑是否会换路
 
-在经典图第一波只在 (4,6) 建狙击塔。电脑会从南门派出 3 名斥候。战后点击“重试本波”，将唯一的狙击塔改放到 (4,12)，电脑会改从北门进攻。两次实战均可造成 9 点伤害，而相同队伍走最短路会被全歼。
-
-电脑根据当前公开地图重新规划，不保留跨局学习结果。算法、参数和测试方法见 [智能体与平衡说明](docs/design.md)。
+在灰壁关隘经典图第一波只在 `(4, 6)` 建狙击塔，电脑会从南门派出 3 名斥候；战后点击「重试本波」改放到 `(4, 12)`，电脑会改从北门进攻。两次实战均可造成 9 点伤害，而相同队伍走最短路会被全歼。
 
 ## 代码导航
 
 | 文件或目录 | 内容 |
 | --- | --- |
-| [main.py](main.py) | 创建窗口、适配缩放、分发输入事件 |
-| [emberhold/config.py](emberhold/config.py) | 地图、建筑、兵种、经济和搜索参数 |
-| [emberhold/rules.py](emberhold/rules.py) | 建造检查、通路检查、预算与路径校验 |
-| [emberhold/simulation.py](emberhold/simulation.py) | 风险图、A* 寻路、逐拍战斗和回放数据 |
-| [emberhold/agent.py](emberhold/agent.py) | 束搜索、遗传优化、方案评分、对照方案 |
-| [emberhold/game.py](emberhold/game.py) | 布防、回放、战报和重试交互 |
-| [emberhold/art.py](emberhold/art.py) | 地图、图标和字体绘制 |
-| [emberhold/reports.py](emberhold/reports.py) | 终局数据与 JSON 写入 |
-| [scripts](scripts/) 和 [tests](tests/) | 固定布防实验与回归测试 |
+| [main.py](main.py) | 桌面窗口入口、`--map`/`--seed`/`--classic`/`--replay`/`--mute` 参数与缩放事件分发 |
+| [emberhold/config.py](emberhold/config.py) | 双地图规格（`CLASSIC_SPEC`/`CITADEL_SPEC`）、建筑、兵种、经济、指令结构与搜索参数 |
+| [emberhold/terrain.py](emberhold/terrain.py) | 经典固定地形与可复现种子随机岩石生成（无 `pygame` 依赖） |
+| [emberhold/modifiers.py](emberhold/modifiers.py) | 可复现随机波次词条（浓雾、电磁干扰、重甲强化、强袭增援、暗影突袭、余烬悬赏） |
+| [emberhold/rules.py](emberhold/rules.py) | 建造校验、护域与路障上限、全门可达及双不共格通路检查、预算与指令校验 |
+| [emberhold/simulation.py](emberhold/simulation.py) | 风险图、A* 多层寻路、逐拍战斗模拟（含迫击炮溅射、延迟入场、射程外集结） |
+| [emberhold/agent.py](emberhold/agent.py) | 三档 AI 策略与四阶段协同规划（热启动、束搜索、遗传算法、诊断式精炼） |
+| [emberhold/defense_memory.py](emberhold/defense_memory.py) | 本局公开布防覆盖记忆，用于随机模式下同编队同伤害路线的平局偏好 |
+| [emberhold/tactics.py](emberhold/tactics.py) | 布防态势热力、覆盖率、最弱入口与试放影响预估（无 `pygame` 依赖） |
+| [emberhold/defense_probes.py](emberhold/defense_probes.py) | 防线压力测试样本构造，供布防参谋独立评估 |
+| [emberhold/advisor.py](emberhold/advisor.py) | 布防参谋单座/组合搜索与节约排序逻辑 |
+| [emberhold/advisor_panel.py](emberhold/advisor_panel.py) | 布防参谋界面交互与草稿预览绘制 |
+| [emberhold/defense_review.py](emberhold/defense_review.py) | 战后单建筑移除实验（固定原指令或重规划对比） |
+| [emberhold/review_panel.py](emberhold/review_panel.py) | 战后逐塔复盘面板绘制与交互 |
+| [emberhold/stats.py](emberhold/stats.py) | 波次与整局单塔输出、击杀、耗时等只读统计聚合 |
+| [emberhold/analytics.py](emberhold/analytics.py) | 复盘统计视图数据组装与时间轴击杀/突破定位辅助 |
+| [emberhold/reports.py](emberhold/reports.py) | 战报 JSON 序列化、兼容性加载与重算校验 |
+| [emberhold/archive.py](emberhold/archive.py) | `DesktopGame` 与 `F2` 只读战报档案浏览器、种子挑战 |
+| [emberhold/runner.py](emberhold/runner.py) | 无头对局执行与多布局批量评测核心（无 `pygame` 依赖） |
+| [emberhold/robustness.py](emberhold/robustness.py) | 跨场景（经典/仅随机地形/完整随机）布防鲁棒性实验核心 |
+| [emberhold/audio.py](emberhold/audio.py) | 零依赖轻量程序化合成音效、同拍限流与无头静默降级 |
+| [emberhold/art.py](emberhold/art.py) | 1200×808 逻辑画布绘制、图标、热力图与跨平台中文字体回退 |
+| [emberhold/game.py](emberhold/game.py) | 布防、战斗播放、悬停敌军详情、战报、弹窗与重试交互状态机 |
+| [tests/](tests/) | 无窗口 `unittest` 回归测试套件 |
 
-## 首波单塔选路实验
+### 评测、基准与实验脚本（`scripts/`）
 
-在项目根目录运行第一条命令，比较狙击塔放在 (4,6) 和 (4,12) 时的进攻路线。第二条命令逐个塔位测试机枪塔、狙击塔和迫击炮，结果写入新的 CSV 文件。再次导出请更换文件名。
+| 脚本 | 用途 |
+| --- | --- |
+| [scripts/balance.py](scripts/balance.py) | 固定顺序布防双地图六波基线测试（`--map {pass,citadel,all}`） |
+| [scripts/benchmark_report.py](scripts/benchmark_report.py) | 一键生成双地图四档消融基准与布防参谋对比的 Markdown、JSON 与两张纯矢量 SVG 报告 |
+| [scripts/scenario_experiment.py](scripts/scenario_experiment.py) | 多场景（`classic` / `terrain` / `full`）鲁棒性批量评测，输出中文 CSV（见 [实验说明](docs/scenario_experiment.md)） |
+| [scripts/tactics_experiment.py](scripts/tactics_experiment.py) | 成对对比关闭与开启协同战术（分兵/错峰/集结）的损血与耗时 |
+| [scripts/compare_planners.py](scripts/compare_planners.py) | 同预算比较束搜索与加入遗传优化后的单波伤害（支持 `--map`） |
+| [scripts/route_experiment.py](scripts/route_experiment.py) | 首波单塔选路实验，对比智能改道与最短路损血差 |
+| [scripts/modifier_impact.py](scripts/modifier_impact.py) | 配对关闭单个已遭遇词条，量化该词条对整局胜负与生命差的影响 |
+| [scripts/advisor_experiment.py](scripts/advisor_experiment.py) | 离线对比不建存钱、随机同价与布防参谋推荐（支持 `--map`） |
+| [scripts/evaluate.py](scripts/evaluate.py) | 无头多布局/自定义蓝图 JSON 批量评测与战报导出 |
+| [scripts/audit_report.py](scripts/audit_report.py) | 离线读取并确定性复算校验战报 JSON，输出审计摘要或单塔明细 |
+| [scripts/review_defense.py](scripts/review_defense.py) | 从战报 JSON 导出逐波拆塔实验（`--replan` 可允许 AI 重规划） |
+
+## 常用实验命令
 
 ~~~powershell
-.\.venv\Scripts\python.exe -m scripts.route_experiment
-.\.venv\Scripts\python.exe -m scripts.route_experiment --cell 4 6 --cell 4 12 --all-towers --csv reports/routes.csv
+# 双地图固定地形平衡基线
+.\.venv\Scripts\python.exe -m scripts.balance --map all
+
+# 一键消融基准与布防参谋纯矢量 SVG 报告（目录禁止已存在）
+.\.venv\Scripts\python.exe -m scripts.benchmark_report --output reports\bench --start 42 --seeds 6 --maps pass citadel --waves 1 3 5
+
+# 多场景鲁棒性评测（支持 classic / terrain / full 与 pass / citadel）
+.\.venv\Scripts\python.exe -m scripts.scenario_experiment --mode full --map pass --start-seed 1000 --count 6 --layouts 双狙 机枪 远程 --output reports\full
+
+# 协同战术、遗传规划、单塔选路与词条影响
+.\.venv\Scripts\python.exe -m scripts.tactics_experiment --seeds 15
+.\.venv\Scripts\python.exe -m scripts.compare_planners --map pass --start 5 --seeds 1
+.\.venv\Scripts\python.exe -m scripts.route_experiment --cell 4 6 --cell 4 12 --all-towers --csv reports\routes.csv
+.\.venv\Scripts\python.exe -m scripts.modifier_impact --start 1000 --seeds 25 --layouts 机枪 双狙 远程
 ~~~
 
-每次只建一座塔，AI 会重新选兵和选路。每行用同一编队再走一次最短路，损血差等于智能选路损血减去最短路损血。正值表示改道后攻城方造成更多伤害。全队步数相同只显示一个数字，步数不同时按出兵顺序列出。实验只比较首波，无法据此判断整局哪种塔更强。
-
-## 哪个词条改变了胜负
-
-运行 `python -m scripts.modifier_impact --start 1000 --seeds 25 --layouts 机枪 双狙 远程`。
-加上 `--json impact.json` 可新建逐波明细文件，已有文件不会被覆盖。
-
-每张地图先检查整套购买队列能否放下，受阻的组合单列。每次只把原局遭遇的一个词条换为常规攻势，
-沿用种子、地形、购买顺序和其他波次词条，从头打到终局。这样也能观察悬赏对后续买塔的影响。
-胜负变化指从原局到关闭后的变化，生命差按原局减关闭后计算。每次出现单独计数，
-同局可能贡献多对，未到达的波次不计入。分组胜率仅描述这些样本，不能直接用于布局排名。
+`scripts/benchmark_report.py` 会生成 `benchmark_report.md`、`benchmark_data.json`、`ablation_damage.svg` 与 `advisor_comparison.svg`；详见各脚本 `--help` 与 `docs/` 下对应文档。
 
 ## 验证与打包
 
-在已创建的虚拟环境中运行以下命令。测试使用虚拟显示驱动，不会弹出游戏窗口。
+在已创建的虚拟环境中运行以下命令（无窗口、与 CI 一致）：
 
 ~~~powershell
+$env:SDL_VIDEODRIVER="dummy"; $env:PYTHONUTF8="1"
+.\.venv\Scripts\python.exe -m ruff format --check .
+.\.venv\Scripts\python.exe -m ruff check .
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-.\.venv\Scripts\python.exe -m scripts.balance
+.\.venv\Scripts\python.exe -m scripts.balance --map all
 ~~~
 
-如果需要重新生成 Windows 试玩程序，在根目录执行以下命令，结果位于 dist/Emberhold.exe。源码变更只在重新打包后才会进入可执行文件。
+如需重新生成 Windows 试玩程序，在根目录执行以下命令，产物位于 `dist/Emberhold.exe`。项目运行时无外部动态导入或额外素材文件，音频与中文字体均由程序化合成或系统字体解析；`Emberhold.spec` 仅打包 `assets/emberhold.ico` 作为 Windows 可执行文件图标。
 
 ~~~powershell
 .\.venv\Scripts\python.exe -m pip install pyinstaller==6.22.3
@@ -124,4 +203,4 @@ python -m venv .venv
 
 ## 小组协作
 
-按功能创建分支。修改数值时请附上相同布局的前后测试结果。详见 [贡献指南](CONTRIBUTING.md)。提交和 Pull Request 的格式检查与测试配置位于 [.github/workflows/checks.yml](.github/workflows/checks.yml)。
+按功能创建分支，提交前请完成格式检查与无窗口测试。修改数值或智能体时请附上同一布局的前后逐波对照，界面改动请附实测截图。详见 [贡献指南](CONTRIBUTING.md) 与 [.github/workflows/checks.yml](.github/workflows/checks.yml)。
