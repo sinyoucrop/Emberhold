@@ -14,7 +14,6 @@ from emberhold.game import Game
 from emberhold.modifiers import roll_modifiers
 from emberhold.runner import run_match
 from emberhold.terrain import generate_map
-from scripts.balance import LAYOUTS
 
 
 class DefenseMemoryTests(unittest.TestCase):
@@ -61,12 +60,12 @@ class DefenseMemoryTests(unittest.TestCase):
         self.assertFalse(g.history)
 
     def test_runner_tie_break(self):
-        terrain = generate_map(1047)
-        mods = roll_modifiers(1047)
-        history = run_match(LAYOUTS["机枪"], terrain=terrain, seed=1047, modifiers=mods)
-        third = history[2]
-        raw = plan(third.board, 2, third.hp, terrain=terrain, modifier=mods[2], seed=1047)
-        self.assertNotEqual(third.decision.team, raw.team)
-        self.assertEqual(gates(third.decision.team), "南门")
-        self.assertEqual(gates(third.decision.rival), "中门、南门")
-        self.assertEqual([b.result.damage for b in history], [3, 6, 0, 4, 9, 4])
+        terrain = generate_map(1041)
+        mods = roll_modifiers(1041)
+        history = run_match([(1, 4, 6), (1, 4, 12)], terrain=terrain, seed=1041, modifiers=mods)
+        last = history[5]
+        raw = plan(last.board, 5, last.hp, terrain=terrain, modifier=mods[5], seed=1041)
+        self.assertNotEqual(last.decision.team, raw.team)
+        self.assertEqual(gates(last.decision.team), "中门")
+        self.assertEqual(gates(last.decision.rival), "中门、南门")
+        self.assertEqual([b.result.damage for b in history], [0, 0, 8, 9, 12, 1])

@@ -48,12 +48,12 @@ class TacticalAITests(unittest.TestCase):
 
     def test_ai_counters_mortar_defense_via_split_or_stagger(self):
         """面对纯迫击炮防线时，启用协同战术应主动分兵或错峰，打出严格高于基线的损血。"""
-        # 余烬中庭「四门火炮」第 3 波（5 座迫击炮，预算 114）形成四面群伤网。
-        board = {(x, y): k for k, x, y in CITADEL_LAYOUTS["四门火炮"][:5]}
-        base = plan(board, 2, HP, terrain=CITADEL_MAP, use_tactics=False)
-        tact = plan(board, 2, HP, terrain=CITADEL_MAP, use_tactics=True)
+        # 余烬中庭「四门火炮」第 4 波（7 座迫击炮）形成四面群伤网。
+        board = {(x, y): k for k, x, y in CITADEL_LAYOUTS["四门火炮"][:7]}
+        base = plan(board, 3, HP, terrain=CITADEL_MAP, use_tactics=False)
+        tact = plan(board, 3, HP, terrain=CITADEL_MAP, use_tactics=True)
 
-        validate(board, 2, tact.team, terrain=CITADEL_MAP)
+        validate(board, 3, tact.team, terrain=CITADEL_MAP)
         out = Field(board, terrain=CITADEL_MAP).simulate(tact.team, record=True, hp=HP)
         self.assertEqual(out.damage, tact.forecast)
         self.assertGreater(tact.forecast, base.forecast)

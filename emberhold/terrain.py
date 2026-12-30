@@ -86,6 +86,66 @@ def _shortest_path(
     return []
 
 
+def _has_vertex_disjoint_paths(
+    cells: frozenset[Cell] | set[Cell],
+    adj: dict[Cell, tuple[Cell, ...]],
+    core: Cell,
+    gates: tuple[Cell, ...],
+    min_paths: int,
+) -> bool:
+    """用拆点单位容量最大流检验炉心到入口集合是否存在至少 min_paths 条点不相交路径。
+
+    规则依据与边界条件：
+    - 除炉心本身外，每个可通行格拆为入点 (cell, 0) 与出点 (cell, 1) 并设容量 1，
+      由 Menger 定理确保结果等价于至少 min_paths 条除炉心外不共格的通路。
+    - 达到 min_paths 条增广路即提前终止，21×21 网格内单次耗时在亚毫秒级。
+    """
+    if min_paths <= 0:
+        return True
+    if core not in cells:
+        return False
+    gate_set = set(gates)
+    # 拆点残量网络：src 为炉心出点，snk 为汇点。
+    src = (core, 1)
+    snk = ("SINK", 0)
+    graph: dict[tuple[object, int], dict[tuple[object, int], int]] = {}
+
+    def add_edge(u: tuple[object, int], v: tuple[object, int]) -> None:
+        graph.setdefault(u, {})[v] = 1
+        graph.setdefault(v, {}).setdefault(u, 0)
+
+    for cell in cells:
+        if cell != core:
+            add_edge((cell, 0), (cell, 1))
+        if cell in gate_set:
+            add_edge((cell, 1), snk)
+        for neighbor in adj[cell]:
+            if neighbor in cells and neighbor != core:
+                add_edge((cell, 1), (neighbor, 0))
+
+    flow = 0
+    while flow < min_paths:
+        parent: dict[tuple[object, int], tuple[object, int] | None] = {src: None}
+        queue = deque([src])
+        while queue and snk not in parent:
+            current = queue.popleft()
+            for nxt, cap in graph.get(current, {}).items():
+                if cap > 0 and nxt not in parent:
+                    parent[nxt] = current
+                    queue.append(nxt)
+        if snk not in parent:
+            break
+        node: tuple[object, int] = snk
+        while node != src:
+            prev = parent[node]
+            assert prev is not None
+            graph[prev][node] -= 1
+            graph[node][prev] += 1
+            node = prev
+        flow += 1
+    return flow >= min_paths
+
+
 def check_connectivity(
     ground: frozenset[Cell],
     adj: dict[Cell, tuple[Cell, ...]],
@@ -93,24 +153,23 @@ def check_connectivity(
     *,
     core: Cell = CORE,
     gates: tuple[Cell, ...] = GATES,
+    min_paths: int = 2,
 ) -> tuple[bool, bool]:
     """核验障碍放置后的两项拓扑约束。
 
-    返回 `(all_gates_reachable, two_disjoint_paths)`：
+    返回 `(all_gates_reachable, enough_disjoint_paths)`：
     - `all_gates_reachable`：全部城门各自均存在通往炉心的四邻通路（防止封死单门）。
-    - `two_disjoint_paths`：炉心到入口集合存在两条除炉心外不共用格子的通路（防单点瓶颈）。
+    - `enough_disjoint_paths`：炉心到入口集合存在至少 `min_paths` 条除炉心外不共格通路。
     """
+    if type(min_paths) is not int or min_paths < 1:
+        raise ValueError(f"最小不共格通路数必须是正整数: {min_paths!r}")
     cells = ground - set(blocks)
     core_target = frozenset({core})
     all_gates = all(bool(_shortest_path(gate, core_target, cells, adj)) for gate in gates)
     if not all_gates:
         return False, False
-    gate_targets = frozenset(gates)
-    path = _shortest_path(core, gate_targets, cells, adj)
-    two_paths = bool(path) and all(
-        bool(_shortest_path(core, gate_targets, cells, adj, excluded=cell)) for cell in path
-    )
-    return True, two_paths
+    enough_paths = _has_vertex_disjoint_paths(cells, adj, core, gates, min_paths)
+    return True, enough_paths
 
 
 def build_map(
@@ -152,9 +211,11 @@ def build_map(
     rock_set = frozenset(parsed_rocks)
     ground = all_cells - rock_set
     adj = {p: tuple(sorted(q for q in ground if dist(p, q) == 1)) for p in ground}
-    all_gates, two_paths = check_connectivity(ground, adj, (), core=spec.core, gates=spec.gates)
-    if not (all_gates and two_paths):
-        raise ValueError("岩石地形未满足入口全连通与双不共格通路约束")
+    all_gates, enough_paths = check_connectivity(
+        ground, adj, (), core=spec.core, gates=spec.gates, min_paths=spec.min_disjoint_paths
+    )
+    if not (all_gates and enough_paths):
+        raise ValueError(f"岩石地形未满足入口全连通与 {spec.min_disjoint_paths} 条不共格通路约束")
 
     core_zone = core_zone_all & ground
     buildable = ground - set(spec.gates) - {spec.core} - core_zone
@@ -228,8 +289,10 @@ def generate_map(
         rock_set = frozenset(rocks)
         ground = all_cells - rock_set
         adj = {p: tuple(sorted(q for q in ground if dist(p, q) == 1)) for p in ground}
-        all_gates, two_paths = check_connectivity(ground, adj, (), core=spec.core, gates=spec.gates)
-        if not (all_gates and two_paths):
+        all_gates, enough_paths = check_connectivity(
+            ground, adj, (), core=spec.core, gates=spec.gates, min_paths=spec.min_disjoint_paths
+        )
+        if not (all_gates and enough_paths):
             continue
         distances = [len(_shortest_path(gate, core_target, ground, adj)) for gate in spec.gates]
         if all(min_steps <= step_len <= max_steps for step_len in distances):

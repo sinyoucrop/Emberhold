@@ -47,8 +47,11 @@ class CitadelMapTests(unittest.TestCase):
 
         self.assertEqual(CITADEL_SPEC.size, 21)
         self.assertEqual(CITADEL_SPEC.core, (10, 10))
+        self.assertEqual(CITADEL_SPEC.core_buffer, 3)
+        self.assertEqual(CITADEL_SPEC.min_disjoint_paths, 3)
+        self.assertEqual(CITADEL_SPEC.emp_targets, 2)
         self.assertEqual(len(CITADEL_SPEC.gates), 4)
-        self.assertEqual(len(CITADEL_MAP.core_zone), 12)
+        self.assertEqual(len(CITADEL_MAP.core_zone), 24)
         self.assertTrue(CITADEL_MAP.is_classic)
         self.assertTrue(connected(set(), terrain=CITADEL_MAP))
 
@@ -78,6 +81,21 @@ class CitadelMapTests(unittest.TestCase):
                 err = build_error(board, 999, last_cell, 3, terrain=CITADEL_MAP)
                 self.assertIn("不能封死", err)
 
+        # 3 条不共格通路校验：用路障把 3 格护域外圈（距离 4）封至只剩南北 2 个口子应被拒绝。
+        ring_dist4 = [
+            (x, y)
+            for x in range(CITADEL_SPEC.size)
+            for y in range(CITADEL_SPEC.size)
+            if dist((x, y), CITADEL_SPEC.core) == 4
+        ]
+        keep_two = {(10, 6), (10, 14)}
+        seal_cells = [c for c in ring_dist4 if c not in keep_two]
+        self.assertFalse(connected(set(seal_cells), terrain=CITADEL_MAP))
+        # 若保留 3 个口子（如北/南/东），则满足 3 条不共格通路。
+        keep_three = {(10, 6), (10, 14), (14, 10)}
+        self.assertTrue(
+            connected(set(c for c in ring_dist4 if c not in keep_three), terrain=CITADEL_MAP)
+        )
         # 路障上限 12 座：放满 12 座后拒绝第 13 座路障，但仍允许放攻击塔。
         spots = sorted(c for c in CITADEL_MAP.buildable if c[0] == 1 and 1 <= c[1] <= 19)
         board = {cell: 3 for cell in spots[: CITADEL_SPEC.max_barricades]}
@@ -113,8 +131,9 @@ class CitadelMapTests(unittest.TestCase):
         defense = analyze_defense(board, terrain=CITADEL_MAP)
         self.assertEqual(len(defense.safest_routes), 4)
         self.assertIsNotNone(defense.weakest_gate)
-        preview = preview_placement(board, (10, 7), 2, base=defense, terrain=CITADEL_MAP)
+        preview = preview_placement(board, (10, 6), 2, base=defense, terrain=CITADEL_MAP)
         self.assertIsNotNone(preview)
+        self.assertIsNone(preview_placement(board, (10, 7), 0, base=defense, terrain=CITADEL_MAP))
         self.assertIsNone(preview_placement(board, (10, 9), 0, base=defense, terrain=CITADEL_MAP))
 
         decision = plan(board, 0, HP, limit=80, terrain=CITADEL_MAP)

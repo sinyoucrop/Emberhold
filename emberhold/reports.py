@@ -23,7 +23,7 @@ from .config import (
     normalize_order,
 )
 from .modifiers import get_modifier
-from .rules import connected, price, validate
+from .rules import connected, price, valid_tower_spacing, validate
 from .simulation import Field, Result
 from .terrain import MapLayout, build_map, default_map
 
@@ -204,8 +204,12 @@ def load(path: Path | str) -> list[Battle]:
                 if barricades > spec.max_barricades:
                     raise ValueError(f"第 {wave_no} 波路障数量超过上限 {spec.max_barricades}")
             board[cell] = kind
+        if not valid_tower_spacing(board):
+            raise ValueError(f"第 {wave_no} 波防线违反攻击塔 8 邻禁贴规则")
         if not connected(set(board), terrain=terrain):
-            raise ValueError(f"第 {wave_no} 波防线未满足入口全连通与双不共格通路约束")
+            raise ValueError(
+                f"第 {wave_no} 波防线未满足入口全连通与 {spec.min_disjoint_paths} 条不共格通路约束"
+            )
         return board
 
     def parse_team(

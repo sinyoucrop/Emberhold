@@ -49,10 +49,18 @@ class WaveModifier:
             return 0
         return spec.bounty_bonus
 
+    def effective_emp_count(self, spec: MapSpec = CLASSIC_SPEC) -> int:
+        """返回本波词条在指定地图规格下受电磁干扰的攻击塔数量。"""
+        if self.emp_count <= 0:
+            return 0
+        return spec.emp_targets
+
     def summary_for(self, spec: MapSpec = CLASSIC_SPEC) -> str:
         """返回适配指定地图规格的词条说明文案。"""
         if self.bonus_income:
             return f"守住本波额外奖励 +{spec.bounty_bonus} 金币"
+        if self.emp_count > 0:
+            return f"离炉心最近的 {self.effective_emp_count(spec)} 座攻击塔开火间隔 +1"
         return self.summary
 
     def unit_cost(self, kind: int) -> int:
@@ -126,8 +134,8 @@ ALL_MODIFIERS: tuple[WaveModifier, ...] = (
     WaveModifier(
         key="bounty",
         name="余烬悬赏",
-        summary="守住本波额外奖励 +12 金币",
-        bonus_income=12,
+        summary="守住本波额外奖励 +14 金币",
+        bonus_income=14,
         min_wave=1,
     ),
 )

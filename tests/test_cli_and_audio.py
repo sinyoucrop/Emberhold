@@ -270,7 +270,9 @@ class CliAndAudioTests(unittest.TestCase):
         self.assertIn("2 名", gate_tip)
         self.assertIn("重甲×1", gate_tip)
         self.assertIn("斥候×1", gate_tip)
-        self.assertIn("186", gate_tip)  # 词条后总满血：150 + 36 = 186
+        self.assertIn(
+            str(mod.unit_health(0) + mod.unit_health(1)), gate_tip
+        )  # 词条后总满血：36 + 132 = 168
         self.assertIn("[分批待入场]", gate_tip)
 
         # 找到幽影踏上路障格的拍，确认合并建筑与敌军文案。

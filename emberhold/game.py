@@ -62,7 +62,9 @@ from .audio import SoundBank
 from .config import (
     ALL_MAP_SPECS,
     CLASSIC_SPEC,
+    HEAVY_ARMOR,
     HP,
+    MORTAR_SPLASH_RATIO,
     TOWERS,
     UNITS,
     dist,
@@ -72,7 +74,7 @@ from .defense_review import plan_wave
 from .modifiers import NONE_MODIFIER, WaveModifier, get_modifier, roll_modifiers
 from .reports import Battle, save
 from .review_panel import ReviewPanel
-from .rules import build_error, price
+from .rules import build_error, has_adjacent_attack_tower, price
 from .simulation import Field
 from .tactics import analyze_defense, preview_placement, risk_level
 from .terrain import CLASSIC_MAP, MapLayout, default_map, generate_map
@@ -810,7 +812,7 @@ class Game:
             if defense is not None
             else (
                 Field(board, terrain=self.terrain, modifier=mod).jammed_towers
-                if mod.emp_count > 0 and board
+                if mod.effective_emp_count(spec) > 0 and board
                 else frozenset()
             )
         )
@@ -836,7 +838,14 @@ class Game:
             a, b = center(p, m)
             enemy_tip = self._hover_enemy_tip(p) if not self.advisor else ""
             k = board.get(p, self.tool if self.prep else None)
-            valid = p in self.terrain.buildable and p not in board
+            spacing_blocked = (
+                self.prep
+                and p not in board
+                and k is not None
+                and k < 3
+                and has_adjacent_attack_tower(board, p)
+            )
+            valid = p in self.terrain.buildable and p not in board and not spacing_blocked
             if k is not None and k < 3 and (valid or p in board):
                 r = mod.effective_radius(TOWERS[k].radius)
                 cover = pg.Surface((tile_size, tile_size), pg.SRCALPHA)
@@ -863,10 +872,12 @@ class Game:
                     tip += f"    实战命中 {len(shots)} 次    击杀 {sum(q[-1] for q in shots)}"
                 elif k != 3:
                     tip += f"    射程 {eff_r}    伤害 {hit}    每 {eff_delay} 拍开火"
-                    if k == 2:
-                        tip += "    1格溅射"
+                    if k == 1:
+                        tip += "    破甲"
+                    elif k == 2:
+                        tip += f"    1格{round(MORTAR_SPLASH_RATIO * 100)}%溅射"
                 else:
-                    tip += "    阻挡步兵（幽影可穿行）"
+                    tip += "    可贴塔导流（幽影可穿行）"
                 if p in jammed:
                     tip += "    [电磁干扰]"
                 if enemy_tip:
@@ -881,11 +892,13 @@ class Game:
             elif p == spec.core:
                 tip = f"炉心（{spec.name}）    守住六波，生命值不能归零"
             elif p in self.terrain.core_zone:
-                tip = "炉心护域    禁建防塔与路障，防止贴核围堵"
+                tip = f"炉心护域（{spec.core_buffer} 格）    禁建防塔与路障，防止贴核围堵"
             elif p in self.terrain.rocks:
                 tip = "岩石    阻挡通行，不阻挡射击"
             elif self.prep and k is not None and k < 4:
-                if defense is not None:
+                if spacing_blocked:
+                    tip = f"{TOWERS[k].name}    攻击塔不能紧贴相邻（含斜邻），请保留间距或改用路障"
+                elif defense is not None:
                     cur_risk = defense.risk.get(p, 0.0)
                     cur_cov = defense.coverage.get(p, 0)
                     preview = self.placement_preview(p, k)
@@ -905,9 +918,10 @@ class Game:
                             f"此格 {cur_risk:.0f}/拍({cur_cov}塔)   "
                             f"新覆盖 +{preview.new_covered} 格"
                         )
+                    tower(s, a, b, k, max(10, round(15 * m.scale)))
                 else:
                     tip = f"{TOWERS[k].name}    花费 {TOWERS[k].cost} 金币    左键放置    右键取消"
-                tower(s, a, b, k, max(10, round(15 * m.scale)))
+                    tower(s, a, b, k, max(10, round(15 * m.scale)))
             elif defense is not None and p in defense.risk:
                 cur_risk = defense.risk[p]
                 cur_cov = defense.coverage[p]
@@ -1155,9 +1169,11 @@ class Game:
             txt(s, name, 833, y + 21, 18, c, True)
             txt(s, f"[ {k + 1} ]", 913, y + 21, 13, MUTED)
             if k == 3:
-                info = f"限 {barricades_used}/{spec.max_barricades} 座 · 阻挡步兵（幽影可穿）"
+                info = f"限 {barricades_used}/{spec.max_barricades} 座 · 可贴塔导流（幽影可穿）"
             elif k == 2:
-                info = f"射程 {mod.effective_radius(r)}   伤害 {hit}   1格溅射 · {delay}拍"
+                info = f"射程 {mod.effective_radius(r)}   伤害 {hit}   {round(MORTAR_SPLASH_RATIO * 100)}%溅射 · {delay}拍"
+            elif k == 1:
+                info = f"射程 {mod.effective_radius(r)}   伤害 {hit}   破甲 · {delay}拍"
             else:
                 info = f"射程 {mod.effective_radius(r)}   伤害 {hit}   每 {delay} 拍开火"
             txt(s, info, 833, y + 47, 14, MUTED, maxw=310)
@@ -1222,6 +1238,8 @@ class Game:
             txt(s, name, x + 23, 649, 15, MUTED if locked else INK, True)
             if locked:
                 sub = "第 3 波解锁"
+            elif i == 1:
+                sub = f"-{damage}生命 · {HEAVY_ARMOR}护甲"
             elif i == 2:
                 sub = f"-{damage}生命 · 穿路障"
             else:
@@ -1750,7 +1768,7 @@ class Game:
                 ),
                 (
                     "防堵规则",
-                    f"炉心 2 格护域禁建；{len(spec.gates)} 座城门全须可达且留两条不共格通路；路障上限 {spec.max_barricades} 座。",
+                    f"炉心 {spec.core_buffer} 格护域禁建；留 {spec.min_disjoint_paths} 条不共格通路；攻击塔 8 邻禁贴（路障除外）。",
                 ),
                 (
                     "双地图",
@@ -1758,7 +1776,7 @@ class Game:
                 ),
                 (
                     "建筑与溅射",
-                    "1–4 建造，5 出售，Z 撤销，B 参谋，H/R 态势；迫击炮 1 格 50% 溅射。",
+                    f"1–4 建塔，5 出售，Z 撤销，B 参谋，H/R 态势；狙击破甲，炮 {round(MORTAR_SPLASH_RATIO * 100)}% 溅射。",
                 ),
                 (
                     "攻城决策",
@@ -1783,7 +1801,11 @@ class Game:
                 txt(s, f"{name}      造价 {cost}      生命 {hp}      突破伤害 {dmg}", 306, y, 16)
                 txt(
                     s,
-                    ["每拍 1 格", "偶数拍走 1 格", "每拍 2 格 · 第 3 波解锁 · 可穿路障"][j],
+                    [
+                        "每拍 1 格",
+                        f"偶数拍走 1 格 · {HEAVY_ARMOR} 点护甲",
+                        "每拍 2 格 · 第 3 波解锁 · 可穿路障",
+                    ][j],
                     708,
                     y,
                     15,
@@ -1794,7 +1816,7 @@ class Game:
             txt(s, "实战提示", 266, 640, 16, GOLD, True)
             txt(
                 s,
-                "留意本波词条提前调防：迫击炮克集群，狙击补远射，幽影无视路障请用火力拦截。",
+                "留意本波词条提前调防：机枪清脆皮，狙击破重甲，迫击炮压集群，路障衔接导流。",
                 266,
                 672,
                 15,

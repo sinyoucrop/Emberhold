@@ -19,7 +19,7 @@ class ModifierImpactTests(unittest.TestCase):
         self.assertEqual(compare(1000, "空地", 16)[0], rows)
 
     def test_bounty_carries_forward(self):
-        rows, _ = compare(1014, "机枪")
+        rows, _ = compare(1026, "双狙")
         row = next(r for r in rows if r.modifier == "bounty")
         self.assertEqual(row.original[: row.wave], row.without[: row.wave])
         self.assertLess(sum(row.original), sum(row.without))

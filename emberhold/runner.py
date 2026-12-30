@@ -11,7 +11,7 @@ from .config import HP, TOWERS, Board, Cell
 from .defense_memory import prefer_less_covered
 from .modifiers import NONE_MODIFIER, WaveModifier
 from .reports import Battle, save
-from .rules import build_error, connected
+from .rules import build_error, connected, has_adjacent_attack_tower
 from .simulation import Field
 from .stats import MatchSummary, summarize_match
 from .terrain import CLASSIC_MAP, MapLayout
@@ -207,18 +207,23 @@ def random_layout(
     candidates = sorted(terrain.buildable)
     rng.shuffle(candidates)
 
-    placed: set[Cell] = set()
+    placed: Board = {}
     steps: list[BuildStep] = []
     barricades = 0
     for cell in candidates:
         if len(steps) >= count_val:
             break
-        if connected(placed | {cell}, terrain=terrain):
-            placed.add(cell)
+        if allow_barricade and barricades < terrain.spec.max_barricades:
+            kind = rng.randrange(len(TOWERS))
+        else:
+            kind = rng.randrange(len(TOWERS) - 1)
+        if kind != 3 and has_adjacent_attack_tower(placed, cell):
             if allow_barricade and barricades < terrain.spec.max_barricades:
-                kind = rng.randrange(len(TOWERS))
+                kind = 3
             else:
-                kind = rng.randrange(len(TOWERS) - 1)
+                continue
+        if connected(set(placed) | {cell}, terrain=terrain):
+            placed[cell] = kind
             if kind == 3:
                 barricades += 1
             steps.append((kind, cell[0], cell[1]))

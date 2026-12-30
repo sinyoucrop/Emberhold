@@ -97,12 +97,13 @@ class PlacementTests(unittest.TestCase):
     def test_purchase_does_not_modify_input(self):
         board = {(4, 6): 1}
         builds = (Placement((4, 12), 1), Placement((7, 7), 0))
-        updated, left = preview_purchase(board, 86, builds, CLASSIC_MAP)
+        cost = sum(item.cost for item in builds)
+        updated, left = preview_purchase(board, cost, builds, CLASSIC_MAP)
         self.assertEqual(board, {(4, 6): 1})
         self.assertEqual(left, 0)
         self.assertEqual(updated, {(4, 6): 1, (4, 12): 1, (7, 7): 0})
         with self.assertRaisesRegex(ValueError, "金币不足"):
-            preview_purchase(board, 85, builds, CLASSIC_MAP)
+            preview_purchase(board, cost - 1, builds, CLASSIC_MAP)
         self.assertEqual(board, {(4, 6): 1})
 
     def test_combination_cannot_close_a_gate(self):

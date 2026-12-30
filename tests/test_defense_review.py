@@ -45,13 +45,13 @@ class ReviewTests(unittest.TestCase):
         self.review = DefenseReview(self.history, 0, self.game.terrain)
 
     def test_real_first_wave_and_independent_removals(self):
-        self.assertEqual(self.review.actual.damage, 0)
+        self.assertEqual(self.review.actual.damage, 3)
         self.assertEqual([item.cell for item in self.review.rows], [(4, 8), (5, 6)])
+        self.assertEqual([item.delta for item in self.review.rows], [3, 0])
         for item in self.review.rows:
-            self.assertEqual(item.delta, 3)
             self.assertEqual(item.fixed.team, self.history[0].decision.team)
-            self.assertEqual(item.fixed.leaks, 1)
-        self.assertEqual(self.review.replan((4, 8)).damage, 7)
+            self.assertEqual(item.fixed.leaks, item.fixed.damage // 3)
+        self.assertEqual(self.review.replan((4, 8)).damage, 9)
         self.assertEqual(self.history, self.game.history)
 
     def test_only_prior_waves_are_visible(self):
@@ -161,7 +161,7 @@ class ExportTests(unittest.TestCase):
         save_csv(self.csv, rows)
         with self.csv.open(encoding="utf-8-sig", newline="") as stream:
             data = list(csv.DictReader(stream))
-        self.assertEqual(data[0]["实战损血"], "0")
+        self.assertEqual(data[0]["实战损血"], "3")
         self.assertEqual(data[0]["重算损血"], "")
         self.assertEqual(data[0]["建筑"], "狙击塔")
         before = self.csv.read_bytes()
@@ -174,7 +174,7 @@ class ExportTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             main(args)
         self.assertIn("共 2 次", out.getvalue())
-        self.assertIn("实战 0  移除后原指令 3  重算 7", out.getvalue())
+        self.assertIn("实战 3  移除后原指令 6  重算 9", out.getvalue())
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             main(args)
         self.assertEqual(error.exception.code, 2)
@@ -182,7 +182,7 @@ class ExportTests(unittest.TestCase):
     def test_other_map_and_barricade(self):
         game = Game(map_key="citadel", seed=42)
         game.tool = 3
-        game.edit((9, 8))
+        game.edit((10, 6))
         game.launch()
         path = save(game.history, self.root)
         rows = analyze(path, replan=True)
