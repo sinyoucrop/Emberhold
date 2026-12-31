@@ -13,7 +13,20 @@ SHOT_COOLDOWN_SEC = 0.045
 IMPACT_COOLDOWN_SEC = 0.06
 SHOT_EVENTS = frozenset({"shot_mg", "shot_sniper", "shot_mortar"})
 IMPACT_EVENTS = frozenset({"kill", "kill_shadow", "kill_multi", "armor_hit", "pierce_hit"})
-SOUND_EVENTS = (
+FIELD_EVENTS = (
+    "wind",
+    "crow",
+    "lava",
+    "steam",
+    "spinup",
+    "casing",
+    "charge",
+    "falling",
+    "stomp",
+    "medal",
+    "cheer",
+)
+SOUND_EVENTS = FIELD_EVENTS + (
     "build",
     "sell",
     "shot_mg",
@@ -32,6 +45,15 @@ SOUND_EVENTS = (
     "kill_multi",
     "armor_hit",
     "pierce_hit",
+    "rally_horn",
+    "phase_shift",
+    "alarm",
+    "mint",
+    "stone_step",
+    "furnace_vent",
+    "moat",
+    "pointer",
+    "reload",
 )
 
 
@@ -165,7 +187,56 @@ def synthesize_pcm(event: str, sample_rate: int = DEFAULT_SAMPLE_RATE, channels:
     """
     if channels not in (1, 2):
         raise ValueError(f"不支持的声道数: {channels!r}")
-    if event == "build":
+    if event in FIELD_EVENTS:
+        from .field_sounds import _render
+
+        samples = _render(sample_rate)[event]
+    elif event == "rally_horn":
+        samples = _mix_layers(
+            _tone_samples(
+                ((146, 147), (147, 220), (220, 220)), 0.42, sample_rate, volume=0.14, harmonic=0.32
+            ),
+            _tone_samples(((293, 294), (294, 440), (440, 440)), 0.42, sample_rate, volume=0.07),
+        )
+    elif event == "phase_shift":
+        samples = _mix_layers(
+            _tone_samples(((760, 256), (256, 1130)), 0.21, sample_rate, volume=0.07),
+            _noise_samples(0.24, sample_rate, smooth=4, volume=0.13),
+        )
+    elif event == "alarm":
+        samples = _mix_layers(
+            *(
+                _tone_samples(((f, f),), 0.64, sample_rate, volume=0.075, decay=4)
+                for f in (330, 496, 831)
+            )
+        )
+    elif event == "mint":
+        samples = _tone_samples(
+            ((1175, 1175), (1568, 1568), (2349, 2349)), 0.16, sample_rate, volume=0.105, decay=2
+        )
+    elif event == "stone_step":
+        samples = _mix_layers(
+            _tone_samples(((94, 42),), 0.12, sample_rate, volume=0.095),
+            _noise_samples(0.09, sample_rate, smooth=6, volume=0.14),
+        )
+    elif event == "furnace_vent":
+        samples = _mix_layers(
+            _tone_samples(((83, 64),), 0.56, sample_rate, volume=0.038),
+            _noise_samples(0.62, sample_rate, smooth=5, volume=0.064, decay=3),
+        )
+    elif event == "moat":
+        samples = _mix_layers(
+            _noise_samples(0.72, sample_rate, smooth=13, volume=0.09, decay=2),
+            _tone_samples(((536, 835), (620, 1130)), 0.15, sample_rate, volume=0.018),
+        )
+    elif event == "pointer":
+        samples = _tone_samples(((785, 614),), 0.038, sample_rate, volume=0.046)
+    elif event == "reload":
+        samples = _mix_layers(
+            _noise_samples(0.08, sample_rate, volume=0.12),
+            _tone_samples(((970, 519),), 0.085, sample_rate, volume=0.07),
+        )
+    elif event == "build":
         samples = _tone_samples(
             ((523.25, 523.25), (783.99, 783.99)),
             0.10,

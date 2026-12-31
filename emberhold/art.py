@@ -1,36 +1,46 @@
-"""地图与图标的绘制函数。坐标均基于 1200×808 的逻辑画布，窗口缩放由入口处理。"""
+"""地图与图标的绘制函数。坐标均基于 1280×800 的逻辑画布与统一 32px 格网，窗口缩放由入口处理。"""
 
 import math
 import os
 import random
+from collections import deque
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
 import pygame as pg
 
+from . import sprites
 from .config import CLASSIC_SPEC, Cell, MapSpec, N
+from .layout import (
+    CANVAS_H,
+    CANVAS_W,
+    CELL_SIZE,
+    MAP_PANEL,
+    MAP_SLOT_X,
+    MAP_SLOT_Y,
+    MAP_SPAN,
+)
 from .terrain import CLASSIC_MAP, MapLayout
 
-# 防御建筑和敌军颜色的顺序分别对应配置表中的建筑编号与兵种编号。
-BG = "#0c141e"
-PANEL = "#141f2d"
-EDGE = "#2a3d4d"
-INK = "#edf5f6"
-MUTED = "#99afc0"
-TEAL = "#59e2c4"
-CYAN = "#74caff"
-GOLD = "#ffc677"
+# 三轨昼灰余烬 × 熔金炉火主题色板（保留全部既有常量名供界面与测试兼容）。
+BG = "#141821"
+PANEL = "#1d222d"
+EDGE = "#464f62"
+INK = "#f2ede4"
+MUTED = "#bdc7d5"
+TEAL = "#5cd6c0"
+CYAN = "#6ed6ff"
+GOLD = "#ffb347"
 ORANGE = "#ff855c"
-RED = "#ff707a"
+RED = "#e8545f"
 VIOLET = "#b49bff"
-COLORS = [TEAL, CYAN, GOLD, "#b3bfce"]
-ENEMY = [ORANGE, RED, VIOLET]
-HEAT_COLORS = ("#3b5368", TEAL, GOLD, ORANGE, "#ff5c72")
-W, H = 1200, 808
-# X、Y 是 16×16 经典地图左上角的像素偏移，S 是默认单格边长，地图槽固定为 640×640。
-X, Y, S = 64, 106, 40
-MAP_SPAN = S * N
+COLORS = ["#e6b35a", CYAN, GOLD, "#9ca8ba"]
+ENEMY = ["#ff6b4a", "#e04856", VIOLET]
+HEAT_COLORS = ("#3e495c", TEAL, GOLD, ORANGE, "#e8545f")
+W, H = CANVAS_W, CANVAS_H
+# 棋盘槽固定 672×672（21×32）：余烬中庭满铺零留白，灰壁关隘 16×16 四周留 80px 城垛护城河。
+X, Y, S = MAP_SLOT_X, MAP_SLOT_Y, CELL_SIZE
 
 
 class GridMetrics(NamedTuple):
@@ -48,14 +58,14 @@ class GridMetrics(NamedTuple):
 
     @property
     def scale(self) -> float:
-        """相对 16×16 经典单格（40px）的等比缩放系数。"""
+        """相对统一 32px 标准单格的等比缩放系数（16×16 与 21×21 均为 1.0）。"""
         return self.cell / S
 
 
 @lru_cache(16)
 def grid_metrics(size: int = N) -> GridMetrics:
-    """将任意边长棋盘居中适配到 640×640 地图槽内，16×16 与既有坐标逐像素一致。"""
-    cell = MAP_SPAN // size
+    """16×16 与 21×21 统一采用 32px 整倍格长并居中放入 672×672 槽位，避免混杂像素缩放。"""
+    cell = CELL_SIZE if size <= MAP_SPAN // CELL_SIZE else max(1, MAP_SPAN // size)
     span = cell * size
     margin = (MAP_SPAN - span) // 2
     return GridMetrics(size=size, x=X + margin, y=Y + margin, cell=cell)
@@ -110,25 +120,33 @@ def dot(s, c, p, r, b=0):
 
 @lru_cache(None)
 def font(size, bold):
-    """按字号与字重缓存字体，依次尝试可显示中文的系统字体。"""
+    """按字号与字重缓存字体；macOS 粗体优先使用原生 STHeiti Medium，避免 PingFang 伪粗发虚。"""
     win = Path(os.getenv("WINDIR", "C:/Windows")) / "Fonts"
     mac = Path("/System/Library/Fonts")
+    mac_candidates = (
+        (
+            mac / "STHeiti Medium.ttc",
+            mac / "PingFang.ttc",
+            mac / "Hiragino Sans GB.ttc",
+        )
+        if bold
+        else (
+            mac / "Hiragino Sans GB.ttc",
+            mac / "PingFang.ttc",
+            mac / "STHeiti Light.ttc",
+            mac / "STHeiti Medium.ttc",
+        )
+    )
     candidates = (
         win / ("msyhbd.ttc" if bold else "msyh.ttc"),
         win / "simhei.ttf",
         win / "simsun.ttc",
-        mac / "PingFang.ttc",
-        mac / ("STHeiti Medium.ttc" if bold else "Hiragino Sans GB.ttc"),
-        mac / "STHeiti Medium.ttc",
-        mac / "Hiragino Sans GB.ttc",
+        *mac_candidates,
     )
     for path in candidates:
         if path.exists():
-            face = pg.font.Font(path, size)
-            if path.parent == mac and bold and path.name != "STHeiti Medium.ttc":
-                face.set_bold(True)
-            return face
-    return pg.font.SysFont("microsoftyahei,notosanscjk,wenquanyizenhei,pingfangsc", size, bold)
+            return pg.font.Font(path, size)
+    return pg.font.SysFont("microsoftyahei,notosanscjk,wenquanyizenhei,hiraginosansgb", size, bold)
 
 
 @lru_cache(650)
@@ -159,11 +177,11 @@ def truncate_text(text: str, size: int, bold: bool = False, maxw: int = 0) -> st
     return s[:lo].rstrip() + ell
 
 
-def txt(s, a, x, y, n=16, c=INK, b=False, anchor="left", maxw=None, ellipsis=False):
-    """纵向居中绘制文字。超出可用宽度时可选省略号截断（ellipsis=True）或横向压缩。"""
+def txt(s, a, x, y, n=16, c=INK, b=False, anchor="left", maxw=None, ellipsis=True):
+    """纵向居中绘制文字。超出可用宽度时默认使用省略号截断，避免横向压扁模糊。"""
     text = truncate_text(str(a), n, b, maxw) if (ellipsis and maxw) else str(a)
     m = label(text, n, c, b)
-    if maxw and m.get_width() > maxw:
+    if not ellipsis and maxw and m.get_width() > maxw:
         m = pg.transform.smoothscale(m, (maxw, m.get_height()))
     s.blit(m, m.get_rect(**{"mid" + anchor if anchor != "center" else "center": (x, y)}))
 
@@ -184,25 +202,41 @@ def glow(s, x, y, r, c, alpha=110):
 
 @lru_cache(48)
 def heat_tile(level, show_blindspot=True, cell_size=S):
-    """生成并缓存火力热力图单格贴图。level=0 为盲区提示，1–4 对应由低到高火力档位。"""
-    size = cell_size - 1
+    """轻量石缝描边/斜纹火力热力单格贴图（填充 α ≤ 25%），确保岩石与虚线路径锐利清晰。"""
+    size = max(4, cell_size - 1)
     tile = pg.Surface((size, size), pg.SRCALPHA)
-    rad = max(2, round(4 * cell_size / S))
+    rad = max(2, round(3 * cell_size / S))
     if level == 0:
         if show_blindspot:
-            rect(tile, (255, 112, 122, 16), (0, 0, size, size), rad)
-            p1 = round(9 * cell_size / S)
-            p2 = round(29 * cell_size / S)
-            p3 = round(16 * cell_size / S)
-            p4 = round(32 * cell_size / S)
-            ln(tile, (153, 175, 192, 42), (p1, p2), (p2, p1), 1)
-            ln(tile, (153, 175, 192, 28), (p3, p4), (p4, p3), 1)
+            rect(tile, (232, 84, 95, 14), (0, 0, size, size), rad)
+            p1 = round(7 * cell_size / S)
+            p2 = round(23 * cell_size / S)
+            p3 = round(14 * cell_size / S)
+            p4 = round(26 * cell_size / S)
+            ln(tile, (167, 177, 194, 34), (p1, p2), (p2, p1), 1)
+            ln(tile, (167, 177, 194, 24), (p3, p4), (p4, p3), 1)
         return tile
-    alphas = (0, 56, 76, 98, 126)
-    borders = (0, 84, 110, 138, 170)
+    alphas = (0, 24, 36, 48, 62)
+    borders = (0, 74, 94, 118, 144)
     rgb = pg.Color(HEAT_COLORS[level])[:3]
-    rect(tile, (*rgb, alphas[level]), (0, 0, size, size), rad)
+    rect(tile, (*rgb, alphas[level]), (1, 1, size - 2, size - 2), rad)
     rect(tile, (*rgb, borders[level]), (0, 0, size, size), rad, 1)
+    # 等高角标 + 高火力石缝斜纹，提升色盲辨识与战术可读性。
+    arm = max(3, round(5 * cell_size / S))
+    corner_a = min(190, borders[level] + 30)
+    ln(tile, (*rgb, corner_a), (0, 0), (arm, 0), 1)
+    ln(tile, (*rgb, corner_a), (0, 0), (0, arm), 1)
+    ln(tile, (*rgb, corner_a), (size - 1, 0), (size - 1 - arm, 0), 1)
+    ln(tile, (*rgb, corner_a), (size - 1, 0), (size - 1, arm), 1)
+    ln(tile, (*rgb, corner_a), (0, size - 1), (arm, size - 1), 1)
+    ln(tile, (*rgb, corner_a), (0, size - 1), (0, size - 1 - arm), 1)
+    ln(tile, (*rgb, corner_a), (size - 1, size - 1), (size - 1 - arm, size - 1), 1)
+    ln(tile, (*rgb, corner_a), (size - 1, size - 1), (size - 1, size - 1 - arm), 1)
+    if level >= 3:
+        step = max(7, round(10 * cell_size / S))
+        hatch_a = 42 if level == 3 else 62
+        for off in range(-size, size * 2, step):
+            ln(tile, (*rgb, hatch_a), (off, size - 2), (off + size - 4, 2), 1)
     return tile
 
 
@@ -221,7 +255,7 @@ def dashed_route(s, path, color, highlight=False, metrics: GridMetrics | None = 
         for start, end in ((0.14, 0.44), (0.58, 0.88)):
             p1 = (round(ax + dx * start), round(ay + dy * start))
             p2 = (round(ax + dx * end), round(ay + dy * end))
-            ln(s, "#0c141e", p1, p2, width + 2)
+            ln(s, BG, p1, p2, width + 2)
             ln(s, color, p1, p2, width)
         if idx % 3 == 1:
             ux, uy = dx // step_px, dy // step_px
@@ -302,25 +336,39 @@ def _orient(pts, direction: str):
     return pts
 
 
+def _scale_pixel_surf(surf: pg.Surface, scale: float) -> pg.Surface:
+    """对像素贴图执行最近邻缩放，保持 1.0× 原生锐度与整数像素边缘。"""
+    if abs(scale - 1.0) <= 0.03:
+        return surf
+    tw = max(1, round(surf.get_width() * scale))
+    th = max(1, round(surf.get_height() * scale))
+    return pg.transform.scale(surf, (tw, th))
+
+
 def portal(s, x, y, n, *, direction: str = "right", r: int = 20):
-    """绘制指向战场内侧的入口箭头，支持四面任意入口朝向与格长缩放。"""
+    """绘制指向战场内侧的入口门限与流火箭头；可用 Forge 瓦片时融合石雕法阵底座。"""
+    if sprites.forge_available() and r >= 13:
+        pad = sprites.tile("portal_floor")
+        if pad is not None:
+            px_scale = max(0.5, (r * 1.6) / max(1, pad.get_width()))
+            tile_surf = _scale_pixel_surf(pad, px_scale)
+            s.blit(tile_surf, tile_surf.get_rect(center=(round(x), round(y))))
     a, _ = art(s, x, y, r)
-    a("#603932", *_orient(((-18, -17), (5, -17), (18, 0), (5, 17), (-18, 17)), direction))
-    a("#361f28", *_orient(((-15, -14), (4, -14), (15, 0), (4, 14), (-15, 14)), direction))
-    a(ORANGE, *_orient(((-16, -16), (-12, -16), (-12, 16), (-16, 16)), direction))
+    a("#4d2a26", *_orient(((-17, -16), (4, -16), (17, 0), (4, 16), (-17, 16)), direction))
+    a("#26161f", *_orient(((-14, -13), (3, -13), (14, 0), (3, 13), (-14, 13)), direction))
+    a(ORANGE, *_orient(((-15, -15), (-11, -15), (-11, 15), (-15, 15)), direction))
     a(
-        ORANGE,
-        *_orient(((-5, -10), (1, -10), (10, 0), (1, 10), (-5, 10), (4, 0)), direction),
+        GOLD,
+        *_orient(((-5, -9), (1, -9), (10, 0), (1, 9), (-5, 9), (4, 0)), direction),
     )
     a(
-        "#ffca8c",
-        *_orient(((-10, -6), (-6, -6), (-1, 0), (-6, 6), (-10, 6), (-5, 0)), direction),
+        "#fff0c8",
+        *_orient(((-10, -5), (-6, -5), (-1, 0), (-6, 5), (-10, 5), (-5, 0)), direction),
     )
 
 
 def core(s, x, y, r: int = 20, *, hp_ratio: float = 1.0, pulse: float = 0.0):
-    """在炉心格绘制多面晶体与外侧护甲；低血量时平滑转入琥珀/猩红警戒色。"""
-    a, o = art(s, x, y, r)
+    """绘制锻造炉心祭坛、动态炉火与单一青白核心眼；低血量时平滑转入琥珀/猩红警戒态。"""
     ratio = max(0.0, min(1.0, float(hp_ratio)))
     if ratio <= 0.34:
         outer, mid, bright, hi = "#5c1b29", RED, "#ff9ea6", "#fff0f2"
@@ -330,12 +378,20 @@ def core(s, x, y, r: int = 20, *, hp_ratio: float = 1.0, pulse: float = 0.0):
         plate_hi, plate_lo = "#d9a45b", "#8a5a26"
     else:
         outer, mid, bright, hi = "#164557", TEAL, "#b6fff0", "#ecfffa"
-        plate_hi, plate_lo = "#67c4c6", "#2e8c94"
+        plate_hi, plate_lo = "#72d1c4", "#2e7f88"
 
     if ratio <= 0.45:
-        ring_r = max(10, round(r * (1.12 + 0.14 * math.sin(pulse * math.tau))))
+        ring_r = max(10, round(r * (1.16 + 0.14 * math.sin(pulse * math.tau))))
         dot(s, mid, (round(x), round(y)), ring_r, 2)
 
+    if r >= 14:
+        from .scenery import furnace
+
+        glow(s, x, y - 6, round(1.9 * r), GOLD if ratio > 0.5 else RED, 78 if ratio else 0)
+        furnace(s, x, y, r, ratio, pulse)
+        return
+
+    a, o = art(s, x, y, r)
     a(
         outer,
         (-18, -14),
@@ -377,49 +433,59 @@ def tower(
     aim_angle: float | None = None,
     recoil: float = 0.0,
     flash: float = 0.0,
+    tier: int = 1,
+    phase: float = 0.0,
+    links: int = 0,
 ):
-    """四类建筑：深色高对比底座 + 鲜明炮塔剪影，支持可选瞄准朝向、后坐力与枪口闪光。"""
-    a, o = art(s, x, y, r)
-    c = COLORS[k]
+    """四类锻造防御塔：优先使用 Foozle 分层底座与旋转武器，缺失资产时平滑回退矢量剪影。"""
     kick = -max(0.0, min(1.0, float(recoil))) * 4.2
     fl = max(0.0, min(1.0, float(flash)))
+    eff_tier = max(1, min(3, int(tier)))
 
-    # 公共重型底座 + 金属高光沿边
-    a("#07101b", (-18, -6), (-8, -15), (8, -15), (18, -6), (18, 10), (8, 17), (-8, 17), (-18, 10))
-    a("#466075", (-15, -5), (-6, -12), (7, -12), (15, -5), (15, 7), (6, 14), (-6, 14), (-15, 7))
-    a("#6d8ba1", (-14, -5), (-6, -12), (7, -12), (14, -5), (6, -9), (-6, -9))
-    a("#162735", (-13, -4), (0, -11), (13, -4), (13, 4), (0, 10), (-13, 4))
+    if sprites.forge_available():
+        from .gunworks import machinery
+
+        muzzle = machinery(s, x, y, k, r, aim_angle, recoil, fl, eff_tier, phase, links)
+        if muzzle:
+            glow(s, *map(round, muzzle), max(6, round(r * 0.68)), COLORS[k], int(128 * fl))
+        return
+
+    a, o = art(s, x, y, r)
+    c = COLORS[k]
+
+    # 矢量回退造型：深色重铁底座 + 鲜明炮塔剪影
+    a("#0d1017", (-18, -6), (-8, -15), (8, -15), (18, -6), (18, 10), (8, 17), (-8, 17), (-18, 10))
+    a("#444d61", (-15, -5), (-6, -12), (7, -12), (15, -5), (15, 7), (6, 14), (-6, 14), (-15, 7))
+    a("#6d778e", (-14, -5), (-6, -12), (7, -12), (14, -5), (6, -9), (-6, -9))
+    a("#1c202a", (-13, -4), (0, -11), (13, -4), (13, 4), (0, 10), (-13, 4))
 
     if k == 3:
         for i in (-10, 0, 10):
-            a("#556d7f", (i - 4, -8), (i + 4, -12), (i + 4, 8), (i - 4, 12))
-            a("#cbe0e6", (i - 4, -8), (i + 4, -12), (i + 4, -7), (i - 4, -3))
-            a("#f2b45a", (i - 4, 3), (i + 4, -1), (i + 4, 4), (i - 4, 8))
+            a("#576178", (i - 4, -8), (i + 4, -12), (i + 4, 8), (i - 4, 12))
+            a("#d8dde6", (i - 4, -8), (i + 4, -12), (i + 4, -7), (i - 4, -3))
+            a(GOLD, (i - 4, 3), (i + 4, -1), (i + 4, 4), (i - 4, 8))
         return
 
     o(c, 0, 0, 10)
-    o("#101d2d", 0, 0, 7)
+    o("#141821", 0, 0, 7)
 
-    # 默认朝向保持经典 3/4 视角，若传入 aim_angle 则实时转向目标并附带后坐力。
     default_angles = {0: -2.45, 1: -2.35, 2: -2.2}
     ang = default_angles.get(k, -2.4) if aim_angle is None else float(aim_angle)
 
     if k == 0:
-        # 机枪塔：紧凑双管连射炮管 + 青色能量芯
         for dy in (-4.2, 4.2):
             barrel = _rot_pts(((2, dy - 2), (18, dy - 1.6), (18, dy + 1.6), (2, dy + 2)), ang, kick)
             edge = _rot_pts(
                 ((4, dy - 1.4), (17, dy - 1.1), (17, dy - 0.1), (4, dy - 0.2)), ang, kick
             )
             a(c, *barrel)
-            a("#ccfff3", *edge)
+            a("#fff0cc", *edge)
         o(c, 0, 0, 5)
-        o("#d9fff6", 0, 0, 3)
+        o("#fff3d4", 0, 0, 3)
         if fl > 0.05:
             mx, my = _rot_pts(((20, 0),), ang, kick)[0]
             o("#fff3c4", mx, my, 4 + fl * 4)
     elif k == 1:
-        # 狙击塔：超长电磁轨炮 + 冰蓝能量导管
         rail = _rot_pts(((-6, -3.4), (21, -2.0), (21, 2.0), (-6, 3.4)), ang, kick)
         core_line = _rot_pts(((0, -1.0), (20, -0.7), (20, 0.7), (0, 1.0)), ang, kick)
         breech = _rot_pts(((-8, -5), (3, -5), (5, 0), (3, 5), (-8, 5)), ang, kick)
@@ -431,7 +497,6 @@ def tower(
             mx, my = _rot_pts(((22, 0),), ang, kick)[0]
             o("#e8fcff", mx, my, 4 + fl * 5)
     elif k == 2:
-        # 迫击炮：厚重金色仰角臼炮 + 炽热炮口核心
         tube = _rot_pts(((-7, -7), (12, -5.5), (12, 5.5), (-7, 7)), ang, kick * 0.85)
         trim = _rot_pts(((4, -6), (11, -5.2), (11, 5.2), (4, 6)), ang, kick * 0.85)
         a("#b86836", *tube)
@@ -455,58 +520,55 @@ def enemy(
     hop: float = 0.0,
     facing: float = 1.0,
     ground_shadow: bool = False,
+    elite: bool = False,
+    variant: int = 0,
+    health_ratio: float = 1.0,
+    phasing: bool = False,
 ):
-    """用高对比剪影区分三类敌军（斥候镖形 / 重甲盾块 / 幽影双翼幻影），支持受击闪白、行军颠簸与朝向翻转。"""
+    """分层像素小队。保留兵种剪影，先锋以冠饰区分，受创重甲显示盾面裂纹。"""
     fl = max(0.0, min(1.0, float(hit_flash)))
     hop_px = max(0.0, float(hop))
-    flip = -1.0 if facing < 0.0 else 1.0
+    flip_x = facing < 0.0
     draw_y = y - hop_px
 
     if ground_shadow:
         sh_scale = max(0.62, 1.0 - hop_px / max(10.0, r * 1.35))
-        sw = max(8, round(r * 1.48 * sh_scale))
-        sh = max(4, round(r * 0.56 * sh_scale))
-        sh_surf = pg.Surface((sw + 2, sh + 2), pg.SRCALPHA)
-        sh_alpha = int(128 * sh_scale)
-        pg.draw.ellipse(sh_surf, (6, 12, 20, sh_alpha), (1, 1, sw, sh))
-        s.blit(sh_surf, (round(x - sw / 2) - 1, round(y + r * 0.44 - sh / 2) - 1))
+        sw = max(8, round(r * (1.72 if elite else 1.48) * sh_scale))
+        sh_h = max(4, round(r * 0.56 * sh_scale))
+        sh_alpha = int(118 * sh_scale)
+        sh_surf = sprites.ground_shadow(sw, sh_h, sh_alpha)
+        s.blit(sh_surf, sh_surf.get_rect(center=(round(x), round(y + r * 0.44))))
 
-    c = ENEMY[k]
-    if k == 2:
-        # 幽影专属冷紫灵能外光晕，让玩家一眼辨认穿障高速单位
-        aura_r = max(10, round(r * (1.28 + 0.1 * math.sin(phase * math.tau))))
-        glow(s, round(x), round(draw_y), aura_r, VIOLET, 88 if fl < 0.1 else 160)
-
-    def _pt(px: float, py: float) -> tuple[int, int]:
-        return round(x + px * flip * r / 20), round(draw_y + py * r / 20)
-
-    def a(col, *pts):
-        poly(s, col, [_pt(*pt) for pt in pts])
-
-    def o(col, px: float, py: float, rad: float):
-        dot(s, col, _pt(px, py), max(1, round(rad * r / 20)))
-
-    o("#0c121d", 0, 2, 16)
-    if k == 0:
-        a("#a8432b", (-15, -14), (18, 0), (-15, 14), (-7, 0))
-        a(c, (-13, -12), (16, 0), (-13, 12), (-6, 0))
-        a("#ffe0a6", (-6, -5), (11, 0), (-6, 5), (-2, 0))
-    elif k == 1:
-        a("#5c1c30", (-16, -13), (8, -13), (17, -6), (17, 6), (8, 13), (-16, 13))
-        a(c, (-14, -11), (7, -11), (15, -5), (15, 5), (7, 11), (-14, 11))
-        a("#8b304c", (-10, -7), (6, -7), (11, 0), (6, 7), (-10, 7))
-        a("#ffdcb4", (-3, -3), (17, -3), (17, 3), (-3, 3))
-        a("#fff5e6", (2, -2), (15, -2), (15, 0), (2, 0))
+    if elite:
+        aura_r = max(12, round(r * (1.42 + 0.08 * math.sin(phase * math.tau))))
+        glow(s, round(x), round(y + r * 0.16), aura_r, GOLD, 92)
     elif k == 2:
-        # 幽影：尖锐双翼残影 + 亮紫核心眼，极具辨识度
-        a("#4c2a78", (-19, -15), (4, -12), (18, 0), (4, 12), (-19, 15), (-9, 0))
-        a(c, (-16, -12), (4, -9), (16, 0), (4, 9), (-16, 12), (-7, 0))
-        a("#683e9e", (-12, -7), (9, 0), (-12, 7), (-5, 0))
-        a("#f2e4ff", (0, -3), (13, 0), (0, 3), (3, 0))
-        o("#ffffff", 5, 0, 3.2)
+        aura_r = max(10, round(r * (1.28 + 0.1 * math.sin(phase * math.tau))))
+        glow(s, round(x), round(draw_y), aura_r, VIOLET, 82 if fl < 0.1 else 148)
 
+    from .regiments import fighter
+
+    # 脚的位置不随受击抖动或装饰变体改变。拥堵时只缩小剪影，不叠画虚假兵种。
+    speed = 9 if hop_px > 0.6 else 4
+    gait = (int(phase * speed) + variant) % 4
+    args = (k, gait, int(hop_px > 0.6), variant % 4, health_ratio < 0.46, elite, flip_x)
+    px_scale = max(0.43, r / (23 if k == 0 else 21))
+    foot = round(draw_y + r * 0.62)
+    if k == 2:
+        foot -= round(1 + 1.6 * math.sin(phase * 4.2 + variant))
+    image = _scale_pixel_surf(fighter(*args, False), px_scale)
+    dest = image.get_rect(midbottom=(round(x), foot))
+    if phasing and k == 2:
+        image = image.copy()
+        image.set_alpha(96)
+        s.blit(image, dest.move(-round(facing * 5), -2))
+        image.set_alpha(165)
+        glow(s, round(x), foot - 4, round(1.25 * r), VIOLET, 110)
+    s.blit(image, dest)
     if fl > 0.08:
-        o("#fff9eb" if k != 2 else "#f5e6ff", 0, 0, 12 + fl * 4)
+        impact = _scale_pixel_surf(fighter(*args, True), px_scale).copy()
+        impact.set_alpha(round(fl * 206))
+        s.blit(impact, dest)
 
 
 class HordeSprite(NamedTuple):
@@ -883,12 +945,14 @@ def pending_badge(
         pill_w = tw + 12
         pill_h = max(17, round(19 * max(0.85, scale)))
         # 智能避开地图四边框，避免东/北/南边界入口的胶囊出界
-        px = round(x + dx + 4) if x < 620 else round(x - dx - pill_w - 4)
-        py = round(y - dy - pill_h + 2) if y > 136 else round(y + dy + 4)
-        px = max(32, min(716 - pill_w, px))
-        py = max(92, min(752 - pill_h, py))
+        right_edge = MAP_PANEL[0] + MAP_PANEL[2] - 12
+        bottom_edge = MAP_PANEL[1] + MAP_PANEL[3] - 14
+        px = round(x + dx + 4) if x < MAP_SLOT_X + MAP_SPAN - 100 else round(x - dx - pill_w - 4)
+        py = round(y - dy - pill_h + 2) if y > MAP_SLOT_Y + 40 else round(y + dy + 4)
+        px = max(MAP_PANEL[0] + 12, min(right_edge - pill_w, px))
+        py = max(MAP_PANEL[1] + 12, min(bottom_edge - pill_h, py))
         pill = pg.Surface((pill_w, pill_h), pg.SRCALPHA)
-        pg.draw.rect(pill, (12, 20, 30, 228), (0, 0, pill_w, pill_h), border_radius=8)
+        pg.draw.rect(pill, (20, 24, 33, 232), (0, 0, pill_w, pill_h), border_radius=8)
         pg.draw.rect(pill, (*rgb, 235), (0, 0, pill_w, pill_h), 1, border_radius=8)
         s.blit(pill, (px, py))
         txt(s, pill_txt, px + pill_w // 2, py + pill_h // 2, font_sz, ring_col, True, "center")
@@ -976,87 +1040,505 @@ def intent_chevrons(
     s.blit(layer, (min_x, min_y))
 
 
-def background(terrain: MapLayout = CLASSIC_MAP):
-    """生成静态地形、炉心护域与坐标轴。每次切换地图或地形时重建这张底图。"""
+def _primary_corridors(terrain: MapLayout) -> set[Cell]:
+    """用只读 BFS 求出各入口到炉心的最短主干道，用于灰壁关隘的暖砂岩行军视引导。"""
     spec = terrain.spec
+    corridor: set[Cell] = set()
+    for gate in spec.gates:
+        if gate not in terrain.ground or spec.core not in terrain.ground:
+            continue
+        todo = deque([gate])
+        prev: dict[Cell, Cell | None] = {gate: None}
+        while todo:
+            cur = todo.popleft()
+            if cur == spec.core:
+                break
+            for nxt in terrain.adj.get(cur, ()):
+                if nxt not in prev:
+                    prev[nxt] = cur
+                    todo.append(nxt)
+        if spec.core in prev:
+            node: Cell | None = spec.core
+            while node is not None:
+                corridor.add(node)
+                node = prev[node]
+    return corridor
+
+
+def _blit_axis_labels(s: pg.Surface, metrics: GridMetrics, spec: MapSpec, dark_plate: bool) -> None:
+    """绘制清晰带阴影的棋盘行列坐标轴数字。"""
+    axis_size = 11 if spec.size <= 16 else 10
+    cell = metrics.cell
+    half = metrics.half
+    for idx in range(spec.size):
+        cx = metrics.x + half + cell * idx
+        top_y = metrics.y - 11
+        if dark_plate:
+            pill = pg.Rect(cx - 10, top_y - 7, 20, 14)
+            rect(s, "#151922", pill, 3)
+        txt(s, str(idx), cx + 1, top_y + 1, axis_size, "#0d1016", False, "center")
+        txt(s, str(idx), cx, top_y, axis_size, MUTED, False, "center")
+
+        cy = metrics.y + half + cell * idx
+        left_x = metrics.x - 14
+        if dark_plate:
+            pill = pg.Rect(left_x - 10, cy - 7, 20, 14)
+            rect(s, "#151922", pill, 3)
+        txt(s, str(idx), left_x + 1, cy + 1, axis_size, "#0d1016", False, "center")
+        txt(s, str(idx), left_x, cy, axis_size, MUTED, False, "center")
+
+
+def _bake_pass_fortress_margin(
+    s: pg.Surface,
+    terrain: MapLayout,
+    metrics: GridMetrics,
+    rng: random.Random,
+    light_points: list[tuple[int, int, int, str, int]],
+) -> None:
+    """为 16×16 霜灰古隘烘焙四周 80px 护城河、城垛、南向崖壁阴影、门楼吊桥与角楼火盆。"""
+    spec = terrain.spec
+    bx, by = metrics.x, metrics.y
+    cell = metrics.cell
+    span = cell * spec.size
+    slot_rect = pg.Rect(MAP_SLOT_X, MAP_SLOT_Y, MAP_SPAN, MAP_SPAN)
+
+    moat_tiles = [sprites.tile("moat_0"), sprites.tile("moat_1")]
+    moat_tiles = [t for t in moat_tiles if t is not None]
+    bat_h = sprites.tile("battlement_h")
+    bat_v = sprites.tile("battlement_v")
+    bat_c = sprites.tile("battlement_corner")
+    wall_face = sprites.tile("pass_wall_face")
+    path_tiles = [t for t in (sprites.tile("pass_path_0"), sprites.tile("pass_path_1")) if t]
+    brazier = sprites.tile("brazier_0")
+    banner = sprites.tile("banner_0")
+
+    # 1. 外围 672×672 护城河底纹
+    if moat_tiles:
+        for my in range(slot_rect.top, slot_rect.bottom, cell):
+            for mx in range(slot_rect.left, slot_rect.right, cell):
+                s.blit(rng.choice(moat_tiles), (mx, my))
+    else:
+        rect(s, "#1b2636", slot_rect, 6)
+
+    # 2. 护城河外岸暗框与内岸浅波高光（南向延伸包覆崖壁裙边）
+    rect(s, "#10141c", slot_rect, 6, 3)
+    shore_rect = pg.Rect(bx - cell - 6, by - cell - 6, span + cell * 2 + 12, span + cell * 2 + 26)
+    ao_surf = pg.Surface((shore_rect.width + 18, shore_rect.height + 24), pg.SRCALPHA)
+    rect(ao_surf, (6, 9, 14, 140), (6, 12, shore_rect.width + 6, shore_rect.height + 6), 8)
+    s.blit(ao_surf, (shore_rect.x - 6, shore_rect.y - 4))
+    rect(s, (88, 114, 142), shore_rect, 6, 1)
+
+    # 3. 南向崖壁垂面（2.5D 高台落差感）
+    if wall_face is not None:
+        skirt_y = by + span + cell
+        skirt_strip = wall_face.subsurface((0, 0, cell, 16))
+        for i in range(-1, spec.size + 1):
+            s.blit(skirt_strip, (bx + i * cell, skirt_y))
+    else:
+        rect(s, "#222938", (bx - cell, by + span + cell, span + cell * 2, 16))
+
+    # 4. 城垛围墙（门洞所在行/列留白并铺设暖砂岩桥道）
+    gate_north = {g[0] for g in spec.gates if g[1] == 0}
+    gate_south = {g[0] for g in spec.gates if g[1] == spec.size - 1}
+    gate_west = {g[1] for g in spec.gates if g[0] == 0}
+    gate_east = {g[1] for g in spec.gates if g[0] == spec.size - 1}
+
+    if bat_h is not None:
+        bat_h_south = pg.transform.flip(bat_h, False, True)
+        for i in range(spec.size):
+            if i not in gate_north:
+                s.blit(bat_h, (bx + i * cell, by - cell))
+            if i not in gate_south:
+                s.blit(bat_h_south, (bx + i * cell, by + span))
+    if bat_v is not None:
+        bat_v_east = pg.transform.flip(bat_v, True, False)
+        for j in range(spec.size):
+            if j not in gate_west:
+                s.blit(bat_v, (bx - cell, by + j * cell))
+            if j not in gate_east:
+                s.blit(bat_v_east, (bx + span, by + j * cell))
+    if bat_c is not None:
+        corners = (
+            (bx - cell, by - cell),
+            (bx + span, by - cell),
+            (bx - cell, by + span),
+            (bx + span, by + span),
+        )
+        for cx, cy in corners:
+            s.blit(bat_c, (cx, cy))
+            if brazier is not None:
+                s.blit(brazier, (cx, cy - 4))
+            light_points.append((cx + 16, cy + 10, 56, GOLD, 54))
+
+    # 5. 城门引桥 + 外侧桥墩旗帜与火盆（避开内侧城垛坐标轴刻度 0..15，确保零遮挡）
+    for gx, gy in spec.gates:
+        direction = gate_direction((gx, gy), spec)
+        cx, cy = center((gx, gy), metrics)
+        if direction == "right":
+            bridge_rect = pg.Rect(slot_rect.left, cy - cell // 2, bx - slot_rect.left, cell)
+            for tx in range(bridge_rect.left, bridge_rect.right, cell):
+                tile_p = rng.choice(path_tiles) if path_tiles else None
+                if tile_p is not None:
+                    s.blit(tile_p, (tx, bridge_rect.top))
+                else:
+                    rect(s, "#5e5147", (tx, bridge_rect.top, cell, cell))
+            rect(s, "#251f1e", bridge_rect, 0, 2)
+            for off_y in (-cell, cell):
+                py_top = cy + off_y - cell // 2
+                if brazier is not None:
+                    s.blit(brazier, (bx - cell * 2, py_top - 4))
+                    light_points.append((bx - cell * 2 + 16, py_top + 10, 48, ORANGE, 58))
+                if banner is not None:
+                    s.blit(banner, (slot_rect.left + 2, py_top))
+        elif direction == "left":
+            bridge_rect = pg.Rect(bx + span, cy - cell // 2, slot_rect.right - (bx + span), cell)
+            for tx in range(bridge_rect.left, bridge_rect.right, cell):
+                tile_p = rng.choice(path_tiles) if path_tiles else None
+                if tile_p is not None:
+                    s.blit(tile_p, (tx, bridge_rect.top))
+                else:
+                    rect(s, "#5e5147", (tx, bridge_rect.top, cell, cell))
+            rect(s, "#251f1e", bridge_rect, 0, 2)
+            for off_y in (-cell, cell):
+                py_top = cy + off_y - cell // 2
+                if brazier is not None:
+                    s.blit(brazier, (bx + span + cell, py_top - 4))
+                    light_points.append((bx + span + cell + 16, py_top + 10, 48, ORANGE, 58))
+                if banner is not None:
+                    s.blit(banner, (slot_rect.right - cell - 2, py_top))
+        elif direction == "down":
+            bridge_rect = pg.Rect(cx - cell // 2, slot_rect.top, cell, by - slot_rect.top)
+            for ty in range(bridge_rect.top, bridge_rect.bottom, cell):
+                tile_p = rng.choice(path_tiles) if path_tiles else None
+                if tile_p is not None:
+                    s.blit(tile_p, (bridge_rect.left, ty))
+                else:
+                    rect(s, "#5e5147", (bridge_rect.left, ty, cell, cell))
+            rect(s, "#251f1e", bridge_rect, 0, 2)
+            for off_x in (-cell, cell):
+                px_left = cx + off_x - cell // 2
+                if brazier is not None:
+                    s.blit(brazier, (px_left, by - cell * 2 - 4))
+                    light_points.append((px_left + 16, by - cell * 2 + 10, 48, ORANGE, 58))
+        elif direction == "up":
+            bridge_rect = pg.Rect(cx - cell // 2, by + span, cell, slot_rect.bottom - (by + span))
+            for ty in range(bridge_rect.top, bridge_rect.bottom, cell):
+                tile_p = rng.choice(path_tiles) if path_tiles else None
+                if tile_p is not None:
+                    s.blit(tile_p, (bridge_rect.left, ty))
+                else:
+                    rect(s, "#5e5147", (bridge_rect.left, ty, cell, cell))
+            rect(s, "#251f1e", bridge_rect, 0, 2)
+            for off_x in (-cell, cell):
+                px_left = cx + off_x - cell // 2
+                if brazier is not None:
+                    s.blit(brazier, (px_left, by + span + cell - 4))
+                    light_points.append((px_left + 16, by + span + cell + 10, 48, ORANGE, 58))
+
+
+def _bake_rock_autotile(
+    s: pg.Surface,
+    terrain: MapLayout,
+    metrics: GridMetrics,
+    biome: str,
+    rng: random.Random,
+) -> None:
+    """4-bit 邻格位掩码自动拼接岩崖：相邻岩石融合成连续 2.5D 高台并向南投射接触 AO 阴影。"""
+    cell = metrics.cell
+    half = metrics.half
+    rocks = terrain.rocks
+    from .scenery import cliff_tile
+
+    # 先绘接触 AO 阴影，确保不会压暗相邻岩石顶面。
+    ao_strip = pg.Surface((cell, 8), pg.SRCALPHA)
+    for row in range(8):
+        a = int(92 * (1.0 - row / 8.0))
+        ln(ao_strip, (8, 10, 16, a), (0, row), (cell - 1, row))
+    for rx, ry in rocks:
+        if (rx, ry + 1) not in rocks and ry + 1 < terrain.spec.size:
+            cx, cy = center((rx, ry + 1), metrics)
+            s.blit(ao_strip, (cx - half, cy - half))
+
+    for rx, ry in sorted(rocks, key=lambda p: (p[1], p[0])):
+        cx, cy = center((rx, ry), metrics)
+        left, top = cx - half, cy - half
+        has_n = (rx, ry - 1) in rocks
+        has_e = (rx + 1, ry) in rocks
+        has_s = (rx, ry + 1) in rocks
+        has_w = (rx - 1, ry) in rocks
+        mask = (1 if has_n else 0) | (2 if has_e else 0) | (4 if has_s else 0) | (8 if has_w else 0)
+
+        variant = rng.randrange(8)
+        s.blit(cliff_tile(mask, biome == "citadel", variant, cell), (left, top))
+
+
+def _bake_lightmap(s: pg.Surface, light_points: list[tuple[int, int, int, str, int]]) -> None:
+    """在 1/4 分辨率画布预烘焙柔光图（α ≤ 26%），一次性平滑放大叠加（零运行时开销）。"""
+    if not light_points:
+        return
+    lw, lh = max(1, W // 4), max(1, H // 4)
+    lm = pg.Surface((lw, lh), pg.SRCALPHA)
+    for lx, ly, rad, col, alpha in light_points:
+        capped_a = min(66, max(4, int(alpha)))
+        sr = max(4, round(rad / 4.0))
+        rgb = pg.Color(col)[:3]
+        for step in range(sr, 0, -1):
+            a = int(capped_a * (1.0 - step / sr) ** 1.65)
+            if a > 0:
+                dot(lm, (*rgb, a), (round(lx / 4.0), round(ly / 4.0)), step)
+    upscaled = pg.transform.smoothscale(lm, (W, H))
+    s.blit(upscaled, (0, 0))
+
+
+def background(terrain: MapLayout = CLASSIC_MAP):
+    """一次性烘焙静态双生态地形、城垛护城河、岩崖自动拼接与柔光图（运行时零额外耗时）。"""
+    spec = terrain.spec
+    biome = "citadel" if spec.key == "citadel" else "pass"
     metrics = grid_metrics(spec.size)
     cell = metrics.cell
     half = metrics.half
     scale = metrics.scale
-    tile_size = cell - 1
-    tile_rad = max(2, round(4 * scale))
+    tile_rad = max(2, round(3 * scale))
     icon_r = max(12, round(20 * scale))
+    span = cell * spec.size
 
     s = pg.Surface((W, H))
     s.fill(BG)
-    # 地面纹理随机数与战斗逻辑隔离；经典地形沿用固定种子 26，随机地形跟随地形种子。
     rng = random.Random(26 if terrain.seed is None else terrain.seed)
-    rect(s, PANEL, (24, 86, 700, 676), 16)
-    rect(s, EDGE, (24, 86, 700, 676), 16, 1)
-    span = cell * spec.size
-    rect(s, "#0c161f", (metrics.x - 3, metrics.y - 3, span + 6, span + 6), 6)
-    axis_size = 11 if spec.size <= 16 else 10
-    for idx in range(spec.size):
-        txt(
-            s, idx, metrics.x + half + cell * idx, metrics.y - 11, axis_size, MUTED, False, "center"
-        )
-        txt(
-            s,
-            idx,
-            metrics.x - 20,
-            metrics.y + half + cell * idx,
-            axis_size + 1,
-            MUTED,
-            False,
-            "center",
-        )
 
-    zone_tile = pg.Surface((tile_size, tile_size), pg.SRCALPHA)
-    rect(zone_tile, (89, 226, 196, 20), (0, 0, tile_size, tile_size), tile_rad)
-    rect(zone_tile, (89, 226, 196, 66), (0, 0, tile_size, tile_size), tile_rad, 1)
+    # 左侧锻造石板面板外框
+    panel_rect = pg.Rect(*MAP_PANEL)
+    rect(s, PANEL, panel_rect, 12)
+    rect(s, "#2c3445", panel_rect.inflate(-2, -2), 11, 1)
+    rect(s, EDGE, panel_rect, 12, 1)
+
+    light_points: list[tuple[int, int, int, str, int]] = []
+    use_forge = sprites.forge_available()
+
+    if biome == "pass" and metrics.x > MAP_SLOT_X:
+        _bake_pass_fortress_margin(s, terrain, metrics, rng, light_points)
+    else:
+        # 余烬中庭集成锻造铁框与四角小型炉火盆
+        frame_rect = pg.Rect(metrics.x - 4, metrics.y - 4, span + 8, span + 8)
+        rect(s, "#10141c", frame_rect, 6)
+        rect(s, EDGE, frame_rect, 6, 1)
+        for rx, ry in (
+            (panel_rect.left + 8, panel_rect.top + 8),
+            (panel_rect.right - 8, panel_rect.top + 8),
+            (panel_rect.left + 8, panel_rect.bottom - 8),
+            (panel_rect.right - 8, panel_rect.bottom - 8),
+        ):
+            dot(s, "#6a748a", (rx, ry), 3)
+            dot(s, "#1a1f2b", (rx, ry), 1)
+
+    # 棋盘底板暗边
+    rect(s, "#10141d", (metrics.x - 2, metrics.y - 2, span + 4, span + 4), 4)
+
+    floor_tiles = (
+        [t for i in range(4) if (t := sprites.tile(f"{biome}_floor_{i}")) is not None]
+        if use_forge
+        else []
+    )
+    path_tiles = (
+        [t for i in range(2) if (t := sprites.tile(f"pass_path_{i}")) is not None]
+        if (use_forge and biome == "pass")
+        else []
+    )
+    vein_tiles = (
+        [t for i in range(3) if (t := sprites.tile(f"citadel_vein_{i}")) is not None]
+        if (use_forge and biome == "citadel")
+        else []
+    )
+    corridors = _primary_corridors(terrain) if biome == "pass" else set()
+    altar_tile = sprites.tile("citadel_altar") if (use_forge and biome == "citadel") else None
+    core_floor_tile = sprites.tile("core_floor") if (use_forge and biome == "pass") else None
+
+    zone_tile = pg.Surface((cell, cell), pg.SRCALPHA)
+    if biome == "citadel":
+        rect(zone_tile, (255, 179, 71, 18), (1, 1, cell - 2, cell - 2), tile_rad)
+        rect(zone_tile, (255, 179, 71, 68), (0, 0, cell, cell), tile_rad, 1)
+    else:
+        rect(zone_tile, (92, 214, 192, 18), (1, 1, cell - 2, cell - 2), tile_rad)
+        rect(zone_tile, (92, 214, 192, 64), (0, 0, cell, cell), tile_rad, 1)
     ln(
         zone_tile,
-        (255, 198, 119, 44),
-        (round(8 * scale), round(30 * scale)),
-        (round(30 * scale), round(8 * scale)),
-        1,
-    )
-    ln(
-        zone_tile,
-        (255, 198, 119, 32),
-        (round(16 * scale), round(33 * scale)),
-        (round(33 * scale), round(16 * scale)),
+        (255, 179, 71, 40),
+        (round(6 * scale), round(24 * scale)),
+        (round(24 * scale), round(6 * scale)),
         1,
     )
 
-    # 先铺地面和装饰，再绘制炉心护域、岩石、入口与炉心。动态单位由界面层每帧叠加。
-    for x in range(spec.size):
-        for y in range(spec.size):
-            p = (x, y)
+    # 1. 地砖铺设（霜灰古隘：灰石 + 暖砂岩走廊；地脉赤庭：黑曜石 + 低透明赤脉）
+    for gx in range(spec.size):
+        for gy in range(spec.size):
+            p = (gx, gy)
             a, b = center(p, metrics)
-            left, top = a - half + 1, b - half + 1
-            color = rng.choice(["#20343e", "#20343e", "#213641", "#223742", "#233945"])
-            rect(s, color, (left, top, tile_size, tile_size), tile_rad)
-            edge_pad = max(3, round(15 * scale))
-            ln(s, "#2c424c", (a - edge_pad, top), (a + edge_pad, top))
-            speck = max(6, round(15 * scale))
-            for _ in range(5):
-                i, j = a + rng.randrange(-speck, speck), b + rng.randrange(-speck, speck)
-                ln(s, rng.choice(["#293f48", "#1a303b"]), (i, j), (i + rng.randrange(3), j))
-            if rng.random() < 0.18:
-                grass = max(5, round(12 * scale))
-                i, j = a + rng.randrange(-grass, grass), b + rng.randrange(-grass, grass)
-                for offset in [-3, 0, 3]:
-                    ln(s, "#345251", (i, j), (i + offset, j - rng.randint(2, 6)))
+            left, top = a - half, b - half
+            if p in corridors and path_tiles:
+                if floor_tiles:
+                    s.blit(_scale_pixel_surf(rng.choice(floor_tiles), scale), (left, top))
+                path = _scale_pixel_surf(rng.choice(path_tiles), scale).copy()
+                path.set_alpha(88 if floor_tiles else 255)
+                s.blit(path, (left, top))
+            elif floor_tiles:
+                surf = rng.choice(floor_tiles)
+                s.blit(_scale_pixel_surf(surf, scale), (left, top))
+            else:
+                pal = (
+                    ["#363e4f", "#363e4f", "#3c4558", "#414b5f"]
+                    if biome == "pass"
+                    else ["#222732", "#262c39", "#2b3240"]
+                )
+                rect(s, rng.choice(pal), (left, top, cell - 1, cell - 1), tile_rad)
+
+            if biome == "citadel" and vein_tiles and p not in terrain.rocks and p != spec.core:
+                near_center = abs(gx - spec.core[0]) + abs(gy - spec.core[1]) <= 6
+                if rng.random() < (0.28 if near_center else 0.12):
+                    vein = _scale_pixel_surf(rng.choice(vein_tiles), scale).copy()
+                    vein.set_alpha(130)
+                    s.blit(vein, (left, top))
+
+            if biome == "pass" and p in corridors:
+                s.fill((8, 5, 1), (left, top, cell, cell), special_flags=pg.BLEND_RGB_ADD)
+            if biome == "pass":
+                s.fill((4, 10, 11), (left, top, cell, cell), special_flags=pg.BLEND_RGB_ADD)
+            else:
+                s.fill((14, 4, 4), (left, top, cell, cell), special_flags=pg.BLEND_RGB_ADD)
+            # 轻量战术格缝，保证落塔格界一目了然又不喧宾夺主。
+            seam = (43, 51, 66) if biome == "pass" else (32, 28, 40)
+            ln(s, seam, (left, top + cell - 1), (left + cell - 1, top + cell - 1), 1)
+            ln(s, seam, (left + cell - 1, top), (left + cell - 1, top + cell - 1), 1)
+
             if p in terrain.core_zone:
                 s.blit(zone_tile, (left, top))
-            if p in terrain.rocks:
-                rock(s, a, b, rng, scale=scale)
+
+    # 2. 祭坛 / 炉心石台
+    core_cx, core_cy = center(spec.core, metrics)
+    if altar_tile is not None:
+        altar_draw = _scale_pixel_surf(altar_tile, scale)
+        s.blit(altar_draw, altar_draw.get_rect(center=(core_cx, core_cy)))
+    elif core_floor_tile is not None:
+        cf_draw = _scale_pixel_surf(core_floor_tile, scale)
+        s.blit(cf_draw, cf_draw.get_rect(center=(core_cx, core_cy)))
+
+    # 3. 4-bit 自动拼接岩崖（或矢量回退岩石）
+    if use_forge and (
+        sprites.tile(f"{biome}_wall_top") is not None or sprites.tile(f"{biome}_rock_0") is not None
+    ):
+        _bake_rock_autotile(s, terrain, metrics, biome, rng)
+    else:
+        for p in sorted(terrain.rocks, key=lambda q: (q[1], q[0])):
+            rock(s, *center(p, metrics), rng, scale=scale)
+
+    # 4. 坐标轴刻度
+    _blit_axis_labels(s, metrics, spec, dark_plate=(biome == "pass"))
+
+    # 5. 收集柔光点并一次性 1/4 分辨率烘焙
+    for g in spec.gates:
+        gx, gy = center(g, metrics)
+        light_points.append((gx, gy, round(68 * scale), ORANGE, 62))
+    light_points.append((core_cx, core_cy, round(86 * scale), TEAL, 66))
+    _bake_lightmap(s, light_points)
+
+    # 6. 静态传送门与炉心基座
     for i, g in enumerate(spec.gates):
-        x, y = center(g, metrics)
-        glow(s, x, y, max(32, round(54 * scale)), ORANGE, 115)
-        portal(s, x, y, i, direction=gate_direction(g, spec), r=icon_r)
-    x, y = center(spec.core, metrics)
-    glow(s, x, y, max(34, round(57 * scale)), TEAL, 130)
-    core(s, x, y, r=icon_r)
+        gx, gy = center(g, metrics)
+        portal(s, gx, gy, i, direction=gate_direction(g, spec), r=icon_r)
+    core(s, core_cx, core_cy, r=icon_r)
     return s
+
+
+@lru_cache(32)
+def _cached_damage_overlay(
+    stage: int,
+    biome: str,
+    size: int,
+    mx: int,
+    my: int,
+    cell: int,
+    core_cell: Cell,
+    gates_key: tuple[Cell, ...],
+) -> pg.Surface:
+    """按 4 档血量阶段缓存静态战损裂缝与暗熄火盆覆层（运行时 0 ms 合成）。"""
+    overlay = pg.Surface((W, H), pg.SRCALPHA)
+    if stage <= 0:
+        return overlay
+    rng = random.Random(hash((stage, biome, size, core_cell)) & 0xFFFFFFFF)
+    metrics = GridMetrics(size=size, x=mx, y=my, cell=cell)
+    core_x, core_y = center(core_cell, metrics)
+    span = cell * size
+
+    # 阶段 1–3 逐渐加深的炉心放射石缝
+    crack_count = (0, 5, 10, 16)[stage]
+    crack_alpha = (0, 105, 150, 195)[stage]
+    for i in range(crack_count):
+        ang = (i / crack_count) * math.tau + rng.uniform(-0.28, 0.28)
+        seg_len = rng.uniform(22, 34 + stage * 18)
+        px, py = float(core_x), float(core_y)
+        for step in range(rng.randint(2, 4)):
+            nx = px + math.cos(ang) * (seg_len / 3.0)
+            ny = py + math.sin(ang) * (seg_len / 3.0)
+            width = max(1, 3 - step if stage >= 2 else 1)
+            ln(
+                overlay,
+                (10, 8, 12, crack_alpha),
+                (round(px), round(py)),
+                (round(nx), round(ny)),
+                width,
+            )
+            if stage >= 2 and step == 0:
+                ln(
+                    overlay,
+                    (232, 84, 95, 58 if stage == 2 else 96),
+                    (round(px), round(py)),
+                    (round(nx), round(ny)),
+                    1,
+                )
+            ang += rng.uniform(-0.45, 0.45)
+            px, py = nx, ny
+
+    # 城门处焦痕烟迹
+    if stage >= 2:
+        soot_r = 26 if stage == 2 else 36
+        soot_a = 42 if stage == 2 else 62
+        for g in gates_key:
+            gx, gy = center(g, metrics)
+            overlay.blit(haze(soot_r, "#0d090e", soot_a), (gx - soot_r, gy - soot_r))
+
+    # 严重破损时灰壁关隘四角火盆熄灭蒙灰
+    if stage >= 3 and biome == "pass" and mx > MAP_SLOT_X:
+        for cx, cy in (
+            (mx - cell + 16, my - cell + 10),
+            (mx + span + 16, my - cell + 10),
+            (mx - cell + 16, my + span + 10),
+            (mx + span + 16, my + span + 10),
+        ):
+            dot(overlay, (18, 18, 24, 185), (cx, cy), 14)
+            dot(overlay, (46, 44, 52, 130), (cx, cy), 9)
+
+    # 边缘危急红烬暗角（严控 α ≤ 64，不遮挡操作视界）
+    rim_alpha = (0, 18, 36, 60)[stage]
+    rim_col = (232, 84, 95, rim_alpha) if stage >= 2 else (14, 16, 24, rim_alpha)
+    rect(overlay, rim_col, pg.Rect(*MAP_PANEL), 12, 8 if stage >= 2 else 5)
+    if stage >= 2:
+        rect(overlay, (16, 12, 18, 28 if stage == 2 else 46), pg.Rect(mx, my, span, span), 4, 4)
+    return overlay
+
+
+def background_damage_overlay(hp_ratio: float, terrain: MapLayout = CLASSIC_MAP) -> pg.Surface:
+    """按 4 档城防血量（>0.7 / 0.4–0.7 / 0.15–0.4 / ≤0.15）返回缓存的静态战损覆层。"""
+    ratio = max(0.0, min(1.0, float(hp_ratio)))
+    if ratio > 0.70:
+        stage = 0
+    elif ratio > 0.40:
+        stage = 1
+    elif ratio > 0.15:
+        stage = 2
+    else:
+        stage = 3
+    spec = terrain.spec
+    biome = "citadel" if spec.key == "citadel" else "pass"
+    metrics = grid_metrics(spec.size)
+    return _cached_damage_overlay(
+        stage, biome, spec.size, metrics.x, metrics.y, metrics.cell, spec.core, spec.gates
+    )

@@ -34,6 +34,44 @@ class CombatVfxAndAudioTests(unittest.TestCase):
         self.addCleanup(clear_skin_cache)
         self.addCleanup(clear_vfx_cache)
 
+    def test_tower_appearance_tracks_history_and_retry(self):
+        game = Game(classic=True, muted=True)
+        for kind, cell in ((1, (6, 5)), (1, (6, 10)), (0, (12, 10))):
+            game.tool = kind
+            game.edit(cell)
+        game.launch()
+        game.action("skip")
+        game.draw()
+        first = game._tower_xp.copy()
+        self.assertGreater(sum(first.values()), 0)
+        game.action("return")
+        game.launch()
+        while game.mode == "play":
+            game.update(0.05)
+        game.draw()
+        second = game._tower_xp.copy()
+        self.assertGreater(sum(second.values()), sum(first.values()))
+        game.action("retry")
+        game.draw()
+        self.assertEqual(first, game._tower_xp)
+        game.launch()
+        game.action("skip")
+        game.draw()
+        self.assertEqual(second, game._tower_xp)
+        game.action("prev")
+        game.draw()
+        self.assertEqual(first, game._tower_xp)
+
+    def test_combat_labels_keep_clear_of_north_gate_and_each_other(self):
+        area = pg.Rect(21, 90, 706, 675)
+        taken = [pg.Rect(304, 90, 32, 32)]
+        for width, height in ((24, 16), (48, 20), (32, 38)):
+            box = pg.Rect(304, 42, width, height)
+            placed = CombatVFX.place_label(box, area, taken)
+            self.assertIsNotNone(placed)
+            self.assertTrue(area.contains(placed))
+            self.assertEqual(placed.collidelist(taken[:-1]), -1)
+
     def test_new_combat_audio_events_valid_pcm(self):
         for ev in (
             "shot_mg",

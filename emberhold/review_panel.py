@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 import pygame as pg
 
 from .agent import describe, gates
-from .art import CYAN, EDGE, GOLD, INK, MUTED, ORANGE, RED, TEAL, center, ln, rect, txt
+from .art import CYAN, EDGE, GOLD, INK, ORANGE, RED, TEAL, center, ln, rect, txt
 from .config import TOWERS, Cell
 from .defense_review import DefenseReview, Outcome, Removal
 from .ui_skin import TYPO, draw_badge, draw_card, draw_icon, draw_panel
@@ -13,13 +13,34 @@ from .ui_skin import TYPO, draw_badge, draw_card, draw_icon, draw_panel
 if TYPE_CHECKING:
     from .game import Game
 
+try:
+    from .layout import BOTTOM_LEGEND_Y, MAP_PANEL, PANEL_H, PANEL_W, PANEL_X, PANEL_Y
+except ImportError:
+    MAP_PANEL = (16, 70, 716, 700)
+    PANEL_X, PANEL_Y, PANEL_W, PANEL_H = 748, 70, 516, 700
+    BOTTOM_LEGEND_Y = 774
+
 PAGE_SIZE = 4
+_SEC = "#b4bdcc"
+_ROW_EVEN = "#212734"
+_ROW_ODD = "#1a1f29"
+
+_TOP_PANEL_H = PANEL_H - 78  # 622 -> y=70..692
+_FOOTER_Y = PANEL_Y + PANEL_H - 66  # 704 -> y=704..770，底边齐平地图框
+_INNER_X = PANEL_X + 18
+_INNER_W = PANEL_W - 36
+_INNER_RIGHT = _INNER_X + _INNER_W
+_PANEL_CX = PANEL_X + PANEL_W // 2
+_MAP_LEFT = MAP_PANEL[0] + 14
+_MAP_RIGHT = MAP_PANEL[0] + MAP_PANEL[2] - 12
+_LEGEND_Y = BOTTOM_LEGEND_Y + 12
 
 
 class ReviewPanel:
     """按原指令下的损血差排序，重算后仍保留原排位，便于对照。"""
 
     def __init__(self, game: "Game"):
+        self.fade_start = None
         self.review = DefenseReview(game.history, game.index, game.terrain)
         self.selected = 0
         self.alternate = False
@@ -38,6 +59,7 @@ class ReviewPanel:
         if self.pending is not None:
             cell = self.pending
             self.pending = None
+            self.fade_start = None
             self.review.replan(cell)
             self.alternate = True
 
@@ -82,13 +104,14 @@ class ReviewPanel:
     def draw(self, game: "Game") -> None:
         game.buttons = []
         s = game.s
-        draw_panel(s, (744, 86, 432, 620), style="panel", accent=GOLD)
-        draw_icon(s, "advisor", 768, 118, 20, GOLD)
-        txt(s, "布防复盘", 788, 118, TYPO["h1"] - 3, INK, True)
+        draw_panel(s, (PANEL_X, PANEL_Y, PANEL_W, _TOP_PANEL_H), style="panel", accent=GOLD)
+        hy = PANEL_Y + 32
+        draw_icon(s, "advisor", _INNER_X + 10, hy, 20, GOLD)
+        txt(s, "布防复盘", _INNER_X + 30, hy, TYPO["h1"] - 3, INK, True)
         draw_badge(
             s,
-            1156,
-            107,
+            _INNER_RIGHT,
+            hy - 11,
             f"第 {game.w + 1} 波 · {self.review.modifier.name}",
             color=GOLD,
             font_size=TYPO["caption"] - 1,
@@ -96,9 +119,9 @@ class ReviewPanel:
             align="right",
         )
         game.btn(
-            744,
-            718,
-            432,
+            PANEL_X,
+            _FOOTER_Y,
+            PANEL_W,
             66,
             "返回战报",
             "close",
@@ -108,8 +131,10 @@ class ReviewPanel:
             badge="Esc",
         )
         if not self.choice:
-            txt(s, "本波没有建筑可供移除", 960, 357, TYPO["h2"] + 1, GOLD, True, "center")
-            txt(s, "可以回到战报查看进攻路线。", 960, 405, TYPO["body"], MUTED, False, "center")
+            txt(s, "本波没有建筑可供移除", _PANEL_CX, 344, TYPO["h2"] + 1, GOLD, True, "center")
+            txt(
+                s, "可以回到战报查看进攻路线。", _PANEL_CX, 392, TYPO["body"], _SEC, False, "center"
+            )
             return
         self._draw_map(game, self.choice)
         self._list(game)
@@ -122,47 +147,80 @@ class ReviewPanel:
         box.center = center(row.cell, m)
         alternative = self.alternative
         if self.alternate and alternative:
+            from .art import dashed_route, tower
+
+            if self.fade_start is None:
+                self.fade_start = game._anim_phase
+            fade = (
+                0 if game.deck.reduced else max(0, 1 - (game._anim_phase - self.fade_start) / 0.7)
+            )
+            if fade:
+                layer = pg.Surface(game.s.get_size(), pg.SRCALPHA)
+                tower(layer, *box.center, row.kind, 20)
+                if row.kind != 3:
+                    rad = game.current_modifier.effective_radius(TOWERS[row.kind].radius) * m.cell
+                    pg.draw.polygon(
+                        layer,
+                        ORANGE,
+                        [
+                            (box.centerx + dx * rad, box.centery + dy * rad)
+                            for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0))
+                        ],
+                        2,
+                    )
+                layer.set_alpha(round(226 * fade))
+                game.s.blit(layer, (0, 0))
+            for path in dict.fromkeys(tuple(order[1]) for order in row.actual.team):
+                dashed_route(game.s, path, ORANGE, False, m)
             game.routes(alternative.team, CYAN)
-            label, color = "移除后重新规划", CYAN
+            delta = alternative.damage - row.actual.damage
+            label, color = f"橙·实战  青·重算   损血 {delta:+d}", CYAN
         else:
             game.routes(row.actual.team, ORANGE)
             label, color = "实战路线", ORANGE
-        rect(game.s, GOLD, box, 6, 3)
+        rect(game.s, GOLD, box, 5, 3)
         name = TOWERS[row.kind].name
-        txt(game.s, f"{label}    /    {name} {row.cell}", 38, 784, 16, color, True)
-        txt(game.s, "点击建筑可切换实验对象", 707, 784, 15, MUTED, False, "right")
+        txt(game.s, f"{label}    /    {name} {row.cell}", _MAP_LEFT, _LEGEND_Y, 15, color, True)
+        txt(game.s, "点击建筑可切换实验对象", _MAP_RIGHT, _LEGEND_Y, 14, _SEC, False, "right")
 
     def _list(self, game: "Game") -> None:
         s = game.s
         rows = self.review.rows
         start = self.selected // PAGE_SIZE * PAGE_SIZE
-        txt(s, "逐座移除 · 保留原指令", 766, 166, TYPO["body"], INK, True)
-        txt(s, "炉心损血差", 1153, 166, TYPO["caption"], MUTED, False, "right")
+        txt(s, "逐座移除 · 保留原指令", _INNER_X + 2, 152, TYPO["body"], INK, True)
+        txt(s, "炉心损血差", _INNER_RIGHT - 2, 152, TYPO["caption"], _SEC, False, "right")
         for i, row in enumerate(rows[start : start + PAGE_SIZE], start):
-            y = 187 + (i - start) * 41
-            area = pg.Rect(763, y, 394, 36)
+            y = 174 + (i - start) * 44
+            area = pg.Rect(_INNER_X, y, _INNER_W, 38)
             game.buttons.append((area, f"row:{i}"))
             active = i == self.selected
             hovered = area.collidepoint(game.mouse)
-            draw_card(s, area, selected=active, hover=hovered, accent=TEAL, stripe=active, radius=8)
-            txt(s, TOWERS[row.kind].name, 780, y + 18, TYPO["body"], INK, True)
-            txt(s, row.cell, 874, y + 18, TYPO["caption"] + 1, MUTED)
-            txt(s, f"{row.actual.damage} → {row.fixed.damage}", 992, y + 18, TYPO["body"], INK)
-            tint = RED if row.delta > 0 else TEAL if row.delta < 0 else MUTED
+            draw_card(s, area, selected=active, hover=hovered, accent=GOLD, stripe=active, radius=7)
+            txt(s, TOWERS[row.kind].name, _INNER_X + 16, y + 19, TYPO["body"], INK, True)
+            txt(s, row.cell, _INNER_X + 122, y + 19, TYPO["caption"] + 1, _SEC)
+            txt(
+                s,
+                f"{row.actual.damage} → {row.fixed.damage}",
+                _INNER_X + 278,
+                y + 19,
+                TYPO["body"],
+                INK,
+            )
+            tint = RED if row.delta > 0 else TEAL if row.delta < 0 else _SEC
             txt(
                 s,
                 f"{row.delta:+}" if row.delta else "0",
-                1139,
-                y + 18,
+                _INNER_RIGHT - 16,
+                y + 19,
                 TYPO["body"] + 1,
                 tint,
                 True,
                 "right",
             )
         game.btn(
-            763,
-            354,
-            106,
+            _INNER_X,
+            356,
+            114,
             32,
             "上一座",
             "back",
@@ -170,11 +228,20 @@ class ReviewPanel:
             icon="arrow_left",
             enabled=len(rows) > 1,
         )
-        txt(s, f"{self.selected + 1} / {len(rows)}", 960, 370, TYPO["body"], INK, True, "center")
+        txt(
+            s,
+            f"{self.selected + 1} / {len(rows)}",
+            _PANEL_CX,
+            372,
+            TYPO["body"],
+            INK,
+            True,
+            "center",
+        )
         game.btn(
-            1051,
-            354,
-            106,
+            _INNER_RIGHT - 114,
+            356,
+            114,
             32,
             "下一座",
             "forward",
@@ -182,13 +249,18 @@ class ReviewPanel:
             icon="arrow_right",
             enabled=len(rows) > 1,
         )
-        ln(s, EDGE, (763, 399), (1157, 399))
+        ln(s, EDGE, (_INNER_X, 402), (_INNER_RIGHT, 402))
 
     def _compare(self, game: "Game", row: Removal) -> None:
         s = game.s
         alternative = self.alternative
-        for x, label in ((766, "对照条件"), (935, "突破"), (1015, "损血"), (1095, "剩余生命")):
-            txt(s, label, x, 423, TYPO["caption"], MUTED)
+        col_leak = _INNER_X + 224
+        col_dmg = _INNER_X + 322
+        col_hp = _INNER_X + 422
+        txt(s, "对照条件", _INNER_X + 10, 424, TYPO["caption"], _SEC)
+        txt(s, "突破", col_leak, 424, TYPO["caption"], _SEC, False, "center")
+        txt(s, "损血", col_dmg, 424, TYPO["caption"], _SEC, False, "center")
+        txt(s, "剩余生命", col_hp, 424, TYPO["caption"], _SEC, False, "center")
         actual_col = TEAL if row.actual.damage == 0 else ORANGE
         for i, (title, result) in enumerate(
             (
@@ -197,19 +269,20 @@ class ReviewPanel:
                 ("移除 · 重算", alternative),
             )
         ):
-            y = 455 + 32 * i
+            y = 458 + 34 * i
+            rect(s, _ROW_EVEN if i % 2 == 0 else _ROW_ODD, (_INNER_X, y - 15, _INNER_W, 30), 5)
             color = (actual_col, INK, CYAN)[i]
-            txt(s, title, 766, y, TYPO["body"], color, True)
+            txt(s, title, _INNER_X + 10, y, TYPO["body"], color, True)
             if result is None:
-                txt(s, "尚未重新规划", 935, y, TYPO["caption"], MUTED)
+                txt(s, "尚未重新规划", col_leak - 18, y, TYPO["caption"], _SEC)
                 continue
             remaining = self.review.hp - result.damage
-            txt(s, result.leaks, 948, y, TYPO["body"] + 1, color, True, "center")
-            txt(s, result.damage, 1029, y, TYPO["body"] + 1, color, True, "center")
+            txt(s, result.leaks, col_leak, y, TYPO["body"] + 1, color, True, "center")
+            txt(s, result.damage, col_dmg, y, TYPO["body"] + 1, color, True, "center")
             txt(
                 s,
                 remaining,
-                1122,
+                col_hp,
                 y,
                 TYPO["body"] + 1,
                 RED if remaining <= 0 else color,
@@ -218,16 +291,33 @@ class ReviewPanel:
             )
         if alternative:
             info = f"{gates(alternative.team, game.spec)}   {describe(alternative.team)}"
-            txt(s, "重算 " + info, 766, 559, TYPO["body"], CYAN, True, maxw=385, ellipsis=True)
+            txt(
+                s,
+                "重算 " + info,
+                _INNER_X + 2,
+                560,
+                TYPO["body"],
+                CYAN,
+                True,
+                maxw=_INNER_W - 8,
+                ellipsis=True,
+            )
             button = "显示实战路线" if self.alternate else "显示重算路线"
         else:
-            txt(s, "重算允许敌军改变编队、路线和入场时机。", 766, 559, TYPO["caption"], MUTED)
+            txt(
+                s,
+                "重算允许敌军改变编队、路线和入场时机。",
+                _INNER_X + 2,
+                560,
+                TYPO["caption"],
+                _SEC,
+            )
             button = "移除选中建筑并重新规划"
         game.btn(
-            763,
+            _INNER_X,
             584,
-            394,
-            43,
+            _INNER_W,
+            44,
             button,
             "replan",
             "gold",
@@ -235,5 +325,7 @@ class ReviewPanel:
             icon="heatmap",
             badge="Tab",
         )
-        txt(s, "正值表示移除后损血增加。各座差值不可相加。", 766, 650, TYPO["caption"], INK)
-        txt(s, "仅在战报副本试算，保留战前生命与词条。", 766, 676, TYPO["caption"], MUTED)
+        txt(
+            s, "正值表示移除后损血增加。各座差值不可相加。", _INNER_X + 2, 648, TYPO["caption"], INK
+        )
+        txt(s, "仅在战报副本试算，保留战前生命与词条。", _INNER_X + 2, 674, TYPO["caption"], _SEC)
