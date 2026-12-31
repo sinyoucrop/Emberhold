@@ -114,7 +114,7 @@ class AntiTurtlingAndMechanicsTests(unittest.TestCase):
             validate({crossed: 0}, 2, ((2, bypass),))
 
     def test_mortar_splash_hits_radius_one_and_records_stats(self):
-        """迫击炮大范围（半径 2 格）溅射清群斥候；幽影对迫击炮伤害具备 50% 闪避减伤。"""
+        """迫击炮半径 1 格 70% 溅射清群斥候；幽影对迫击炮伤害具备 55% 结算（减伤 45%）。"""
         routes = Field({}).routes()
         mid_route = next(p for p in routes if p[0] == GATES[1])
         north_route = next(p for p in routes if p[0] == GATES[0])
@@ -125,15 +125,15 @@ class AntiTurtlingAndMechanicsTests(unittest.TestCase):
         first_shots = result.frames[0].shots
         expected_direct = TOWERS[2].damage
         expected_splash = int(expected_direct * MORTAR_SPLASH_RATIO)
-        self.assertEqual(MORTAR_SPLASH_RADIUS, 2)
+        self.assertEqual(MORTAR_SPLASH_RADIUS, 1)
         self.assertEqual(len(first_shots), 2)
         self.assertEqual(first_shots[0], ((2, 8), 0, expected_direct, True))
-        # 斥候 10 血被迫击炮 70%（21 点）大范围溅射一发清群；幽影 14 血受 50% 炮火闪避减伤后溅射仅 10 伤存活。
+        # 斥候 18 血被迫击炮 70%（19 点）溅射一发清群；幽影 26 血按 0.55 系数受炮火伤害后均存活。
         self.assertEqual(first_shots[1], ((2, 8), 1, expected_splash, True))
         shadow_res = Field(board).simulate(((2, mid_route), (2, mid_route)), record=True)
         expected_shadow_direct = max(1, int(expected_direct * SHADOW_MORTAR_RESIST))
         expected_shadow_splash = max(1, int(expected_splash * SHADOW_MORTAR_RESIST))
-        self.assertEqual(shadow_res.frames[0].shots[0], ((2, 8), 0, expected_shadow_direct, True))
+        self.assertEqual(shadow_res.frames[0].shots[0], ((2, 8), 0, expected_shadow_direct, False))
         self.assertEqual(shadow_res.frames[0].shots[1], ((2, 8), 1, expected_shadow_splash, False))
 
         # 汇总统计应准确计入迫击炮的溅射伤害与总击杀。
@@ -170,24 +170,26 @@ class AntiTurtlingAndMechanicsTests(unittest.TestCase):
         self.assertFalse(valid_tower_spacing({(5, 5): 0, (6, 6): 1}))
 
     def test_heavy_armor_and_sniper_piercing_mechanics(self):
-        """重甲高护甲大幅削减机枪/迫击炮；狙击破甲重创重甲且优先瞄重甲；机枪高频锁影秒杀幽影。"""
+        """重甲护甲削减机枪/迫击炮；狙击破甲重创重甲且优先瞄重甲；机枪高频锁影两拍击杀幽影。"""
         self.assertEqual(effective_damage(12, 0, 0), 12)
         self.assertEqual(effective_damage(12, 0, 1), 12 - HEAVY_ARMOR)
         self.assertEqual(effective_damage(12, 0, 2), 12 + MG_SHADOW_BONUS)
-        self.assertEqual(effective_damage(24, 1, 1), 24 + SNIPER_HEAVY_BONUS)
-        self.assertEqual(effective_damage(30, 2, 1), 30 - HEAVY_ARMOR)
-        self.assertEqual(effective_damage(30, 2, 2), int(30 * SHADOW_MORTAR_RESIST))
+        self.assertEqual(effective_damage(22, 1, 1), 22 + SNIPER_HEAVY_BONUS)
+        self.assertEqual(effective_damage(28, 2, 1), 28 - HEAVY_ARMOR)
+        self.assertEqual(effective_damage(28, 2, 2), int(28 * SHADOW_MORTAR_RESIST))
         self.assertEqual(effective_damage(2, 0, 1), 1)
         self.assertEqual(effective_damage(0, 0, 1), 0)
 
-        # 实战模拟校验：机枪打重甲刮痧、打幽影高频锁影一发秒杀；狙击穿甲重创重甲且优先锁定重甲。
+        # 实战模拟校验：机枪打重甲刮痧、打幽影高频锁影两拍击杀（17+17 >= 26）；狙击穿甲重创重甲且优先锁定重甲。
         mid_route = next(p for p in Field({}).routes() if p[0] == GATES[1])
         mg_res = Field({(2, 8): 0}).simulate(((1, mid_route),), record=True)
         self.assertEqual(mg_res.frames[0].shots[0][2], TOWERS[0].damage - HEAVY_ARMOR)
 
         mg_shadow = Field({(2, 8): 0}).simulate(((2, mid_route),), record=True)
         self.assertEqual(mg_shadow.frames[0].shots[0][2], TOWERS[0].damage + MG_SHADOW_BONUS)
-        self.assertTrue(mg_shadow.frames[0].shots[0][3])
+        self.assertFalse(mg_shadow.frames[0].shots[0][3])
+        self.assertTrue(mg_shadow.frames[1].shots[0][3])
+        self.assertEqual(mg_shadow.damage, 0)
 
         sniper_res = Field({(2, 8): 1}).simulate(((1, mid_route),), record=True)
         self.assertEqual(sniper_res.frames[0].shots[0][2], TOWERS[1].damage + SNIPER_HEAVY_BONUS)

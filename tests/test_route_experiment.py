@@ -15,8 +15,8 @@ class RouteTests(unittest.TestCase):
     def test_moving_sniper_switches_gate(self):
         """大纲第 4 节的两次实验均以中门 17 步路线为对照。"""
         cases = [
-            (6, (10, 0, 10), ((0, GATES[2], 24),) * 5),
-            (12, (10, 2, 8), ((0, GATES[0], 21),) * 5),
+            (6, (4, 0, 4), ((0, GATES[2], 24),) * 2),
+            (12, (4, 0, 4), ((0, GATES[0], 21),) * 2),
         ]
         for y, expected_scores, expected in cases:
             with self.subTest(y=y):
@@ -61,7 +61,7 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(len(rows), 6)
             self.assertEqual((rows[1]["列"], rows[1]["行"], rows[1]["塔型"]), ("4", "6", "狙击塔"))
             self.assertEqual((rows[1]["智能入口"], rows[1]["智能步数"]), ("南门", "24"))
-            self.assertEqual((rows[4]["最短路步数"], rows[4]["损血差"]), ("17", "8"))
+            self.assertEqual((rows[4]["最短路步数"], rows[4]["损血差"]), ("17", "4"))
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main(["--csv", str(path)])
             self.assertEqual(path.read_bytes(), original)

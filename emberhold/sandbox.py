@@ -19,7 +19,9 @@ from .analytics import seek_tick_from_x
 from .config import (
     CLASSIC_SPEC,
     DEFAULT_DIFFICULTY,
+    DIFFICULTIES,
     DIFFICULTY_LABELS,
+    DIFFICULTY_SHORT_LABELS,
     HP,
     TOWERS,
     Board,
@@ -352,7 +354,8 @@ class SandboxView:
             self._rebuild_terrain(keep_board=False)
             self.message = f"切换至 {self.spec.name}"
         elif key == "toggle_diff":
-            self.difficulty = "hard" if self.difficulty == "standard" else "standard"
+            idx = DIFFICULTIES.index(self.difficulty)
+            self.difficulty = DIFFICULTIES[(idx + 1) % len(DIFFICULTIES)]
             self._rebuild_terrain(keep_board=True)
             self.message = DIFFICULTY_LABELS[self.difficulty]
         elif key == "toggle_terrain":
@@ -855,16 +858,22 @@ class SandboxView:
             tip=f"切换地图（当前：{self.spec.name}）",
             tip_color=CYAN,
         )
+        diff_styles = {
+            "novice": "normal",
+            "standard": "selected",
+            "hard": "gold",
+            "extreme": "danger",
+        }
         _pill(
             374,
             16,
             96,
             40,
-            "高压" if self.difficulty == "hard" else "标准",
+            DIFFICULTY_SHORT_LABELS[self.difficulty],
             "toggle_diff",
             icon="sword",
-            style="gold" if self.difficulty == "hard" else "normal",
-            tip=f"切换攻势难度（当前：{DIFFICULTY_LABELS[self.difficulty]}）",
+            style=diff_styles.get(self.difficulty, "normal"),
+            tip=f"切换攻势预算难度（当前：{DIFFICULTY_LABELS[self.difficulty]}）",
         )
         _pill(
             478,

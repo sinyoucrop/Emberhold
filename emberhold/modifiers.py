@@ -134,8 +134,8 @@ ALL_MODIFIERS: tuple[WaveModifier, ...] = (
     WaveModifier(
         key="bounty",
         name="余烬悬赏",
-        summary="守住本波额外奖励 +16 金币",
-        bonus_income=16,
+        summary="守住本波额外奖励 +14 金币",
+        bonus_income=14,
         min_wave=1,
     ),
 )

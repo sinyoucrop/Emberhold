@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from .agent import DEFAULT_AI_MODE, validate_ai_mode
+from .agent import validate_ai_mode
 from .config import (
     CLASSIC_SPEC,
     DEFAULT_DIFFICULTY,
@@ -15,6 +15,7 @@ from .config import (
     TOWERS,
     Board,
     Cell,
+    get_difficulty_profile,
     get_map_spec,
     validate_difficulty,
 )
@@ -133,7 +134,9 @@ def save_match(game, slot: str = AUTOSAVE_SLOT, folder: Path | None = None) -> P
 
     difficulty = validate_difficulty(game.difficulty)
     spec = get_map_spec(game.map_key, difficulty)
-    ai_mode = validate_ai_mode(getattr(game, "ai_mode", DEFAULT_AI_MODE))
+    default_ai = get_difficulty_profile(difficulty).ai_mode
+    raw_game_ai = getattr(game, "ai_mode", default_ai)
+    ai_mode = validate_ai_mode(default_ai if raw_game_ai is None else raw_game_ai)
     classic = bool(game.classic)
     seed = None if classic else game.seed
     if seed is not None and type(seed) is not int:
@@ -213,9 +216,12 @@ def load_match(slot: str = AUTOSAVE_SLOT, folder: Path | None = None) -> SaveSta
 
     raw_map = raw.get("map_key", CLASSIC_SPEC.key)
     raw_diff = raw.get("difficulty", DEFAULT_DIFFICULTY)
-    raw_ai = raw.get("ai_mode", DEFAULT_AI_MODE)
     difficulty = validate_difficulty(raw_diff)
     spec = get_map_spec(raw_map, difficulty)
+    default_ai = get_difficulty_profile(difficulty).ai_mode
+    raw_ai = raw.get("ai_mode", default_ai)
+    if raw_ai is None:
+        raw_ai = default_ai
     ai_mode = validate_ai_mode(raw_ai)
 
     raw_classic = raw.get("classic")

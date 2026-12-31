@@ -9,6 +9,7 @@ from .config import (
     ALL_MAP_SPECS,
     DIFFICULTIES,
     DIFFICULTY_LABELS,
+    DIFFICULTY_SHORT_LABELS,
     HP,
     TOWERS,
 )
@@ -113,7 +114,7 @@ def _build_achievements(
         Achievement(
             key="hard_victory",
             name="高压守城",
-            description="在高压攻势难度下取得通关胜利",
+            description="在困难或极难难度下取得通关胜利",
             unlocked=hard_wins >= 1,
             progress="已达成" if hard_wins >= 1 else f"{hard_wins}/1",
             ratio=min(1.0, hard_wins / 1),
@@ -216,7 +217,7 @@ def compute_career(folder: Path | None = None) -> CareerStats:
                 won_maps.add(map_key)
                 if summary.final_hp == HP and summary.total_damage == 0:
                     perfect_wins += 1
-                if difficulty == "hard":
+                if difficulty in ("hard", "extreme"):
                     hard_wins += 1
 
             total_waves_cleared += summary.waves_cleared
@@ -399,6 +400,7 @@ class CareerView:
             INK,
             MUTED,
             ORANGE,
+            RED,
             TEAL,
             glow,
             ln,
@@ -557,32 +559,45 @@ class CareerView:
                 ellipsis=True,
             )
         else:
-            for hx, htitle, anchor in (
-                (52, "地图", "left"),
-                (186, "难度", "left"),
-                (332, "胜 / 场", "center"),
-                (462, "胜率", "center"),
-                (620, "最佳生命", "center"),
-            ):
-                txt(s, htitle, hx, 256, TYPO["caption"], MUTED, True, anchor)
-            ln(s, EDGE, (42, 270), (706, 270))
+            diff_colors = {
+                "novice": TEAL,
+                "standard": CYAN,
+                "hard": ORANGE,
+                "extreme": RED,
+            }
+            pair_map = {(rec.map_key, rec.difficulty): rec for rec in stats.records}
+            txt(s, "难度", 88, 254, TYPO["caption"], MUTED, True, "center")
+            txt(
+                s,
+                "灰壁关隘（胜/场 · 最佳）",
+                279,
+                254,
+                TYPO["caption"],
+                TEAL,
+                True,
+                "center",
+            )
+            txt(
+                s,
+                "余烬中庭（胜/场 · 最佳）",
+                565,
+                254,
+                TYPO["caption"],
+                CYAN,
+                True,
+                "center",
+            )
+            ln(s, EDGE, (42, 268), (706, 268))
 
-            for row_idx, rec in enumerate(stats.records):
-                ry = 278 + row_idx * 38
-                bg_row = "#192939" if row_idx % 2 == 0 else "#152331"
-                rect(s, bg_row, (40, ry, 668, 32), 8)
-                map_color = TEAL if rec.map_key == "pass" else CYAN
-                diff_short = "标准" if rec.difficulty == "standard" else "高压"
-                diff_color = GOLD if rec.difficulty == "hard" else INK
-                txt(s, rec.map_name, 52, ry + 16, TYPO["body"], map_color, True)
-                txt(s, diff_short, 186, ry + 16, TYPO["body"] - 1, diff_color, True)
+            def _draw_cell_bucket(rec: RecordBucket, col_x0: int) -> None:
+                mid_y = ry + 16
                 txt(
                     s,
-                    f"{rec.wins} / {rec.matches}",
-                    332,
-                    ry + 16,
-                    TYPO["body"],
-                    TEAL if rec.wins else MUTED,
+                    f"{rec.wins}/{rec.matches}",
+                    col_x0 + 54,
+                    mid_y,
+                    TYPO["body"] - 1,
+                    TEAL if rec.wins else (INK if rec.matches else MUTED),
                     True,
                     "center",
                 )
@@ -590,19 +605,73 @@ class CareerView:
                 txt(
                     s,
                     rate_str,
-                    462,
-                    ry + 16,
-                    TYPO["body"],
+                    col_x0 + 128,
+                    mid_y,
+                    TYPO["caption"],
                     INK if rec.matches else MUTED,
                     False,
                     "center",
                 )
                 hp_col = GOLD if rec.best_hp == HP else TEAL if rec.wins else MUTED
                 if rec.wins:
-                    draw_icon(s, "heart", 584, ry + 16, 14, hp_col)
-                    txt(s, f"{rec.best_hp}/{HP}", 600, ry + 16, TYPO["body"], hp_col, True)
+                    draw_icon(s, "heart", col_x0 + 188, mid_y, 13, hp_col)
+                    txt(
+                        s,
+                        f"{rec.best_hp}/{HP}",
+                        col_x0 + 202,
+                        mid_y,
+                        TYPO["body"] - 1,
+                        hp_col,
+                        True,
+                    )
                 else:
-                    txt(s, "—", 620, ry + 16, TYPO["body"], MUTED, False, "center")
+                    txt(s, "—", col_x0 + 220, mid_y, TYPO["body"] - 1, MUTED, False, "center")
+
+            def _fmt_bucket_tip(rec: RecordBucket) -> str:
+                short_map = rec.map_name[:2] if rec.map_key == "pass" else rec.map_name[-2:]
+                if not rec.matches:
+                    return f"{short_map} 暂无"
+                rate = f"{rec.win_rate * 100:.0f}%"
+                best = f"{rec.best_hp}/{HP}" if rec.wins else "未通"
+                return f"{short_map} {rec.wins}/{rec.matches}({rate}) {best}"
+
+            for row_idx, diff in enumerate(DIFFICULTIES):
+                ry = 276 + row_idx * 38
+                row_rect = pg.Rect(40, ry, 668, 32)
+                hovered_row = row_rect.collidepoint(self.mouse)
+                diff_col = diff_colors.get(diff, INK)
+                bg_row = (
+                    "#213649" if hovered_row else ("#192939" if row_idx % 2 == 0 else "#152331")
+                )
+                rect(s, bg_row, row_rect, 8)
+                if hovered_row:
+                    rect(s, diff_col, row_rect, 8, 1)
+
+                draw_badge(
+                    s,
+                    88,
+                    ry + 6,
+                    DIFFICULTY_SHORT_LABELS[diff],
+                    color=diff_col,
+                    bg="#101f2b",
+                    font_size=TYPO["caption"] - 1,
+                    height=20,
+                    align="center",
+                )
+                ln(s, EDGE, (136, ry + 6), (136, ry + 26))
+                p_rec = pair_map[("pass", diff)]
+                c_rec = pair_map[("citadel", diff)]
+                _draw_cell_bucket(p_rec, 136)
+                ln(s, EDGE, (422, ry + 6), (422, ry + 26))
+                _draw_cell_bucket(c_rec, 422)
+
+                if hovered_row:
+                    hover_tip = (
+                        f"{DIFFICULTY_LABELS[diff]}  |  "
+                        f"{_fmt_bucket_tip(p_rec)}  |  {_fmt_bucket_tip(c_rec)}",
+                        self.mouse,
+                        diff_col,
+                    )
 
         # 第二行右：防塔累计数据 (x=744..1176, y=196..436)
         draw_panel(s, (744, 196, 432, 240), style="panel", accent=CYAN)

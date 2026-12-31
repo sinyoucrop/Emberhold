@@ -11,10 +11,7 @@ import pygame as pg
 from .advisor import preview_purchase
 from .advisor_panel import AdvisorPanel
 from .agent import (
-    AI_MODE_DESCRIPTIONS,
     AI_MODE_LABELS,
-    AI_MODES,
-    DEFAULT_AI_MODE,
     describe,
     gates,
     tactics_tags,
@@ -50,6 +47,7 @@ from .art import (
     grid_metrics,
     heat_tile,
     jammed_badge,
+    label,
     ln,
     pending_badge,
     poly,
@@ -68,6 +66,7 @@ from .config import (
     DIFFICULTIES,
     DIFFICULTY_DESCRIPTIONS,
     DIFFICULTY_LABELS,
+    DIFFICULTY_PROFILES,
     HEAVY_ARMOR,
     HP,
     MG_SHADOW_BONUS,
@@ -78,6 +77,7 @@ from .config import (
     TOWERS,
     UNITS,
     dist,
+    get_difficulty_profile,
     get_map_spec,
     validate_difficulty,
 )
@@ -94,6 +94,7 @@ from .tactics import analyze_defense, preview_placement, risk_level
 from .terrain import CLASSIC_MAP, MapLayout, default_map, generate_map
 from .tutorial import TutorialGuide
 from .ui_skin import (
+    draw_badge,
     draw_button,
     draw_icon,
     draw_icon_button,
@@ -103,8 +104,16 @@ from .ui_skin import (
     draw_toast,
     draw_tooltip,
     ease_out_cubic,
+    wrap_text,
 )
 from .vfx import CombatVFX
+
+_DIFF_ACCENT_COLORS: dict[str, str] = {
+    "teal": TEAL,
+    "cyan": CYAN,
+    "orange": ORANGE,
+    "red": RED,
+}
 
 _SPEED_CYCLE: dict[float, float] = {0.5: 1.0, 1.0: 2.0, 2.0: 4.0, 4.0: 0.5}
 _SPEED_KEYS: dict[int, float] = {pg.K_1: 0.5, pg.K_2: 1.0, pg.K_3: 2.0, pg.K_4: 4.0}
@@ -127,6 +136,18 @@ _ENEMY_ROLES: tuple[str, ...] = (
     f"偶数拍 1 格 · {HEAVY_ARMOR} 护甲（狙击破甲克制）",
     f"每拍 2 格 · W3 解锁 · 穿路障 · 闪避 {round(SHADOW_MORTAR_RESIST * 100)}% 迫击炮",
 )
+
+
+def _mix_hex(base_hex: str, accent_hex: str, ratio: float) -> tuple[int, int, int]:
+    """将强调色按 ratio 混入深色基底，用于四档难度条的柔和选中底色与渐变轨道。"""
+    b = pg.Color(base_hex)
+    a = pg.Color(accent_hex)
+    t = max(0.0, min(1.0, ratio))
+    return (
+        round(b.r + (a.r - b.r) * t),
+        round(b.g + (a.g - b.g) * t),
+        round(b.b + (a.b - b.b) * t),
+    )
 
 
 def _short_error_tag(err: str) -> str:
@@ -155,14 +176,14 @@ class Game:
         classic: bool = False,
         seed: int | None = None,
         map_key: str = CLASSIC_SPEC.key,
-        ai_mode: str = DEFAULT_AI_MODE,
+        ai_mode: str | None = None,
         difficulty: str = DEFAULT_DIFFICULTY,
         muted: bool = False,
         settings: UserSettings | None = None,
         saves_folder: Path | None = None,
         blueprints_folder: Path | None = None,
     ):
-        """创建逻辑画布并初始化对局；默认进入随机模式、标准攻势与完全体协同 AI。"""
+        """创建逻辑画布并初始化对局；默认进入随机模式与标准难度（自动跟随对应 AI 策略）。"""
         self.s = pg.Surface((W, H))
         self.mouse = (-1, -1)
         self.mouse_down: bool = False
@@ -187,7 +208,11 @@ class Game:
         self._modal_difficulty = self.difficulty
         self.map_key = get_map_spec(map_key, self.difficulty).key
         self._modal_map_key = self.map_key
-        self.ai_mode = validate_ai_mode(ai_mode)
+        self.ai_mode = (
+            get_difficulty_profile(self.difficulty).ai_mode
+            if ai_mode is None
+            else validate_ai_mode(ai_mode)
+        )
         self._modal_ai_mode = self.ai_mode
         self._fixed_seed = seed
         self._seed_rng = random.SystemRandom()
@@ -232,6 +257,8 @@ class Game:
         self._modal_map_key = spec.key
         if ai_mode is not None:
             self.ai_mode = validate_ai_mode(ai_mode)
+        elif difficulty is not None:
+            self.ai_mode = get_difficulty_profile(self.difficulty).ai_mode
         self._modal_ai_mode = self.ai_mode
         if classic is not None:
             self.classic = classic
@@ -893,32 +920,34 @@ class Game:
             self.reset(
                 classic=False,
                 map_key=self._modal_map_key,
-                ai_mode=self._modal_ai_mode,
+                ai_mode=None,
                 difficulty=self._modal_difficulty,
             )
+            expected_ai = get_difficulty_profile(self.difficulty).ai_mode
             diff_suffix = (
                 f" · {DIFFICULTY_LABELS[self.difficulty]}"
                 if self.difficulty != DEFAULT_DIFFICULTY
                 else ""
             )
             ai_suffix = (
-                f" · AI：{AI_MODE_LABELS[self.ai_mode]}" if self.ai_mode != DEFAULT_AI_MODE else ""
+                f" · AI：{AI_MODE_LABELS[self.ai_mode]}" if self.ai_mode != expected_ai else ""
             )
             self.toast(f"已切换 {self.spec.name} 随机图  #{self.seed}{diff_suffix}{ai_suffix}")
         elif a == "reset_classic":
             self.reset(
                 classic=True,
                 map_key=self._modal_map_key,
-                ai_mode=self._modal_ai_mode,
+                ai_mode=None,
                 difficulty=self._modal_difficulty,
             )
+            expected_ai = get_difficulty_profile(self.difficulty).ai_mode
             diff_suffix = (
                 f" · {DIFFICULTY_LABELS[self.difficulty]}"
                 if self.difficulty != DEFAULT_DIFFICULTY
                 else ""
             )
             ai_suffix = (
-                f" · AI：{AI_MODE_LABELS[self.ai_mode]}" if self.ai_mode != DEFAULT_AI_MODE else ""
+                f" · AI：{AI_MODE_LABELS[self.ai_mode]}" if self.ai_mode != expected_ai else ""
             )
             self.toast(f"已切换 {self.spec.name} 经典固定图（无波次词条）{diff_suffix}{ai_suffix}")
         elif isinstance(a, str) and a.startswith("choose_map:"):
@@ -927,9 +956,7 @@ class Game:
         elif isinstance(a, str) and a.startswith("choose_difficulty:"):
             chosen_diff = a.split(":", 1)[1]
             self._modal_difficulty = validate_difficulty(chosen_diff)
-        elif isinstance(a, str) and a.startswith("choose_ai:"):
-            chosen_ai = a.split(":", 1)[1]
-            self._modal_ai_mode = validate_ai_mode(chosen_ai)
+            self._modal_ai_mode = get_difficulty_profile(self._modal_difficulty).ai_mode
         elif self.modal == "stats" and a in ("stats", "prev", "next"):
             if a == "stats":
                 self.modal = ""
@@ -2479,20 +2506,29 @@ class Game:
         draw_panel(s, (744, 524, 432, 178), style="panel", accent=ORANGE)
         draw_icon(s, "sword", 772, 550, 18, ORANGE)
         txt(s, "敌情", 788, 550, 18, INK, True)
-        badges: list[str] = []
+        diff_profile = get_difficulty_profile(self.difficulty)
+        badge_x = 838
         if self.difficulty != DEFAULT_DIFFICULTY:
-            badges.append(DIFFICULTY_LABELS[self.difficulty][:2])
-        if self.ai_mode != DEFAULT_AI_MODE:
-            badges.append(AI_MODE_LABELS[self.ai_mode][:2])
-        if badges:
-            badge_col = (
-                RED
-                if self.difficulty != DEFAULT_DIFFICULTY
-                else ORANGE
-                if self.ai_mode == "basic"
-                else CYAN
+            badge_r = draw_badge(
+                s,
+                badge_x,
+                539,
+                diff_profile.short_label,
+                color=_DIFF_ACCENT_COLORS[diff_profile.accent],
+                font_size=12,
+                height=22,
             )
-            txt(s, " · ".join(badges), 842, 550, 13, badge_col, True, maxw=160)
+            badge_x = badge_r.right + 6
+        if self.ai_mode != diff_profile.ai_mode:
+            draw_badge(
+                s,
+                badge_x,
+                539,
+                f"AI:{AI_MODE_LABELS[self.ai_mode][:2]}",
+                color=ORANGE if self.ai_mode == "basic" else CYAN,
+                font_size=12,
+                height=22,
+            )
         budget_now = mod.effective_budget(self.w, spec.budget)
         txt(
             s,
@@ -3188,51 +3224,180 @@ class Game:
                         f"每波 +{m_spec.income} 金 · 路障上限 {m_spec.max_barricades}",
                         (box.centerx, box.top),
                     )
-            txt(s, "难度", 308, 320, 14, MUTED, True)
-            for idx, diff_key in enumerate(DIFFICULTIES):
-                bx = 308 + idx * 298
-                selected = self._modal_difficulty == diff_key
-                self.btn(
-                    bx,
-                    336,
-                    286,
-                    44,
-                    DIFFICULTY_LABELS[diff_key],
-                    f"choose_difficulty:{diff_key}",
-                    "danger"
-                    if (selected and diff_key == "hard")
-                    else "selected"
-                    if selected
-                    else "normal",
-                    15,
-                    icon="sword",
-                    selected=selected,
-                    tooltip=DIFFICULTY_DESCRIPTIONS[diff_key],
-                )
-            txt(s, "攻城 AI", 308, 408, 14, MUTED, True)
-            for idx, mode_key in enumerate(AI_MODES):
-                bx = 308 + idx * 199
-                selected = self._modal_ai_mode == mode_key
-                self.btn(
-                    bx,
-                    424,
-                    186,
-                    44,
-                    AI_MODE_LABELS[mode_key],
-                    f"choose_ai:{mode_key}",
-                    "selected" if selected else "normal",
-                    15,
-                    icon="advisor",
-                    selected=selected,
-                    tooltip=AI_MODE_DESCRIPTIONS[mode_key],
-                )
-            ln(s, EDGE, (308, 492), (892, 492))
+            chosen_profile = get_difficulty_profile(self._modal_difficulty)
+            chosen_accent = _DIFF_ACCENT_COLORS[chosen_profile.accent]
             chosen_spec = get_map_spec(self._modal_map_key, self._modal_difficulty)
-            summary_line = (
-                f"{chosen_spec.name} · {DIFFICULTY_LABELS[self._modal_difficulty]}"
-                f" · {AI_MODE_LABELS[self._modal_ai_mode]}"
+            active_idx = DIFFICULTIES.index(self._modal_difficulty)
+
+            # 难度条标题行：左侧“难度”，右侧实时展示当前档位及绑定 AI
+            txt(s, "难度", 308, 316, 14, MUTED, True)
+            txt(
+                s,
+                f"{chosen_profile.label} · {AI_MODE_LABELS[chosen_profile.ai_mode]}",
+                892,
+                316,
+                14,
+                chosen_accent,
+                True,
+                "right",
+                360,
+                ellipsis=True,
             )
-            txt(s, summary_line, 600, 522, 15, GOLD, True, "center", 560)
+
+            # 4 档分段难度条（y=334..382）：上部 4 个紧邻分段按钮 + 底部连通渐变进度轨道
+            bar_x, bar_w = 308, 584
+            seg_gap = 4
+            seg_w = (bar_w - seg_gap * (len(DIFFICULTIES) - 1)) // len(DIFFICULTIES)
+            seg_y, seg_h = 334, 36
+            for idx, diff_key in enumerate(DIFFICULTIES):
+                profile = DIFFICULTY_PROFILES[diff_key]
+                accent = _DIFF_ACCENT_COLORS[profile.accent]
+                bx = bar_x + idx * (seg_w + seg_gap)
+                seg_rect = pg.Rect(bx, seg_y, seg_w, seg_h)
+                selected = idx == active_idx
+                hover = seg_rect.collidepoint(self.mouse)
+                self.buttons.append((seg_rect, f"choose_difficulty:{diff_key}"))
+
+                r_left = 9 if idx == 0 else 4
+                r_right = 9 if idx == len(DIFFICULTIES) - 1 else 4
+                fill_col = (
+                    _mix_hex("#0f1924", accent, 0.28 if not hover else 0.36)
+                    if selected
+                    else ("#213447" if hover else "#162434")
+                )
+                border_col = (
+                    accent if selected else (_mix_hex("#2a3d4d", accent, 0.55) if hover else EDGE)
+                )
+                pg.draw.rect(
+                    s,
+                    fill_col,
+                    seg_rect,
+                    border_top_left_radius=r_left,
+                    border_bottom_left_radius=r_left,
+                    border_top_right_radius=r_right,
+                    border_bottom_right_radius=r_right,
+                )
+                if selected:
+                    hi_rect = pg.Rect(seg_rect.x + 8, seg_rect.y + 2, seg_rect.width - 16, 2)
+                    rect(s, _mix_hex(accent, "#ffffff", 0.35), hi_rect, 1)
+                pg.draw.rect(
+                    s,
+                    border_col,
+                    seg_rect,
+                    width=2 if selected else 1,
+                    border_top_left_radius=r_left,
+                    border_bottom_left_radius=r_left,
+                    border_top_right_radius=r_right,
+                    border_bottom_right_radius=r_right,
+                )
+                dot_x = seg_rect.centerx - 24
+                dot(
+                    s,
+                    accent if (selected or hover) else _mix_hex("#2a3d4d", accent, 0.65),
+                    (dot_x, seg_rect.centery),
+                    4 if selected else 3,
+                )
+                txt(
+                    s,
+                    DIFFICULTY_LABELS[diff_key],
+                    seg_rect.centerx + 7,
+                    seg_rect.centery,
+                    15,
+                    INK if selected else ("#dce7ee" if hover else MUTED),
+                    True,
+                    "center",
+                )
+                if hover:
+                    self._set_tooltip(
+                        DIFFICULTY_DESCRIPTIONS[diff_key], (seg_rect.centerx, seg_rect.top)
+                    )
+
+            # 底部连通进度轨道（y=376..382）：暗槽 + 从左至当前档位右端的分段强调色渐变条
+            track_rect = pg.Rect(bar_x, 376, bar_w, 6)
+            rect(s, "#0d1621", track_rect, 3)
+            rect(s, "#223447", track_rect, 3, 1)
+            fill_w = min(bar_w, (active_idx + 1) * seg_w + active_idx * seg_gap)
+            stops = [_DIFF_ACCENT_COLORS[DIFFICULTY_PROFILES[k].accent] for k in DIFFICULTIES]
+            grad_surf = pg.Surface((fill_w, 6), pg.SRCALPHA)
+            for gx in range(fill_w):
+                pos = (gx / max(1, bar_w - 1)) * (len(stops) - 1)
+                left_i = min(len(stops) - 2, int(pos))
+                frac = pos - left_i
+                col = _mix_hex(stops[left_i], stops[left_i + 1], frac)
+                pg.draw.line(grad_surf, (*col, 255), (gx, 0), (gx, 5))
+            mask_surf = pg.Surface((fill_w, 6), pg.SRCALPHA)
+            rect(mask_surf, (255, 255, 255, 255), (0, 0, fill_w, 6), 3)
+            grad_surf.blit(mask_surf, (0, 0), special_flags=pg.BLEND_RGBA_MULT)
+            s.blit(grad_surf, track_rect.topleft)
+
+            # 实时档位详情卡（y=396..478）
+            detail_rect = pg.Rect(308, 396, 584, 82)
+            draw_panel(s, detail_rect, style="card", border_color=EDGE, radius=11)
+            rect(
+                s,
+                chosen_accent,
+                (detail_rect.x + 2, detail_rect.y + 9, 4, detail_rect.height - 18),
+                2,
+            )
+            budget_text = (
+                f"6波预算 {chosen_spec.budget[0]}→{chosen_spec.budget[-1]}"
+                f"（共 {sum(chosen_spec.budget)}）"
+            )
+            b_surf = label(budget_text, 12, GOLD, True)
+            chip_w = b_surf.get_width() + 18
+            chip_rect = pg.Rect(detail_rect.right - 14 - chip_w, 405, chip_w, 22)
+            rect(s, "#111d2a", chip_rect, 11)
+            rect(s, chosen_accent, chip_rect, 11, 1)
+            txt(s, budget_text, *chip_rect.center, 12, GOLD, True, "center")
+            txt(
+                s,
+                chosen_profile.tagline,
+                326,
+                416,
+                14,
+                chosen_accent,
+                True,
+                "left",
+                max(100, chip_rect.left - 336),
+                ellipsis=True,
+            )
+            ln(s, "#243648", (326, 434), (878, 434))
+            desc_lines = wrap_text(chosen_profile.description, 12, False, 552, max_lines=2)
+            if len(desc_lines) == 1:
+                txt(
+                    s,
+                    chosen_profile.description,
+                    326,
+                    448,
+                    12,
+                    INK,
+                    False,
+                    "left",
+                    552,
+                    ellipsis=True,
+                )
+                txt(
+                    s,
+                    "注：标准 / 困难 / 极难共享同一完整协同 AI，仅兵力预算递进",
+                    326,
+                    466,
+                    11,
+                    MUTED,
+                    False,
+                    "left",
+                    552,
+                    ellipsis=True,
+                )
+            else:
+                txt(s, desc_lines[0], 326, 447, 12, INK, False, "left", 552, ellipsis=True)
+                txt(s, desc_lines[1], 326, 464, 12, MUTED, False, "left", 552, ellipsis=True)
+
+            ln(s, EDGE, (308, 494), (892, 494))
+            summary_line = (
+                f"{chosen_spec.name} · {chosen_profile.label}"
+                f"（{AI_MODE_LABELS[chosen_profile.ai_mode]}）"
+            )
+            txt(s, summary_line, 600, 524, 15, GOLD, True, "center", 560)
             self.btn(308, 560, 174, 54, "取消", "quitmodal", n=15, icon="close")
             self.btn(
                 498,

@@ -66,14 +66,38 @@ def validate_ai_mode(ai_mode: str) -> str:
     return ai_mode
 
 
-# 排序时以最小值为优，负号将伤害、突破数和花费转换为降序；同分时优先无冗余时序的简洁编队。
-Score = tuple[int, int, int, int, int, Team]
+# 排序时以最小值为优：主目标为最大化伤害与突破数，次目标按逼近炉心深度、防线承压与战术丰富度排序。
+Score = tuple[int, int, int, int, int, int, int, int, Team]
 
 
 def _path_exposure(field: Field, path: Route, *, kind: int = 0) -> float:
     """计算路径沿途（不含炉心）的累计风险暴露值，供分兵与战术选路排序。"""
     risk = field._shadow_risk if kind == 2 else field.risk
     return sum(risk[cell] for cell in path[:-1])
+
+
+def _tactical_richness(team: Team, board: Board, field: Field, spec: MapSpec) -> int:
+    """衡量编队采用的协同战术维度，仅在零伤且战场压迫度同分时作为平局打破项。"""
+    orders = [normalize_order(item) for item in team]
+    richness = 0
+    used_gates = {o.path[0] for o in orders if o.path and o.path[0] in spec.gates}
+    used_paths = {o.path for o in orders}
+    if len(used_gates) >= 2:
+        richness += 2
+    elif len(used_paths) >= 2:
+        richness += 1
+    if board and any(o.kind == 2 and any(cell in board for cell in o.path) for o in orders):
+        richness += 2
+    if len(orders) >= 2 and any(o.delay > 0 for o in orders):
+        richness += 1
+    rally_counts = Counter(o.rally for o in orders if o.rally > 0)
+    if any(
+        cnt >= 2
+        and any(o.rally == gid and field.rally_step(o.path, o.kind) is not None for o in orders)
+        for gid, cnt in rally_counts.items()
+    ):
+        richness += 1
+    return richness
 
 
 def _best_gate_paths(
@@ -192,8 +216,134 @@ def _clear_timing(team: Team) -> Team | None:
     return None if cleaned == team else cleaned
 
 
+def _delay_team_by_kind(team: Team, target_kind: int, delay: int) -> Team | None:
+    """对编队中指定兵种统一施加出生延迟，用于重甲先行吸火后快兵/幽影错峰进场。"""
+    clamped = min(MAX_SPAWN_DELAY, max(0, delay))
+    out = tuple(
+        compact_order(
+            o.kind,
+            o.path,
+            clamped if o.kind == target_kind else o.delay,
+            0,
+        )
+        for raw in team
+        if (o := normalize_order(raw)) is not None
+    )
+    return None if out == team else out
+
+
+def _drop_orphan_rally(team: Team) -> Team:
+    """清除仅含 1 名单位的孤立集结编组号，避免战报出现无意义的单兵 rally 标记。"""
+    orders = [normalize_order(raw) for raw in team]
+    rally_counts = Counter(o.rally for o in orders if o.rally > 0)
+    if not any(cnt == 1 for cnt in rally_counts.values()):
+        return team
+    return tuple(
+        compact_order(
+            o.kind, o.path, o.delay, 0 if o.rally > 0 and rally_counts[o.rally] < 2 else o.rally
+        )
+        for o in orders
+    )
+
+
+def _single_group_swaps(
+    team: Team,
+    field: Field,
+    ground_paths: list[Route],
+    shadow_paths: list[Route],
+    unlocked: range,
+    unit_costs: dict[int, int],
+    budget: int,
+    modifier: WaveModifier,
+) -> list[Team]:
+    """生成针对场内主塔型的单组兵种替换候选（严守预算与通行层合法性）。"""
+    orders = [normalize_order(raw) for raw in team]
+    has_mg = 0 in field.tower_kinds
+    has_sniper = 1 in field.tower_kinds
+    has_mortar = 2 in field.tower_kinds
+    best_ground = _best_gate_paths(field, ground_paths, kind=0)
+    best_shadow = _best_gate_paths(field, shadow_paths, kind=2) if 2 in unlocked else best_ground
+    if not best_ground:
+        return []
+
+    candidates: list[Team] = []
+    # 按防线主塔型确定优先尝试的兵种替换方向（旧兵种 -> 新兵种）。
+    swap_pairs: list[tuple[int, int]] = []
+    if has_mg and 1 in unlocked:
+        swap_pairs.append((0, 1))
+        if 2 in unlocked:
+            swap_pairs.append((2, 1))
+    if has_sniper:
+        if 2 in unlocked:
+            swap_pairs.append((1, 2))
+        swap_pairs.append((1, 0))
+    if has_mortar:
+        if 2 in unlocked:
+            swap_pairs.append((0, 2))
+        if 1 in unlocked:
+            swap_pairs.append((0, 1))
+    # 通用兜底替换，覆盖无明显单塔偏重的混合防线。
+    for src in (0, 1, 2):
+        for dst in (1, 2, 0):
+            if src != dst and src in unlocked and dst in unlocked and (src, dst) not in swap_pairs:
+                swap_pairs.append((src, dst))
+
+    for src, dst in swap_pairs:
+        src_indices = [i for i, o in enumerate(orders) if o.kind == src]
+        if not src_indices:
+            continue
+        dst_paths = best_shadow if dst == 2 else best_ground
+        dst_path = dst_paths[0]
+        dst_cost = unit_costs[dst]
+        src_cost = unit_costs[src]
+        # 计算需要移除多少个 src 单位以腾出购买至少 1 个 dst 单位的预算。
+        cur_spent = price(team, modifier)
+        need_remove = 1
+        while (
+            need_remove < len(src_indices)
+            and budget - (cur_spent - need_remove * src_cost) < dst_cost
+        ):
+            need_remove += 1
+        remove_set = set(src_indices[-need_remove:])
+        kept = [o for i, o in enumerate(orders) if i not in remove_set]
+        rem = budget - sum(unit_costs[o.kind] for o in kept)
+        if rem < dst_cost:
+            continue
+        # 若原兵种为地面路线则尽量保持同门；穿障路线仅允许幽影沿用，地面兵改走合法地面路线。
+        sample_src = orders[src_indices[-1]]
+        if dst == 2:
+            use_path = dst_path
+        elif set(sample_src.path) - field.cells:
+            same_gate = [p for p in ground_paths if p[0] == sample_src.path[0]]
+            use_path = same_gate[0] if same_gate else dst_path
+        else:
+            use_path = sample_src.path
+        add_cnt = rem // dst_cost
+        rebuilt: list[OrderLike] = [compact_order(o.kind, o.path, o.delay, o.rally) for o in kept]
+        for _ in range(add_cnt):
+            rebuilt.append(compact_order(dst, use_path, 0, 0))
+        leftover = rem - add_cnt * dst_cost
+        min_cost = min(unit_costs.values())
+        while leftover >= min_cost:
+            filler = next(
+                (k for k in (2, 0, 1) if k in unlocked and unit_costs[k] <= leftover), None
+            )
+            if filler is None:
+                break
+            f_path = best_shadow[0] if filler == 2 else best_ground[0]
+            rebuilt.append(compact_order(filler, f_path, 0, 0))
+            leftover -= unit_costs[filler]
+        cand = _drop_orphan_rally(tuple(rebuilt))
+        if cand and cand != team:
+            candidates.append(cand)
+        if len(candidates) >= 4:
+            break
+    return candidates
+
+
 def _seed_tactical_templates(
     field: Field,
+    board: Board,
     ground_paths: list[Route],
     shadow_paths: list[Route],
     unlocked: range,
@@ -203,11 +353,17 @@ def _seed_tactical_templates(
     limit_cap: int,
     pool: dict[Team, Score],
 ) -> None:
-    """生成多路分兵、迫击炮错峰防溅射与射程外协同集结的战术热启动模板。"""
+    """生成多门分兵、混编钳击、穿障夹击、反迫击炮错峰、反狙击饱和强冲与集结热启动模板。"""
     if not field.towers or len(pool) >= limit_cap:
         return
 
-    # 1. 多门/多路分兵模板：把同类单位均摊到暴露最低的 2–3 扇城门。
+    best_ground = _best_gate_paths(field, ground_paths, kind=0)
+    best_shadow = _best_gate_paths(field, shadow_paths, kind=2) if 2 in unlocked else best_ground
+    has_sniper = 1 in field.tower_kinds
+    has_bypass = 2 in unlocked and shadow_paths != ground_paths
+    min_fast_cost = min(unit_costs[k] for k in unlocked if k != 1)
+
+    # 1. 多门/多路分兵模板：把同类单位均摊到暴露最低的 2–3 扇城门，并试同步集结变体。
     for kind in unlocked:
         if len(pool) >= limit_cap:
             return
@@ -222,7 +378,6 @@ def _seed_tactical_templates(
             chosen = best_gates[:fanout]
             split_team = tuple(compact_order(kind, chosen[i % fanout]) for i in range(count))
             evaluate(split_team)
-            # 若多门都有射程外安全格，顺带测试多门同步集结包抄。
             if (
                 len(pool) < limit_cap
                 and sum(field.rally_step(p, kind) is not None for p in chosen) >= 2
@@ -231,7 +386,7 @@ def _seed_tactical_templates(
                 if synced is not None:
                     evaluate(synced)
 
-    # 2. 迫击炮错峰模板：当场上存在迫击炮时，对最优单路满编尝试错峰拉开溅射距离与诱饵冲装填。
+    # 2. 迫击炮错峰模板：单兵种错峰 + 诱饵冲装填 + 重甲先行/快兵错峰混编。
     if field.has_mortar:
         for kind in unlocked:
             if len(pool) >= limit_cap:
@@ -245,11 +400,159 @@ def _seed_tactical_templates(
             evaluate(_stagger_team(base_full))
             if len(pool) < limit_cap and kind != 1:
                 evaluate(_stagger_team(base_full, step=2 if kind == 2 else 3, decoy_only=True))
+        if budget >= unit_costs[1] + min_fast_cost and best_ground:
+            tank_path = best_ground[0]
+            for fast_kind in (k for k in (2, 0) if k in unlocked):
+                if len(pool) >= limit_cap:
+                    return
+                fast_gates = best_shadow if fast_kind == 2 else best_ground
+                rem = budget - unit_costs[1]
+                fast_cnt = rem // unit_costs[fast_kind]
+                if fast_cnt < 1:
+                    continue
+                # 同门重甲 0 拍先行 + 快兵错峰避溅射。
+                same_fast = fast_gates[0]
+                mixed_same = tuple(
+                    [compact_order(1, tank_path, 0, 0)]
+                    + [
+                        compact_order(
+                            fast_kind,
+                            same_fast,
+                            min(MAX_SPAWN_DELAY, (i + 1) * (2 if fast_kind == 2 else 3)),
+                            0,
+                        )
+                        for i in range(fast_cnt)
+                    ]
+                )
+                evaluate(mixed_same)
+                # 分门避溅射混编：重甲顶一门，快兵从低暴露另一门错峰切入。
+                if len(fast_gates) >= 2 and len(pool) < limit_cap:
+                    alt_fast = next((p for p in fast_gates if p[0] != tank_path[0]), fast_gates[0])
+                    mixed_split = tuple(
+                        [compact_order(1, tank_path, 0, 0)]
+                        + [
+                            compact_order(
+                                fast_kind,
+                                alt_fast,
+                                min(MAX_SPAWN_DELAY, 2 + i * (2 if fast_kind == 2 else 3)),
+                                0,
+                            )
+                            for i in range(fast_cnt)
+                        ]
+                    )
+                    evaluate(mixed_split)
 
-    # 3. 重甲掩护快兵射程外集结强冲模板。
-    min_fast_cost = min(unit_costs[k] for k in unlocked if k != 1)
+    # 3. 路障穿障夹击：地面重甲绕路吸火 + 幽影直穿路障（直冲、延迟入场、射程外集结）。
+    if has_bypass and budget >= unit_costs[1] + unit_costs[2] and best_ground:
+        bypass_routes = sorted(
+            (p for p in shadow_paths if any(cell in board for cell in p)),
+            key=lambda p: (_path_exposure(field, p, kind=2), len(p), p),
+        )
+        if bypass_routes:
+            g_path = best_ground[0]
+            s_path = bypass_routes[0]
+            for heavy_cnt in (1, 2):
+                rem = budget - heavy_cnt * unit_costs[1]
+                shadow_cnt = rem // unit_costs[2]
+                if shadow_cnt < 1 or len(pool) >= limit_cap:
+                    continue
+                leftover = rem - shadow_cnt * unit_costs[2]
+                extras = (
+                    [compact_order(0, g_path)] * (leftover // unit_costs[0])
+                    if leftover >= unit_costs[0]
+                    else []
+                )
+                pincer = tuple(
+                    [compact_order(1, g_path)] * heavy_cnt
+                    + extras
+                    + [compact_order(2, s_path)] * shadow_cnt
+                )
+                evaluate(pincer)
+                if len(pool) < limit_cap:
+                    delayed = _delay_team_by_kind(pincer, 2, 4)
+                    if delayed is not None:
+                        evaluate(delayed)
+                if len(pool) < limit_cap:
+                    synced = _rally_team(pincer, field, heavy_first=True)
+                    if synced is not None:
+                        evaluate(synced)
+
+    # 4. 多门混编钳击（声东击西）：重甲（+斥候）压制一门吸火，快兵/幽影从低暴露另一门包抄。
+    if len(best_ground) >= 2 and budget >= unit_costs[1] + min_fast_cost:
+        for fast_kind in (k for k in (2, 0) if k in unlocked):
+            if len(pool) >= limit_cap:
+                return
+            fast_gates = best_shadow if fast_kind == 2 else best_ground
+            flank_path = fast_gates[0]
+            tank_path = next((p for p in best_ground if p[0] != flank_path[0]), best_ground[1])
+            for heavy_cnt in (1, 2):
+                rem = budget - heavy_cnt * unit_costs[1]
+                if heavy_cnt == 2 and rem < 2 * unit_costs[fast_kind]:
+                    continue
+                fast_cnt = rem // unit_costs[fast_kind]
+                if fast_cnt < 1 or len(pool) >= limit_cap:
+                    continue
+                leftover = rem - fast_cnt * unit_costs[fast_kind]
+                extras = (
+                    [compact_order(0, tank_path)] * (leftover // unit_costs[0])
+                    if leftover >= unit_costs[0]
+                    else []
+                )
+                flank = tuple(
+                    [compact_order(1, tank_path)] * heavy_cnt
+                    + extras
+                    + [compact_order(fast_kind, flank_path)] * fast_cnt
+                )
+                evaluate(flank)
+                if len(pool) < limit_cap:
+                    synced = _rally_team(flank, field, heavy_first=True)
+                    if synced is not None:
+                        evaluate(synced)
+        # 含斥候陪跑重甲 + 幽影侧翼的经典声东击西变体。
+        if (
+            2 in unlocked
+            and budget >= unit_costs[1] + unit_costs[0] + unit_costs[2]
+            and len(pool) < limit_cap
+        ):
+            flank_path = best_shadow[0]
+            tank_path = next((p for p in best_ground if p[0] != flank_path[0]), best_ground[1])
+            rem = budget - unit_costs[1] - unit_costs[0]
+            s_cnt = rem // unit_costs[2]
+            if s_cnt >= 1:
+                decoy_flank = tuple(
+                    [compact_order(1, tank_path), compact_order(0, tank_path)]
+                    + [compact_order(2, flank_path)] * s_cnt
+                )
+                evaluate(decoy_flank)
+                if len(pool) < limit_cap:
+                    synced = _rally_team(decoy_flank, field, heavy_first=True)
+                    if synced is not None:
+                        evaluate(synced)
+
+    # 5. 反狙击多门同步饱和强冲：拉扯狙击塔 2 拍间隔与救核目标切换。
+    if has_sniper and len(best_ground) >= 2:
+        for fanout in (2, 3):
+            if len(best_ground) < fanout or len(pool) >= limit_cap:
+                continue
+            # 构造跨多门的混编（重甲 + 幽影/斥候）同步集结饱和冲锋。
+            fast_kind = 2 if 2 in unlocked else 0
+            fast_gates = best_shadow if fast_kind == 2 else best_ground
+            if len(fast_gates) < fanout:
+                continue
+            chosen_ground = best_ground[:fanout]
+            chosen_fast = fast_gates[:fanout]
+            if budget >= unit_costs[1] + fanout * unit_costs[fast_kind]:
+                orders: list[OrderLike] = [compact_order(1, chosen_ground[0], 0, 1)]
+                rem = budget - unit_costs[1]
+                f_cnt = rem // unit_costs[fast_kind]
+                for i in range(f_cnt):
+                    orders.append(compact_order(fast_kind, chosen_fast[i % fanout], 0, 1))
+                sat_team = tuple(orders)
+                if sum(field.rally_step(o.path, o.kind) is not None for o in sat_team) >= 2:
+                    evaluate(sat_team)
+
+    # 6. 单门重甲掩护快兵射程外集结强冲模板。
     if budget >= unit_costs[1] + min_fast_cost:
-        best_ground = _best_gate_paths(field, ground_paths, kind=1)
         rally_ground = [p for p in best_ground if field.rally_step(p, 1) is not None]
         for path in rally_ground[:2]:
             for fast_kind in (k for k in unlocked if k != 1):
@@ -344,7 +647,7 @@ def _evolve(
                 gene = rng.choice(affordable)
                 child.append(gene)
                 remaining -= costs[gene[0]]
-            team = tuple(child)
+            team = _drop_orphan_rally(tuple(child))
             if team not in pool:
                 evaluate(team)
                 slots -= 1
@@ -355,21 +658,25 @@ def _evolve(
 
 def _refine_tactics(
     pool: dict[Team, Score],
-    diag: dict[Team, tuple[int, int]],
+    diag: dict[Team, tuple[int, int, int, int]],
     evaluate: Callable[[Team], None],
     field: Field,
     ground_paths: list[Route],
     shadow_paths: list[Route],
+    unlocked: range,
+    unit_costs: dict[int, int],
+    budget: int,
+    modifier: WaveModifier,
     refine_limit: int,
 ) -> None:
-    """诊断式局部精炼：基于既有模拟记录的溅射与脱节指标，定向对强队尝试分兵、错峰与集结。"""
+    """诊断式局部精炼：基于溅射、脱节与近核逼近度，对 Top-5 强队定向尝试协同变阵与换兵。"""
     if not field.towers or len(pool) >= refine_limit:
         return
-    top_teams = [row[-1] for row in sorted(pool.values())[:4]]
-    for team in top_teams:
+    top_teams = [row[-1] for row in sorted(pool.values())[:5]]
+    for rank, team in enumerate(top_teams):
         if len(pool) >= refine_limit:
             return
-        splash_hits, desync_deaths = diag.get(team, (0, 0))
+        damage, splash_hits, desync_deaths, min_left = diag.get(team, (0, 0, 0, 999))
         orders = [normalize_order(raw) for raw in team]
 
         # 诊断 A：命中迫击炮溅射 -> 定向尝试分兵、全员错峰与诱饵错峰。
@@ -401,8 +708,35 @@ def _refine_tactics(
                 if synced_keep is not None:
                     evaluate(synced_keep)
 
-        # 诊断 C：已有延迟或集结时检验移除时序是否反而更优。
-        if any(o.delay or o.rally for o in orders) and len(pool) < refine_limit:
+        # 诊断 C：零伤近核逼近强队或头部零伤强队 -> 试分兵、集结、错峰与反制换兵。
+        if damage == 0 and (min_left <= 6 or rank < 2) and len(pool) < refine_limit:
+            split = _split_bunched_team(team, field, ground_paths, shadow_paths)
+            if split is not None and len(pool) < refine_limit:
+                evaluate(split)
+            if len(pool) < refine_limit:
+                synced = _rally_team(team, field, heavy_first=True)
+                if synced is not None:
+                    evaluate(synced)
+            if len(pool) < refine_limit:
+                evaluate(_stagger_team(team))
+            if len(pool) < refine_limit:
+                evaluate(_stagger_team(team, step=3, decoy_only=True))
+            for cand in _single_group_swaps(
+                team,
+                field,
+                ground_paths,
+                shadow_paths,
+                unlocked,
+                unit_costs,
+                budget,
+                modifier,
+            ):
+                if len(pool) >= refine_limit:
+                    break
+                evaluate(cand)
+
+        # 诊断 D：仅在 damage > 0 时检验移除时序是否更优，避免将零伤战术退化为直冲。
+        if damage > 0 and any(o.delay or o.rally for o in orders) and len(pool) < refine_limit:
             cleaned = _clear_timing(team)
             if cleaned is not None:
                 evaluate(cleaned)
@@ -484,30 +818,20 @@ def plan(
     options = tuple(
         (kind, path) for kind in unlocked for path in (shadow_paths if kind == 2 else ground_paths)
     )
-    # 大图多门高预算下对束搜索分支做轻度剪枝（每门保留低暴露 Top-2 路径），防止早期耗尽额度。
-    if len(options) > 28 and budget // min(unit_costs.values()) >= 7:
-        beam_ground = _best_gate_paths(field, ground_paths, kind=0)
-        extra_ground = [p for p in ground_paths if p not in beam_ground]
-        beam_ground_set = sorted(
-            set(beam_ground)
-            | set(
-                sorted(extra_ground, key=lambda p: (_path_exposure(field, p), len(p), p))[
-                    : len(spec.gates)
-                ]
+    # 束搜索分支按门取最低暴露路线（含路障穿障最优路线），防止大预算下在 2–3 层耗尽额度。
+    min_cost = min(unit_costs.values())
+    if len(options) > 12 or budget // min_cost >= 5:
+        beam_ground_set = sorted(set(_best_gate_paths(field, ground_paths, kind=0)))
+        if shadow_paths == ground_paths:
+            beam_shadow_set = beam_ground_set
+        else:
+            bypass_only = sorted(
+                (p for p in shadow_paths if any(cell in board for cell in p)),
+                key=lambda p: (_path_exposure(field, p, kind=2), len(p), p),
             )
-        )
-        beam_shadow_set = (
-            beam_ground_set
-            if shadow_paths == ground_paths
-            else sorted(
-                set(_best_gate_paths(field, shadow_paths, kind=2))
-                | set(
-                    sorted(
-                        shadow_paths, key=lambda p: (_path_exposure(field, p, kind=2), len(p), p)
-                    )[: len(spec.gates)]
-                )
+            beam_shadow_set = sorted(
+                set(_best_gate_paths(field, shadow_paths, kind=2)) | set(bypass_only[:1])
             )
-        )
         beam_options: Team = tuple(
             (kind, path)
             for kind in unlocked
@@ -517,7 +841,7 @@ def plan(
         beam_options = options
 
     pool: dict[Team, Score] = {}
-    diag: dict[Team, tuple[int, int]] = {}
+    diag: dict[Team, tuple[int, int, int, int]] = {}
     # 最后给同编队直行对照保留一次机会，连对照也不突破 limit。
     search_limit = max(1, limit - 1)
     ga_slots = (
@@ -525,25 +849,57 @@ def plan(
         if eff_genetic and w >= 2 and limit >= 96
         else 0
     )
-    refine_slots = min(28, limit // 14) if eff_tactics and field.towers and limit >= 64 else 0
+    refine_slots = min(44, limit // 9) if eff_tactics and field.towers and limit >= 64 else 0
     beam_limit = max(1, search_limit - ga_slots - refine_slots)
 
     def evaluate(team: Team) -> None:
         """缓存完整编队的得分与轻量诊断指标。元组可哈希，且保留影响射击平局的出兵顺序。"""
         if team and team not in pool and len(pool) < limit:
             result = field.simulate(team, hp=hp)
-            diag[team] = (result.splash_hits, result.desync_deaths)
-            timing_complexity = sum(1 for item in team if len(item) > 2)
-            # 统一选最小元组。前三项取负号，是为了优先最大伤害、突破人数、投入。
-            # 仍相同时先选较短路线与无冗余等待的简洁编队，再按单位编号和坐标序列决定。
-            pool[team] = (
-                -result.damage,
-                -result.leaks,
-                -price(team, modifier),
-                sum(len(item[1]) for item in team),
-                timing_complexity,
-                team,
-            )
+            diag[team] = (result.damage, result.splash_hits, result.desync_deaths, result.min_left)
+            team_price = price(team, modifier)
+            # 统一选最小元组：主目标永远为最大化 damage 与 leaks；
+            # 零伤时以逼近炉心深度、防线承压（shots_absorbed）及战术丰富度打破平局，根治最短路退化。
+            if result.damage > 0:
+                timing_complexity = sum(1 for item in team if len(item) > 2)
+                sum_path_len = sum(len(item[1]) for item in team)
+                pool[team] = (
+                    -result.damage,
+                    -result.leaks,
+                    result.min_left,
+                    -result.penetration_score,
+                    result.splash_hits + result.desync_deaths,
+                    -team_price,
+                    timing_complexity,
+                    sum_path_len,
+                    team,
+                )
+            elif eff_tactics:
+                richness = _tactical_richness(team, board, field, spec)
+                pool[team] = (
+                    0,
+                    0,
+                    result.min_left,
+                    -result.penetration_score,
+                    result.splash_hits + result.desync_deaths,
+                    -result.shots_absorbed,
+                    -richness,
+                    -team_price,
+                    team,
+                )
+            else:
+                sum_path_len = sum(len(item[1]) for item in team)
+                pool[team] = (
+                    0,
+                    0,
+                    result.min_left,
+                    -result.penetration_score,
+                    result.splash_hits + result.desync_deaths,
+                    -result.shots_absorbed,
+                    -team_price,
+                    sum_path_len,
+                    team,
+                )
 
     # 阶段 1：保证有一个能用的最短路对照方案，试单一路线满编，再生成战术热启动模板。
     shortest = min(ground_paths, key=lambda p: (len(p), p))
@@ -567,9 +923,10 @@ def plan(
                 evaluate(full + ((extra, path),) * (spare // unit_costs[extra]))
 
     if eff_tactics:
-        seed_cap = min(beam_limit, len(pool) + max(16, beam_limit // 5))
+        seed_cap = min(beam_limit, len(pool) + max(28, beam_limit // 4))
         _seed_tactical_templates(
             field,
+            board,
             ground_paths,
             shadow_paths,
             unlocked,
@@ -580,10 +937,10 @@ def plan(
             pool,
         )
 
-    # 阶段 2：束搜索按人数逐层扩展。每层只保留排名靠前的编队继续加人，
-    # 但最终选择来自整个缓存，避免错过便宜而有效的小队。
+    # 阶段 2：自适应宽度束搜索（按组成去重并过滤已满预算节点），保证能推进至满编深度。
     beam: list[Team] = [()]
-    max_size = budget // min(unit_costs.values())
+    max_size = budget // min_cost
+    opt_count = max(1, len(beam_options))
     for _ in range(max_size):
         if len(pool) >= beam_limit:
             break
@@ -603,9 +960,42 @@ def plan(
                 break
         if not layer or len(pool) >= beam_limit:
             break
-        beam = [row[-1] for row in sorted(layer)[:BEAM_WIDTH]]
+        # 同一兵种+路线多重集合只保留排序最优的 1 条顺序，避免排列副本占满束宽度。
+        seen_sigs: set[tuple[tuple[OrderLike, int], ...]] = set()
+        expandable: list[Team] = []
+        for row in sorted(layer):
+            cand = row[-1]
+            if budget - price(cand, modifier) < min_cost:
+                continue
+            sig = tuple(sorted(Counter(cand).items()))
+            if sig in seen_sigs:
+                continue
+            seen_sigs.add(sig)
+            expandable.append(cand)
+        if not expandable:
+            break
+        remaining_evals = max(0, beam_limit - len(pool))
+        max_rem_units = max(1, max((budget - price(t, modifier)) // min_cost for t in expandable))
+        layer_width = max(
+            2,
+            min(BEAM_WIDTH, remaining_evals // max(1, max_rem_units * opt_count)),
+        )
+        next_beam = expandable[:layer_width]
+        # 若解锁重甲且当前束不含重甲前排，保留 1 个最优含重甲分支防止快兵早期挤出坦克。
+        if (
+            1 in unlocked
+            and layer_width >= 2
+            and not any(any(item[0] == 1 for item in t) for t in next_beam)
+        ):
+            heavy_cand = next(
+                (t for t in expandable if any(item[0] == 1 for item in t)),
+                None,
+            )
+            if heavy_cand is not None:
+                next_beam[-1] = heavy_cand
+        beam = next_beam
 
-    # 阶段 3：遗传算法（第 3 波起）探索跨路线混编与战术变异。
+    # 阶段 3：遗传算法（第 3 波起）在完整路线集合上探索跨路线混编与战术变异。
     beam_count = len(pool)
     if ga_slots and beam_count >= 2:
         # 独立随机流避免改变地图生成、波次词条和同分抽选的随机序列。
@@ -613,7 +1003,7 @@ def plan(
         _evolve(
             pool,
             evaluate,
-            beam_options,
+            options,
             unit_costs,
             budget,
             ga_slots,
@@ -625,7 +1015,7 @@ def plan(
         )
     genetic_count = len(pool) - beam_count
 
-    # 阶段 4：诊断式局部精炼（对真实吃溅射或快慢脱节的强队定向尝试分兵/错峰/集结）。
+    # 阶段 4：诊断式局部精炼（溅射、脱节、零伤近核逼近强队与反制换兵）。
     if refine_slots:
         _refine_tactics(
             pool,
@@ -634,6 +1024,10 @@ def plan(
             field,
             ground_paths,
             shadow_paths,
+            unlocked,
+            unit_costs,
+            budget,
+            modifier,
             min(search_limit, len(pool) + refine_slots),
         )
 

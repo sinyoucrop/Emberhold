@@ -17,7 +17,7 @@ from .art import (
     TEAL,
     txt,
 )
-from .config import CLASSIC_SPEC, HP, get_map_spec
+from .config import CLASSIC_SPEC, HP, get_difficulty_profile, get_map_spec
 from .ui_skin import (
     TYPO,
     draw_badge,
@@ -50,9 +50,11 @@ _SHORT_MAP_NAMES: dict[str, str] = {
     CLASSIC_SPEC.key: "灰壁",
     "citadel": "中庭",
 }
-_SHORT_DIFF_NAMES: dict[str, str] = {
-    "standard": "标准",
-    "hard": "高压",
+_DIFF_ACCENT_COLORS: dict[str, str] = {
+    "teal": TEAL,
+    "cyan": CYAN,
+    "orange": ORANGE,
+    "red": RED,
 }
 _SHORT_AI_NAMES: dict[str, str] = {
     "basic": "基础AI",
@@ -615,14 +617,26 @@ class SaveLoadModal:
         seed = getattr(summary, "seed", None)
         terrain_tag = "经典" if classic else (f"#{seed}" if seed is not None else "自定义")
         diff_key = str(getattr(summary, "difficulty", "standard") or "standard")
-        diff_tag = _SHORT_DIFF_NAMES.get(diff_key, diff_key)
-        ai_key = str(getattr(summary, "ai_mode", "tactical") or "tactical")
-        ai_tag = _SHORT_AI_NAMES.get(ai_key, ai_key)
-        chips = (
-            (terrain_tag, CYAN if classic else GOLD),
-            (diff_tag, RED if diff_key == "hard" else TEAL),
-            (ai_tag, MUTED if ai_key == "basic" else TEAL),
+        try:
+            diff_profile = get_difficulty_profile(diff_key)
+            diff_tag = diff_profile.short_label
+            diff_col = _DIFF_ACCENT_COLORS.get(diff_profile.accent, CYAN)
+            expected_ai = diff_profile.ai_mode
+        except ValueError:
+            diff_tag = diff_key
+            diff_col = MUTED
+            expected_ai = ""
+        ai_key = str(
+            getattr(summary, "ai_mode", expected_ai or "tactical") or expected_ai or "tactical"
         )
+        chip_list = [
+            (terrain_tag, CYAN if classic else GOLD),
+            (diff_tag, diff_col),
+        ]
+        if expected_ai and ai_key != expected_ai:
+            ai_tag = _SHORT_AI_NAMES.get(ai_key, ai_key)
+            chip_list.append((ai_tag, MUTED if ai_key == "basic" else TEAL))
+        chips = tuple(chip_list)
         saved_at = _format_saved_at(str(getattr(summary, "saved_at", "") or ""))
         return headline, chips, saved_at
 

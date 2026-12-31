@@ -36,7 +36,7 @@ class DefenseMemoryTests(unittest.TestCase):
         for cache in (font, label):
             cache.cache_clear()
             self.addCleanup(cache.cache_clear)
-        g = Game(seed=1006)
+        g = Game(seed=1003)
         g.tool = 1
         g.edit((4, 12))
         g.edit((11, 6))
@@ -44,7 +44,7 @@ class DefenseMemoryTests(unittest.TestCase):
         g.report(0)
         g.action("return")
         single = plan({}, 1, g.hp, terrain=g.terrain, modifier=g.modifiers[1], seed=g.seed)
-        self.assertEqual(gates(single.team), "南门")
+        self.assertEqual(gates(single.team), "中门、南门")
         for _ in range(2):
             g.tool = 4
             g.edit((4, 12))
@@ -54,7 +54,7 @@ class DefenseMemoryTests(unittest.TestCase):
             d = g.history[-1].decision
             self.assertEqual((d.team, d.rival), (single.rival, single.team))
             self.assertEqual(
-                (gates(d.team), d.count, d.forecast, g.hp), ("中门", single.count, 14, 6)
+                (gates(d.team), d.count, d.forecast, g.hp), ("中门", single.count, 6, 14)
             )
             g.report(1)
             g.action("retry")
@@ -63,13 +63,13 @@ class DefenseMemoryTests(unittest.TestCase):
         self.assertFalse(g.history)
 
     def test_runner_tie_break(self):
-        terrain = generate_map(1003)
-        mods = roll_modifiers(1003)
+        terrain = generate_map(1091)
+        mods = roll_modifiers(1091)
         spec = [(1, 11, 6), (1, 11, 10), (0, 14, 6), (0, 14, 10), (2, 9, 8)]
-        history = run_match(spec, terrain=terrain, seed=1003, modifiers=mods)
+        history = run_match(spec, terrain=terrain, seed=1091, modifiers=mods)
         chosen = history[2]
-        raw = plan(chosen.board, 2, chosen.hp, terrain=terrain, modifier=mods[2], seed=1003)
+        raw = plan(chosen.board, 2, chosen.hp, terrain=terrain, modifier=mods[2], seed=1091)
         self.assertNotEqual(chosen.decision.team, raw.team)
         self.assertEqual(gates(chosen.decision.team), "中门")
-        self.assertEqual(gates(chosen.decision.rival), "中门、南门")
-        self.assertEqual([b.result.damage for b in history], [0, 0, 0, 4, 8, 6])
+        self.assertEqual(gates(chosen.decision.rival), "南门")
+        self.assertEqual([b.result.damage for b in history], [0, 0, 0, 0, 0, 0])

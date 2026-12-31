@@ -20,6 +20,7 @@ from .config import (
     MapSpec,
     Team,
     compact_order,
+    get_difficulty_profile,
     get_map_spec,
     normalize_order,
     validate_difficulty,
@@ -87,6 +88,7 @@ def serialize_history(
     for w, battle in enumerate(history):
         decision = battle.decision
         difficulty = validate_difficulty(battle.difficulty)
+        expected_ai = get_difficulty_profile(difficulty).ai_mode
         ai_mode = override if override is not None else validate_ai_mode(battle.ai_mode)
         spec = get_map_spec(battle.map_key, difficulty)
         mod = get_modifier(battle.modifier)
@@ -112,7 +114,7 @@ def serialize_history(
             entry["map"] = spec.key
         if difficulty != DEFAULT_DIFFICULTY:
             entry["difficulty"] = difficulty
-        if ai_mode != DEFAULT_AI_MODE:
+        if ai_mode != expected_ai:
             entry["ai_mode"] = ai_mode
         if battle.seed is not None:
             entry["seed"] = battle.seed
@@ -303,9 +305,10 @@ def deserialize_history(raw_data: object, *, allow_empty: bool = False) -> list[
             raise ValueError(f"第 {wave_no} 波编号不连续: {entry['wave']}")
 
         terrain, wave_seed, wave_difficulty = parse_terrain(entry, wave_no)
-        raw_ai_mode = entry.get("ai_mode", DEFAULT_AI_MODE)
+        default_ai_mode = get_difficulty_profile(wave_difficulty).ai_mode
+        raw_ai_mode = entry.get("ai_mode", default_ai_mode)
         if raw_ai_mode is None:
-            raw_ai_mode = DEFAULT_AI_MODE
+            raw_ai_mode = default_ai_mode
         wave_ai_mode = validate_ai_mode(raw_ai_mode)
         spec = terrain.spec
         if match_rocks is None:

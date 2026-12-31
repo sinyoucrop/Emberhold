@@ -69,23 +69,95 @@ class Unit(NamedTuple):
     damage: int
 
 
-DIFFICULTIES: tuple[str, ...] = ("standard", "hard")
+DIFFICULTIES: tuple[str, ...] = ("novice", "standard", "hard", "extreme")
 DEFAULT_DIFFICULTY = "standard"
+
+
+@dataclass(frozen=True)
+class DifficultyProfile:
+    """统一难度档位配置：将敌军兵力预算档位与底层 AI 策略整合为单一可选难度。"""
+
+    key: str
+    label: str  # 简短中文名：新手 / 标准 / 困难 / 极难
+    short_label: str  # 简短中文名（与 label 一致，供徽章/紧凑按钮使用）
+    tagline: str  # 简明定位（给难度条详情卡展示）
+    description: str  # 完整机制说明（供 tooltip 与详情卡展示）
+    ai_mode: str  # 绑定的底层 AI 策略："basic" 或 "tactical"
+    accent: str  # UI 主题强调色名："teal" / "cyan" / "orange" / "red"
+
+
+_DIFFICULTY_PROFILE_LIST: tuple[DifficultyProfile, ...] = (
+    DifficultyProfile(
+        key="novice",
+        label="新手",
+        short_label="新手",
+        tagline="宽松预算 · 基础直攻（地面最短路）",
+        description=(
+            "宽松兵力预算 + 基础直攻 AI（仅走地面最短路，不启用协同），适合新手上手与无协同对照组。"
+        ),
+        ai_mode="basic",
+        accent="teal",
+    ),
+    DifficultyProfile(
+        key="standard",
+        label="标准",
+        short_label="标准",
+        tagline="标准预算 · 完整四阶段协同 AI",
+        description=(
+            "标准兵力预算 + 完整四阶段协同 AI（避火、穿障、遗传优化、分兵/错峰/集结），"
+            "推荐主力体验。"
+        ),
+        ai_mode="tactical",
+        accent="cyan",
+    ),
+    DifficultyProfile(
+        key="hard",
+        label="困难",
+        short_label="困难",
+        tagline="进阶预算 · 完整协同 AI",
+        description=(
+            "进阶兵力预算 + 与标准档完全一致的完整协同 AI 及推演参数，仅提升预算使压迫感显著增强。"
+        ),
+        ai_mode="tactical",
+        accent="orange",
+    ),
+    DifficultyProfile(
+        key="extreme",
+        label="极难",
+        short_label="极难",
+        tagline="高压预算 · 完整协同 AI",
+        description=(
+            "课堂展示高压预算 + 与标准档完全一致的完整协同 AI 及推演参数，需精密布局惊险守城。"
+        ),
+        ai_mode="tactical",
+        accent="red",
+    ),
+)
+
+DIFFICULTY_PROFILES: dict[str, DifficultyProfile] = {
+    profile.key: profile for profile in _DIFFICULTY_PROFILE_LIST
+}
 DIFFICULTY_LABELS: dict[str, str] = {
-    "standard": "标准攻势",
-    "hard": "高压攻势",
+    profile.key: profile.label for profile in _DIFFICULTY_PROFILE_LIST
+}
+DIFFICULTY_SHORT_LABELS: dict[str, str] = {
+    profile.key: profile.short_label for profile in _DIFFICULTY_PROFILE_LIST
 }
 DIFFICULTY_DESCRIPTIONS: dict[str, str] = {
-    "standard": "默认大波次节奏，均衡混搭稳健通关。",
-    "hard": "每波攻城预算更高，高密度强压挑战。",
+    profile.key: profile.description for profile in _DIFFICULTY_PROFILE_LIST
 }
 
 
 def validate_difficulty(difficulty: str) -> str:
     """校验并返回合法难度档位标识；非法类型或未知档位抛出 ValueError。"""
-    if not isinstance(difficulty, str) or difficulty not in DIFFICULTY_LABELS:
+    if not isinstance(difficulty, str) or difficulty not in DIFFICULTY_PROFILES:
         raise ValueError(f"未知难度档位: {difficulty!r}，可选值为 {', '.join(DIFFICULTIES)}")
     return difficulty
+
+
+def get_difficulty_profile(difficulty: str) -> DifficultyProfile:
+    """按难度档位标识返回对应的 DifficultyProfile；未知档位或非字符串抛出 ValueError。"""
+    return DIFFICULTY_PROFILES[validate_difficulty(difficulty)]
 
 
 @dataclass(frozen=True)
@@ -111,18 +183,40 @@ class MapSpec:
     max_plans: int
     min_disjoint_paths: int = 2
     emp_targets: int = 1
+    novice_budget: tuple[int, ...] = ()
     hard_budget: tuple[int, ...] = ()
+    extreme_budget: tuple[int, ...] = ()
     difficulty: str = DEFAULT_DIFFICULTY
 
+    def budget_for(self, difficulty: str) -> tuple[int, ...]:
+        """返回指定难度档位对应的每波兵力预算元组；未知档位抛出 ValueError。"""
+        checked = validate_difficulty(difficulty)
+        if checked == "novice":
+            return self.novice_budget or self.budget
+        if checked == "hard":
+            return self.hard_budget or self.budget
+        if checked == "extreme":
+            return self.extreme_budget or self.hard_budget or self.budget
+        base = MAP_SPECS.get(self.key)
+        if self.difficulty != "standard" and base is not None:
+            return base.budget
+        return self.budget
+
     def with_difficulty(self, difficulty: str = DEFAULT_DIFFICULTY) -> "MapSpec":
-        """返回应用指定难度后的地图规格；standard 保持默认预算，hard 切换至高压预算。"""
+        """返回应用指定难度后的地图规格，仅切换预算与难度标识。
+
+        从 MAP_SPECS.get(self.key) 读取基准规格，避免连续切换时丢失原始标准预算；
+        max_plans、start_cash、income、core_buffer 等其余字段保持不变。
+        """
         checked = validate_difficulty(difficulty)
         if checked == self.difficulty:
             return self
-        if checked == "hard":
-            return replace(self, budget=self.hard_budget or self.budget, difficulty="hard")
         base = MAP_SPECS.get(self.key)
-        return base if base is not None else replace(self, difficulty="standard")
+        if checked == "standard":
+            target_budget = base.budget if base is not None else self.budget
+        else:
+            target_budget = self.budget_for(checked)
+        return replace(self, budget=target_budget, difficulty=checked)
 
 
 # 入口的顺序必须与下方的名称一一对应，供战报和界面共用。
@@ -132,14 +226,16 @@ GATE_NAMES = ("北门", "中门", "南门")
 CORE = (15, 8)
 CORE_BUFFER = 2  # 炉心周围曼哈顿距离 <= 2 的格子划为护域，禁止建造建筑。
 MAX_BARRICADES = 6  # 全图路障数量上限，防止无限堆叠迷宫。
-MORTAR_SPLASH_RADIUS = 2  # 迫击炮溅射曼哈顿半径（含主目标同格，大范围清群）。
-MORTAR_SPLASH_RATIO = 0.70  # 迫击炮溅射伤害系数（向下取整，30 伤 -> 21 溅射伤）。
-HEAVY_ARMOR = 8  # 重甲固定护甲减伤（非破甲伤害单次减免 8 点，保底 1 伤；轻机枪打上去仅刮痧）。
+MORTAR_SPLASH_RADIUS = 1  # 迫击炮溅射曼哈顿半径（含主目标同格，错峰可规避溅射）。
+MORTAR_SPLASH_RATIO = 0.70  # 迫击炮溅射伤害系数（向下取整，28 伤 -> 19 溅射伤，恰清扎堆斥候）。
+HEAVY_ARMOR = 5  # 重甲固定护甲减伤（非破甲伤害单次减免 5 点，保底 1 伤；机枪 7、迫击炮直击 23）。
 SNIPER_PIERCES_ARMOR = True  # 狙击塔具备破甲特性，无视重甲护甲减伤。
-SNIPER_HEAVY_BONUS = 18  # 狙击塔对重甲额外穿甲重创加成（24 + 18 = 42，两枪蒸发重甲）。
+SNIPER_HEAVY_BONUS = 9  # 狙击塔对重甲额外穿甲加成（22 + 9 = 31，4 枪 / 8 拍击杀 110 血重甲）。
 SNIPER_CORE_SAVE_STEPS = 3  # 狙击塔默认优先点杀重甲；若有敌军距炉心 <= 3 格则优先救核。
-MG_SHADOW_BONUS = 6  # 机枪塔高频锁影加成：对高速幽影额外 +6 伤（12 + 6 = 18，一发秒杀）。
-SHADOW_MORTAR_RESIST = 0.50  # 幽影灵动闪避重炮：受到迫击炮直击与溅射伤害减半（保底 1 伤）。
+MG_SHADOW_BONUS = 5  # 机枪塔高频锁影加成：对高速幽影额外 +5 伤（12 + 5 = 17，2 拍击杀 26 血幽影）。
+SHADOW_MORTAR_RESIST = (
+    0.55  # 幽影灵动闪避重炮：受到迫击炮直击与溅射伤害按 0.55 倍结算（保底 1 伤）。
+)
 ROCKS = {
     (2, 4),
     (3, 4),
@@ -184,17 +280,19 @@ BUILDABLE = GROUND - set(GATES) - {CORE} - CORE_ZONE
 
 # 编号由元组下标决定。快捷键、图标和预设布防都依赖这个顺序。
 TOWERS = (
-    Tower("机枪塔", 36, 5, 12, 1),
-    Tower("狙击塔", 48, 7, 24, 2),
-    Tower("迫击炮", 52, 5, 30, 3),
-    Tower("路障", 10, 0, 0, 1),
+    Tower("机枪塔", 38, 4, 12, 1),
+    Tower("狙击塔", 50, 7, 22, 2),
+    Tower("迫击炮", 54, 5, 28, 3),
+    Tower("路障", 12, 0, 0, 1),
 )
-UNITS = (Unit("斥候", 5, 10, 2), Unit("重甲", 22, 84, 7), Unit("幽影", 15, 14, 4))
-BUDGET = (28, 36, 46, 54, 62, 72)  # 每波攻城方独立预算（标准攻势），剩余部分不结转。
-HARD_BUDGET = (34, 42, 52, 60, 70, 80)  # 高压攻势每波独立预算。
+UNITS = (Unit("斥候", 8, 18, 2), Unit("重甲", 24, 110, 6), Unit("幽影", 18, 26, 3))
+NOVICE_BUDGET = (20, 28, 36, 44, 52, 60)  # 新手档每波攻城方独立预算。
+BUDGET = (22, 30, 40, 48, 58, 68)  # 每波攻城方独立预算（标准档），剩余部分不结转。
+HARD_BUDGET = (26, 34, 44, 54, 66, 76)  # 困难档每波独立预算。
+EXTREME_BUDGET = (30, 40, 52, 62, 74, 86)  # 极难档每波独立预算。
 HP = 20  # 炉心初始生命（更紧凑的高风险防线，漏兵代价鲜明）
-START = 160  # 初始金币
-INCOME = 52  # 仅成功守住非终局波次时发放
+START = 144  # 初始金币
+INCOME = 46  # 仅成功守住非终局波次时发放
 BEAM_WIDTH = 12
 MAX_PLANS = 400
 
@@ -254,9 +352,11 @@ CLASSIC_SPEC = MapSpec(
     max_barricades=MAX_BARRICADES,
     start_cash=START,
     income=INCOME,
-    bounty_bonus=16,
+    bounty_bonus=14,
     budget=BUDGET,
+    novice_budget=NOVICE_BUDGET,
     hard_budget=HARD_BUDGET,
+    extreme_budget=EXTREME_BUDGET,
     classic_rocks=frozenset(ROCKS),
     random_rock_count=26,
     step_range=(14, 28),
@@ -275,11 +375,13 @@ CITADEL_SPEC = MapSpec(
     gates=CITADEL_GATES,
     gate_names=CITADEL_GATE_NAMES,
     max_barricades=12,
-    start_cash=240,
-    income=82,
-    bounty_bonus=24,
-    budget=(56, 72, 90, 108, 128, 148),
-    hard_budget=(78, 98, 122, 150, 180, 214),
+    start_cash=224,
+    income=76,
+    bounty_bonus=20,
+    budget=(42, 56, 72, 90, 104, 120),
+    novice_budget=(36, 48, 62, 76, 92, 108),
+    hard_budget=(46, 62, 78, 94, 112, 130),
+    extreme_budget=(50, 66, 84, 102, 120, 140),
     classic_rocks=CITADEL_ROCKS,
     random_rock_count=48,
     step_range=(10, 22),

@@ -6,8 +6,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .agent import plan
-from .config import HP, TOWERS, Board, Cell
+from .agent import plan, validate_ai_mode
+from .config import HP, TOWERS, Board, Cell, get_difficulty_profile
 from .defense_memory import prefer_less_covered
 from .modifiers import NONE_MODIFIER, WaveModifier
 from .reports import Battle, save
@@ -96,6 +96,7 @@ def run_match(
     terrain: MapLayout = CLASSIC_MAP,
     modifiers: Sequence[WaveModifier] | None = None,
     seed: int | None = None,
+    ai_mode: str | None = None,
 ) -> list[Battle]:
     """按固定购买顺序无头运行一整局（最多六波），返回标准 Battle 列表。
 
@@ -103,11 +104,17 @@ def run_match(
     - 初始状态遵循 config.HP 与 terrain.spec.start_cash；每波前按队列顺序检查资金，买不起
       队首建筑即保留金币进入战斗，不跳过队首购买后续建筑（与 scripts/balance.py 一致）。
     - 每次落子前调用 rules.build_error() 核验，不满足建造、路障上限或连通约束时抛出 ValueError。
-    - 支持传入自定义 terrain、逐波 modifiers 与随机 seed；缺省为经典固定地形无词条。
+    - 支持传入自定义 terrain、逐波 modifiers、随机 seed 与 ai_mode；ai_mode 为 None 时
+      自动取 terrain.spec.difficulty 绑定的策略，并同步写入 Battle.ai_mode。
     - 仅在守住非终局波次后发放 terrain.spec.income 与本波词条额外悬赏；炉心归零即结束对局。
     - 参数非法时抛出 ValueError；若预演与实战损血出现偏差则抛出 RuntimeError。
     """
     map_spec = terrain.spec
+    resolved_ai_mode = (
+        get_difficulty_profile(map_spec.difficulty).ai_mode
+        if ai_mode is None
+        else validate_ai_mode(ai_mode)
+    )
     plan_limit = map_spec.max_plans if limit is None else _require_int(limit, "推演上限 limit", 1)
     if type(record) is not bool:
         raise ValueError(f"record 必须是布尔值，实际为 {record!r}")
@@ -145,8 +152,9 @@ def run_match(
             terrain=terrain,
             modifier=mod,
             seed=seed,
+            ai_mode=resolved_ai_mode,
         )
-        if wave_idx and not terrain.is_classic:
+        if wave_idx and not terrain.is_classic and resolved_ai_mode != "basic":
             decision = prefer_less_covered(decision, (b.board for b in history))
         result = Field(board, terrain=terrain, modifier=mod).simulate(
             decision.team, record=record, hp=hp
@@ -173,6 +181,7 @@ def run_match(
                 seed=seed,
                 map_key=map_spec.key,
                 difficulty=map_spec.difficulty,
+                ai_mode=resolved_ai_mode,
             )
         )
         hp -= result.damage
@@ -290,16 +299,23 @@ def evaluate_layouts(
     terrain: MapLayout = CLASSIC_MAP,
     modifiers: Sequence[WaveModifier] | None = None,
     seed: int | None = None,
+    ai_mode: str | None = None,
 ) -> list[EvaluationRecord]:
     """批量无头评测多套布防方案，汇总整局统计并按需保存标准战报 JSON。
 
     规则依据与边界条件：
     - layouts 必须为非空映射；每套方案始终以 record=True 运行以确保 ticks/kills/towers 完整。
+    - ai_mode 为 None 时按 terrain.spec.difficulty 自动解析，显式传入时严格遵循。
     - 若指定 save_dir，将调用既有的 reports.save() 写入战报 JSON。
     - 输入为空、方案名空白或任一方案不满足建造规则时抛出 ValueError；目录不可写时抛出 OSError。
     """
     if not isinstance(layouts, Mapping) or not layouts:
         raise ValueError("待评测的布防方案集合不能为空")
+    resolved_ai_mode = (
+        get_difficulty_profile(terrain.spec.difficulty).ai_mode
+        if ai_mode is None
+        else validate_ai_mode(ai_mode)
+    )
     plan_limit = (
         terrain.spec.max_plans if limit is None else _require_int(limit, "推演上限 limit", 1)
     )
@@ -317,6 +333,7 @@ def evaluate_layouts(
             terrain=terrain,
             modifiers=modifiers,
             seed=seed,
+            ai_mode=resolved_ai_mode,
         )
         summary = summarize_match(history)
         pattern = tuple(

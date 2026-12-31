@@ -42,15 +42,15 @@ class TacticsOverlayTests(unittest.TestCase):
         self.assertEqual(risk_level(40.0), 4)
 
     def test_overlapping_firepower_and_weakest_gate_adaptation(self):
-        """重叠火力严格对齐 Field.risk（机枪+迫击炮=22.0），单狙换位可翻转最薄弱入口。"""
-        # 机枪塔 (8, 8) + 迫击炮 (10, 8) 共同覆盖 (9, 8)：12/1 + 30/3 = 22.0
+        """重叠火力严格对齐 Field.risk（机枪+迫击炮=21.33），单狙换位可翻转最薄弱入口。"""
+        # 机枪塔 (8, 8) + 迫击炮 (10, 8) 共同覆盖 (9, 8)：12/1 + 28/3 = 21.333...
         board = {(8, 8): 0, (10, 8): 2, (11, 8): 3}
         snapshot = dict(board)
         defense = analyze_defense(board)
         self.assertEqual(board, snapshot)
         field = Field(board)
         self.assertEqual(defense.risk, field.risk)
-        self.assertAlmostEqual(defense.risk[(9, 8)], 12.0 + 30.0 / 3.0)
+        self.assertAlmostEqual(defense.risk[(9, 8)], 12.0 + 28.0 / 3.0)
         self.assertEqual(defense.coverage[(9, 8)], 2)
         self.assertEqual(risk_level(defense.risk[(9, 8)]), 2)
         # 路障位置不再属于可通行格，也不贡献火力。

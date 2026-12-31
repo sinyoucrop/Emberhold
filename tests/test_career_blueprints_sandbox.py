@@ -20,7 +20,7 @@ from emberhold.blueprints import (
     save_blueprint,
 )
 from emberhold.career import CareerView, compute_career
-from emberhold.config import HP, START, TOWERS, get_map_spec
+from emberhold.config import DIFFICULTIES, HP, START, TOWERS, get_map_spec
 from emberhold.game import Game
 from emberhold.modifiers import ALL_MODIFIERS, get_modifier
 from emberhold.reports import Battle
@@ -149,7 +149,7 @@ class CareerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             h1 = _build_full_match("pass", "standard", strong_pass)
-            h2 = _build_full_match("pass", "hard", strong_pass)
+            h2 = _build_full_match("pass", "extreme", strong_pass)
             h3 = _build_full_match("citadel", "standard", strong_citadel)
             save_report(h1, folder=folder)
             save_report(h2, folder=folder)
@@ -167,7 +167,14 @@ class CareerTests(unittest.TestCase):
             self.assertEqual(stats.per_map["pass"].wins, 2)
             self.assertEqual(stats.per_map["citadel"].matches, 1)
             self.assertEqual(stats.per_map["citadel"].wins, 1)
-            self.assertEqual(stats.per_difficulty["hard"].wins, 1)
+            self.assertEqual(stats.per_difficulty["extreme"].wins, 1)
+            self.assertEqual(stats.per_difficulty["hard"].wins, 0)
+            # 4×2 紧凑矩阵：两张地图 × 四档难度共 8 个记录桶。
+            self.assertEqual(len(stats.records), len(DIFFICULTIES) * 2)
+            self.assertEqual(
+                {(rec.map_key, rec.difficulty) for rec in stats.records},
+                {(mk, diff) for mk in ("pass", "citadel") for diff in DIFFICULTIES},
+            )
             self.assertEqual(stats.total_waves_cleared, 18)
             self.assertGreater(stats.total_kills, 0)
             self.assertIn(stats.favorite_tower, [t.name for t in TOWERS])
@@ -175,6 +182,7 @@ class CareerTests(unittest.TestCase):
 
             ach_map = {a.key: a for a in stats.achievements}
             self.assertTrue(ach_map["first_win"].unlocked)
+            # 极难胜局同样解锁 hard_victory（「高压守城」覆盖困难与极难）。
             self.assertTrue(ach_map["hard_victory"].unlocked)
             self.assertTrue(ach_map["dual_conqueror"].unlocked)
             self.assertTrue(ach_map["iron_bastion"].unlocked)
@@ -188,7 +196,11 @@ class CareerTests(unittest.TestCase):
             self.assertEqual(surface.get_size(), (1200, 808))
             _assert_no_button_overlaps(self, view.buttons)
 
-            # 悬停成就卡片与 KPI 卡片触发 tooltip 渲染
+            # 悬停 4×2 矩阵行、成就卡片与 KPI 卡片触发 tooltip 渲染
+            view.mouse = (260, 292)
+            view.draw()
+            view.mouse = (260, 406)
+            view.draw()
             view.mouse = (150, 560)
             view.draw()
             view.mouse = (120, 130)
@@ -396,12 +408,17 @@ class SandboxTests(unittest.TestCase):
         self.assertNotIn((8, 7), view.board)
         self.assertIn("紧贴", view.message)
 
-        # 切换波次、词条（覆盖全部 7 项）、难度、资金模式
+        # 切换波次、词条（覆盖全部 7 项）、4 档难度循环、资金模式
         view.action("wave_next")
         self.assertEqual(view.wave, 3)
         for _ in range(len(ALL_MODIFIERS)):
             view.action("mod_next")
         self.assertEqual(view.modifier_idx, 0)
+        seen_diffs = [view.difficulty]
+        for _ in range(len(DIFFICULTIES)):
+            view.action("toggle_diff")
+            seen_diffs.append(view.difficulty)
+        self.assertEqual(seen_diffs, ["standard", "hard", "extreme", "novice", "standard"])
         view.action("toggle_diff")
         self.assertEqual(view.difficulty, "hard")
         view.action("toggle_budget")
