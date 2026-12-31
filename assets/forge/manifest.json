@@ -1,0 +1,821 @@
+{
+  "schema_version": 1,
+  "theme": "bundle_c_day_ash_molten_gold",
+  "palette": {
+    "outline": "#15121d",
+    "terrain_slate": [
+      "#222732",
+      "#2b3140",
+      "#363e4f",
+      "#444d61",
+      "#576178",
+      "#6d778e"
+    ],
+    "terrain_path": [
+      "#3b342f",
+      "#4e453e",
+      "#66584d",
+      "#7d6c5d",
+      "#8e7c6b"
+    ],
+    "citadel_slate": [
+      "#1c202a",
+      "#222732",
+      "#2c3342",
+      "#384052",
+      "#464f63",
+      "#576178"
+    ],
+    "accents": {
+      "mg_brass": "#e6b35a",
+      "mg_teal": "#5cd6c0",
+      "sniper_blue": "#6ed6ff",
+      "mortar_orange": "#ff923c",
+      "mortar_gold": "#ffd479",
+      "scout_scarlet": "#ff6b4a",
+      "armored_crimson": "#e04856",
+      "shadow_violet": "#b49bff"
+    }
+  },
+  "tiles": {
+    "tile_size": [
+      32,
+      32
+    ],
+    "pass": {
+      "floors": [
+        "tiles/pass_floor_0.png",
+        "tiles/pass_floor_1.png",
+        "tiles/pass_floor_2.png",
+        "tiles/pass_floor_3.png"
+      ],
+      "paths": [
+        "tiles/pass_path_0.png",
+        "tiles/pass_path_1.png"
+      ],
+      "wall_top": "tiles/pass_wall_top.png",
+      "wall_face": "tiles/pass_wall_face.png",
+      "rocks": [
+        "tiles/pass_rock_0.png",
+        "tiles/pass_rock_1.png",
+        "tiles/pass_rock_2.png"
+      ],
+      "battlements": {
+        "h": "tiles/battlement_h.png",
+        "v": "tiles/battlement_v.png",
+        "corner": "tiles/battlement_corner.png"
+      },
+      "moat": [
+        "tiles/moat_0.png",
+        "tiles/moat_1.png"
+      ],
+      "portal": "tiles/portal_floor.png",
+      "core": "tiles/core_floor.png",
+      "brazier": [
+        "tiles/brazier_0.png",
+        "tiles/brazier_1.png",
+        "tiles/brazier_2.png",
+        "tiles/brazier_3.png"
+      ],
+      "banner": [
+        "tiles/banner_0.png",
+        "tiles/banner_1.png",
+        "tiles/banner_2.png"
+      ]
+    },
+    "citadel": {
+      "floors": [
+        "tiles/citadel_floor_0.png",
+        "tiles/citadel_floor_1.png",
+        "tiles/citadel_floor_2.png",
+        "tiles/citadel_floor_3.png"
+      ],
+      "veins": [
+        "tiles/citadel_vein_0.png",
+        "tiles/citadel_vein_1.png",
+        "tiles/citadel_vein_2.png"
+      ],
+      "wall_top": "tiles/citadel_wall_top.png",
+      "wall_face": "tiles/citadel_wall_face.png",
+      "rocks": [
+        "tiles/citadel_rock_0.png",
+        "tiles/citadel_rock_1.png",
+        "tiles/citadel_rock_2.png"
+      ],
+      "altar": "tiles/citadel_altar.png",
+      "brazier": [
+        "tiles/citadel_brazier_0.png",
+        "tiles/citadel_brazier_1.png",
+        "tiles/citadel_brazier_2.png",
+        "tiles/citadel_brazier_3.png"
+      ]
+    }
+  },
+  "towers": {
+    "tower_0": {
+      "label": "MG Repeater",
+      "source_foozle": "Custom+Foozle Tower 06",
+      "base_angle_deg": -90,
+      "levels": {
+        "lvl1": {
+          "base": "towers/tower_0_base_lvl1.png",
+          "base_size": [
+            34,
+            26
+          ],
+          "base_mount": [
+            17.0,
+            11.0
+          ],
+          "anchor_foot": [
+            17,
+            24
+          ],
+          "weapon": "towers/tower_0_weapon_lvl1.png",
+          "weapon_frame_size": [
+            44,
+            44
+          ],
+          "weapon_frames": 6,
+          "weapon_pivot": [
+            22,
+            22
+          ],
+          "weapon_fps": 16,
+          "base_angle_deg": -90,
+          "projectile": "towers/tower_0_proj_lvl1.png"
+        },
+        "lvl2": {
+          "base": "towers/tower_0_base_lvl2.png",
+          "base_size": [
+            34,
+            28
+          ],
+          "base_mount": [
+            17.0,
+            12.0
+          ],
+          "anchor_foot": [
+            17,
+            26
+          ],
+          "weapon": "towers/tower_0_weapon_lvl2.png",
+          "weapon_frame_size": [
+            44,
+            44
+          ],
+          "weapon_frames": 6,
+          "weapon_pivot": [
+            22,
+            22
+          ],
+          "weapon_fps": 16,
+          "base_angle_deg": -90,
+          "projectile": "towers/tower_0_proj_lvl2.png"
+        },
+        "lvl3": {
+          "base": "towers/tower_0_base_lvl3.png",
+          "base_size": [
+            36,
+            30
+          ],
+          "base_mount": [
+            18.0,
+            13.0
+          ],
+          "anchor_foot": [
+            18,
+            28
+          ],
+          "weapon": "towers/tower_0_weapon_lvl3.png",
+          "weapon_frame_size": [
+            44,
+            44
+          ],
+          "weapon_frames": 6,
+          "weapon_pivot": [
+            22,
+            22
+          ],
+          "weapon_fps": 16,
+          "base_angle_deg": -90,
+          "projectile": "towers/tower_0_proj_lvl3.png"
+        }
+      },
+      "projectiles": [
+        "towers/tower_0_proj_lvl1.png",
+        "towers/tower_0_proj_lvl2.png",
+        "towers/tower_0_proj_lvl3.png"
+      ]
+    },
+    "tower_1": {
+      "label": "Rail Sniper",
+      "source_foozle": "Custom+Foozle Tower 01",
+      "base_angle_deg": -90,
+      "levels": {
+        "lvl1": {
+          "base": "towers/tower_1_base_lvl1.png",
+          "base_size": [
+            26,
+            46
+          ],
+          "base_mount": [
+            13.0,
+            11.0
+          ],
+          "anchor_foot": [
+            13,
+            44
+          ],
+          "weapon": "towers/tower_1_weapon_lvl1.png",
+          "weapon_frame_size": [
+            50,
+            50
+          ],
+          "weapon_frames": 6,
+          "weapon_pivot": [
+            25,
+            25
+          ],
+          "weapon_fps": 12,
+          "base_angle_deg": -90,
+          "projectile": "towers/tower_1_proj_lvl1.png"
+        },
+        "lvl2": {
+          "base": "towers/tower_1_base_lvl2.png",
+          "base_size": [
+            28,
+            50
+          ],
+          "base_mount": [
+            14.0,
+            11.0
+          ],
+          "anchor_foot": [
+            14,
+            48
+          ],
+          "weapon": "towers/tower_1_weapon_lvl2.png",
+          "weapon_frame_size": [
+            54,
+            54
+          ],
+          "weapon_frames": 6,
+          "weapon_pivot": [
+            27,
+            27
+          ],
+          "weapon_fps": 12,
+          "base_angle_deg": -90,
+          "projectile": "towers/tower_1_proj_lvl2.png"
+        },
+        "lvl3": {
+          "base": "towers/tower_1_base_lvl3.png",
+          "base_size": [
+            28,
+            54
+          ],
+          "base_mount": [
+            14.0,
+            11.0
+          ],
+          "anchor_foot": [
+            14,
+            52
+          ],
+          "weapon": "towers/tower_1_weapon_lvl3.png",
+          "weapon_frame_size": [
+            58,
+            58
+          ],
+          "weapon_frames": 6,
+          "weapon_pivot": [
+            29,
+            29
+          ],
+          "weapon_fps": 12,
+          "base_angle_deg": -90,
+          "projectile": "towers/tower_1_proj_lvl3.png"
+        }
+      },
+      "projectiles": [
+        "towers/tower_1_proj_lvl1.png",
+        "towers/tower_1_proj_lvl2.png",
+        "towers/tower_1_proj_lvl3.png"
+      ]
+    },
+    "tower_2": {
+      "label": "Forge Mortar",
+      "source_foozle": "Custom+Foozle Tower 07",
+      "base_angle_deg": -90,
+      "levels": {
+        "lvl1": {
+          "base": "towers/tower_2_base_lvl1.png",
+          "base_size": [
+            38,
+            30
+          ],
+          "base_mount": [
+            19.0,
+            12.0
+          ],
+          "anchor_foot": [
+            19,
+            28
+          ],
+          "weapon": "towers/tower_2_weapon_lvl1.png",
+          "weapon_frame_size": [
+            38,
+            38
+          ],
+          "weapon_frames": 6,
+          "weapon_pivot": [
+            19,
+            19
+          ],
+          "weapon_fps": 12,
+          "base_angle_deg": -90,
+          "projectile": "towers/tower_2_proj.png"
+        },
+        "lvl2": {
+          "base": "towers/tower_2_base_lvl2.png",
+          "base_size": [
+            40,
+            32
+          ],
+          "base_mount": [
+            20.0,
+            13.0
+          ],
+          "anchor_foot": [
+            20,
+            30
+          ],
+          "weapon": "towers/tower_2_weapon_lvl2.png",
+          "weapon_frame_size": [
+            38,
+            38
+          ],
+          "weapon_frames": 6,
+          "weapon_pivot": [
+            19,
+            19
+          ],
+          "weapon_fps": 12,
+          "base_angle_deg": -90,
+          "projectile": "towers/tower_2_proj.png"
+        },
+        "lvl3": {
+          "base": "towers/tower_2_base_lvl3.png",
+          "base_size": [
+            42,
+            34
+          ],
+          "base_mount": [
+            21.0,
+            14.0
+          ],
+          "anchor_foot": [
+            21,
+            32
+          ],
+          "weapon": "towers/tower_2_weapon_lvl3.png",
+          "weapon_frame_size": [
+            38,
+            38
+          ],
+          "weapon_frames": 6,
+          "weapon_pivot": [
+            19,
+            19
+          ],
+          "weapon_fps": 12,
+          "base_angle_deg": -90,
+          "projectile": "towers/tower_2_proj.png"
+        }
+      },
+      "projectiles": [
+        "towers/tower_2_proj.png"
+      ]
+    },
+    "tower_3": {
+      "label": "Barricade Wall",
+      "path": "towers/tower_3_barricade.png",
+      "size": [
+        34,
+        24
+      ],
+      "anchor_foot": [
+        17,
+        22
+      ]
+    }
+  },
+  "enemies": {
+    "enemy_0": {
+      "label": "Goblin Scout",
+      "source": "0x72/goblin",
+      "size": [
+        32,
+        32
+      ],
+      "anchor_foot": [
+        16,
+        30
+      ],
+      "idle": [
+        "enemies/enemy_0_idle_0.png",
+        "enemies/enemy_0_idle_1.png",
+        "enemies/enemy_0_idle_2.png",
+        "enemies/enemy_0_idle_3.png"
+      ],
+      "run": [
+        "enemies/enemy_0_run_0.png",
+        "enemies/enemy_0_run_1.png",
+        "enemies/enemy_0_run_2.png",
+        "enemies/enemy_0_run_3.png"
+      ],
+      "hit": "enemies/enemy_0_hit_0.png"
+    },
+    "enemy_1": {
+      "label": "Masked Orc Armored",
+      "source": "0x72/masked_orc",
+      "size": [
+        32,
+        46
+      ],
+      "anchor_foot": [
+        16,
+        44
+      ],
+      "idle": [
+        "enemies/enemy_1_idle_0.png",
+        "enemies/enemy_1_idle_1.png",
+        "enemies/enemy_1_idle_2.png",
+        "enemies/enemy_1_idle_3.png"
+      ],
+      "run": [
+        "enemies/enemy_1_run_0.png",
+        "enemies/enemy_1_run_1.png",
+        "enemies/enemy_1_run_2.png",
+        "enemies/enemy_1_run_3.png"
+      ],
+      "hit": "enemies/enemy_1_hit_0.png"
+    },
+    "enemy_2": {
+      "label": "Necromancer Shadow",
+      "source": "0x72/necromancer",
+      "size": [
+        32,
+        46
+      ],
+      "anchor_foot": [
+        16,
+        44
+      ],
+      "float_amp_px": 2,
+      "idle": [
+        "enemies/enemy_2_idle_0.png",
+        "enemies/enemy_2_idle_1.png",
+        "enemies/enemy_2_idle_2.png",
+        "enemies/enemy_2_idle_3.png"
+      ],
+      "hit": "enemies/enemy_2_hit_0.png"
+    },
+    "enemy_boss": {
+      "label": "Ember Demon Boss (cosmetic wave-end flagship)",
+      "source": "0x72/big_demon",
+      "size": [
+        56,
+        72
+      ],
+      "anchor_foot": [
+        28,
+        70
+      ],
+      "idle": [
+        "enemies/enemy_boss_idle_0.png",
+        "enemies/enemy_boss_idle_1.png",
+        "enemies/enemy_boss_idle_2.png",
+        "enemies/enemy_boss_idle_3.png"
+      ],
+      "run": [
+        "enemies/enemy_boss_run_0.png",
+        "enemies/enemy_boss_run_1.png",
+        "enemies/enemy_boss_run_2.png",
+        "enemies/enemy_boss_run_3.png"
+      ]
+    }
+  },
+  "landmarks": {
+    "core_keep": {
+      "path": "landmarks/core_keep.png",
+      "source": "pixel-buildings/19-14-foundry-cupola (summer, s-angle)",
+      "size": [
+        142,
+        146
+      ],
+      "anchor": [
+        71,
+        109
+      ]
+    },
+    "gate_tower": {
+      "path": "landmarks/gate_tower.png",
+      "source": "pixel-buildings/08-18-town-gate (winter, s-angle)",
+      "size": [
+        146,
+        137
+      ],
+      "anchor": [
+        73,
+        101
+      ]
+    },
+    "title_bastion_a": {
+      "path": "landmarks/title_bastion_a.png",
+      "source": "pixel-buildings/17-11-spire-castle (winter, s-angle)",
+      "size": [
+        138,
+        173
+      ],
+      "anchor": [
+        69,
+        137
+      ]
+    },
+    "title_bastion_b": {
+      "path": "landmarks/title_bastion_b.png",
+      "source": "pixel-buildings/17-08-beacon-tower (summer, s-angle)",
+      "size": [
+        114,
+        135
+      ],
+      "anchor": [
+        57,
+        105
+      ]
+    },
+    "core_flame": {
+      "frames": [
+        "landmarks/core_flame_0.png",
+        "landmarks/core_flame_1.png",
+        "landmarks/core_flame_2.png",
+        "landmarks/core_flame_3.png"
+      ],
+      "size": [
+        32,
+        32
+      ],
+      "fps": 10
+    }
+  },
+  "vfx": {
+    "explosion": {
+      "path": "vfx/explosion.png",
+      "frame_size": [
+        54,
+        58
+      ],
+      "frames": 10,
+      "fps": 16,
+      "loop": false,
+      "anchor": [
+        27,
+        29
+      ]
+    },
+    "hit_spark": {
+      "path": "vfx/hit_spark.png",
+      "frame_size": [
+        34,
+        26
+      ],
+      "frames": 8,
+      "fps": 24,
+      "loop": false,
+      "anchor": [
+        17,
+        13
+      ]
+    },
+    "portal_ember": {
+      "path": "vfx/portal_ember.png",
+      "frame_size": [
+        48,
+        48
+      ],
+      "frames": 10,
+      "fps": 12,
+      "loop": true,
+      "anchor": [
+        24,
+        24
+      ]
+    },
+    "portal_shadow": {
+      "path": "vfx/portal_shadow.png",
+      "frame_size": [
+        48,
+        48
+      ],
+      "frames": 10,
+      "fps": 12,
+      "loop": true,
+      "anchor": [
+        24,
+        24
+      ]
+    },
+    "lightning_arc": {
+      "path": "vfx/lightning_arc.png",
+      "frame_size": [
+        42,
+        64
+      ],
+      "frames": 10,
+      "fps": 18,
+      "loop": false,
+      "anchor": [
+        21,
+        63
+      ]
+    },
+    "demon_burst": {
+      "path": "vfx/demon_burst.png",
+      "frame_size": [
+        64,
+        45
+      ],
+      "frames": 10,
+      "fps": 14,
+      "loop": false,
+      "anchor": [
+        32,
+        22
+      ]
+    },
+    "smoke_puff": {
+      "path": "vfx/smoke_puff.png",
+      "frame_size": [
+        32,
+        26
+      ],
+      "frames": 8,
+      "fps": 14,
+      "loop": false,
+      "anchor": [
+        16,
+        25
+      ]
+    }
+  },
+  "ui": {
+    "slices": {
+      "panel_slate": {
+        "path": "ui/panel_slate.png",
+        "size": [
+          48,
+          48
+        ],
+        "border_inset": 12
+      },
+      "panel_brass": {
+        "path": "ui/panel_brass.png",
+        "size": [
+          48,
+          48
+        ],
+        "border_inset": 12
+      },
+      "panel_gold_cta": {
+        "path": "ui/panel_gold_cta.png",
+        "size": [
+          48,
+          48
+        ],
+        "border_inset": 12
+      },
+      "panel_card": {
+        "path": "ui/panel_card.png",
+        "size": [
+          48,
+          48
+        ],
+        "border_inset": 12
+      },
+      "button_idle": {
+        "path": "ui/button_idle.png",
+        "size": [
+          48,
+          48
+        ],
+        "border_inset": 12
+      },
+      "button_hover": {
+        "path": "ui/button_hover.png",
+        "size": [
+          48,
+          48
+        ],
+        "border_inset": 12
+      },
+      "button_active": {
+        "path": "ui/button_active.png",
+        "size": [
+          48,
+          48
+        ],
+        "border_inset": 12
+      },
+      "tooltip": {
+        "path": "ui/tooltip.png",
+        "size": [
+          48,
+          48
+        ],
+        "border_inset": 12
+      },
+      "tab_idle": {
+        "path": "ui/tab_idle.png",
+        "size": [
+          48,
+          48
+        ],
+        "border_inset": 12
+      },
+      "tab_active": {
+        "path": "ui/tab_active.png",
+        "size": [
+          48,
+          48
+        ],
+        "border_inset": 12
+      }
+    },
+    "dividers": {
+      "h": "ui/divider_h.png",
+      "ornate": "ui/divider_ornate.png"
+    },
+    "icons": {
+      "archive": "ui/icons/archive.png",
+      "bomb": "ui/icons/bomb.png",
+      "book-open": "ui/icons/book-open.png",
+      "bookmark": "ui/icons/bookmark.png",
+      "castle": "ui/icons/castle.png",
+      "chart-bar-big": "ui/icons/chart-bar-big.png",
+      "chart-line": "ui/icons/chart-line.png",
+      "check": "ui/icons/check.png",
+      "circle-info": "ui/icons/circle-info.png",
+      "circle-question": "ui/icons/circle-question.png",
+      "clock": "ui/icons/clock.png",
+      "close": "ui/icons/close.png",
+      "coins": "ui/icons/coins.png",
+      "compass": "ui/icons/compass.png",
+      "crown": "ui/icons/crown.png",
+      "diamond-gem": "ui/icons/diamond-gem.png",
+      "eye-off": "ui/icons/eye-off.png",
+      "eye": "ui/icons/eye.png",
+      "fire": "ui/icons/fire.png",
+      "flag": "ui/icons/flag.png",
+      "forward": "ui/icons/forward.png",
+      "gear": "ui/icons/gear.png",
+      "grid-2x2-2": "ui/icons/grid-2x2-2.png",
+      "grid-3x3": "ui/icons/grid-3x3.png",
+      "heart": "ui/icons/heart.png",
+      "home": "ui/icons/home.png",
+      "lock": "ui/icons/lock.png",
+      "logout": "ui/icons/logout.png",
+      "map-pin": "ui/icons/map-pin.png",
+      "map": "ui/icons/map.png",
+      "moon": "ui/icons/moon.png",
+      "music": "ui/icons/music.png",
+      "pause": "ui/icons/pause.png",
+      "play": "ui/icons/play.png",
+      "reload": "ui/icons/reload.png",
+      "save": "ui/icons/save.png",
+      "settings-cog": "ui/icons/settings-cog.png",
+      "shield": "ui/icons/shield.png",
+      "skull": "ui/icons/skull.png",
+      "sliders-horizontal": "ui/icons/sliders-horizontal.png",
+      "sparkle": "ui/icons/sparkle.png",
+      "sparkles": "ui/icons/sparkles.png",
+      "square-alert": "ui/icons/square-alert.png",
+      "sun": "ui/icons/sun.png",
+      "sword": "ui/icons/sword.png",
+      "target": "ui/icons/target.png",
+      "tools": "ui/icons/tools.png",
+      "trash": "ui/icons/trash.png",
+      "trophy": "ui/icons/trophy.png",
+      "unlock": "ui/icons/unlock.png",
+      "volume-2": "ui/icons/volume-2.png",
+      "volume-x": "ui/icons/volume-x.png",
+      "warning-diamond": "ui/icons/warning-diamond.png",
+      "zap": "ui/icons/zap.png"
+    },
+    "icon_size": [
+      24,
+      24
+    ]
+  }
+}

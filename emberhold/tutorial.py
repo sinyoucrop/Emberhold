@@ -28,11 +28,21 @@ class TutorialStep:
     accent: str
 
 
+try:
+    from .layout import MAP_PANEL, MAP_SLOT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y
+except ImportError:
+    MAP_PANEL = (16, 70, 716, 700)
+    MAP_SLOT_Y = 90
+    PANEL_X, PANEL_Y, PANEL_W, PANEL_H = 748, 70, 516, 700
+
+_TAG_BG = "#161a24"
+_BADGE_BG = "#252b38"
+
 TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
     TutorialStep(
         index=0,
         badge="1/6",
-        title="守住青色炉心 6 波",
+        title="守住余烬炉心 6 波",
         line1="敌军从左3橙门攻向右炉心，跨波不回血、守波发金币。",
         line2="",
         icon="shield",
@@ -45,7 +55,7 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
         line1="按 R 一键开启「热力+路」（或点右侧「开启路线」），告别盲摆！",
         line2="已开热力图！再按一次 H（或按 R）叠加金色最弱缺口路线。",
         icon="heatmap",
-        accent=TEAL,
+        accent=GOLD,
     ),
     TutorialStep(
         index=2,
@@ -90,7 +100,13 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
 # 在 novice 与 standard（及 hard/extreme）难度下第 1 波与第 2 波均为 0 损血守城。
 DEFAULT_TARGET_CELL: Cell = (13, 6)
 SECOND_TARGET_CELL: Cell = (13, 10)
-TUTORIAL_BANNER_RECT = pg.Rect(24, 748, 644, 56)
+# 停靠在地图面板底缘内、灰壁关隘 16×16 棋盘正下方 (y=704..762)，绝不遮挡任意棋格且不越出 800px 画布。
+TUTORIAL_BANNER_RECT = pg.Rect(
+    MAP_PANEL[0] + 16,
+    MAP_PANEL[1] + MAP_PANEL[3] - 66,
+    MAP_PANEL[2] - 32,
+    58,
+)
 
 
 class TutorialGuide:
@@ -98,7 +114,7 @@ class TutorialGuide:
 
     设计原则：
     - 先开「热力+路」告别盲摆，再分两步放狙击塔亲眼看缺口转移并 0 伤拿下第 1 波。
-    - 零遮挡布局：56px 紧凑条停靠在棋盘底缘外 (y=748..804)，完全不遮挡 16×16 任意棋格。
+    - 零遮挡布局：58px 紧凑条停靠在棋盘底缘外 (y=704..762)，完全不遮挡 16×16 任意棋格。
     - 绝不死锁：每一步均支持「跳过」/ Esc 退出，且点击条内绝不穿透误建底图。
     """
 
@@ -231,10 +247,14 @@ class TutorialGuide:
     def _draw_tag(self, s: pg.Surface, cx: int, cy: int, text: str, color: str) -> None:
         w = max(86, len(text) * 13 + 22)
         tag = pg.Rect(0, 0, w, 24)
-        tag.center = (max(48 + w // 2, min(706 - w // 2, cx)), max(96, min(632, cy)))
-        rect(s, "#101e2b", tag, 8)
-        rect(s, color, tag, 8, 1)
-        txt(s, text, *tag.center, 12, color, True, "center", w - 10)
+        min_x = MAP_PANEL[0] + 16 + w // 2
+        max_x = MAP_PANEL[0] + MAP_PANEL[2] - 16 - w // 2
+        min_y = MAP_SLOT_Y + 10
+        max_y = TUTORIAL_BANNER_RECT.top - 16
+        tag.center = (max(min_x, min(max_x, cx)), max(min_y, min(max_y, cy)))
+        rect(s, _TAG_BG, tag, 7)
+        rect(s, color, tag, 7, 1)
+        txt(s, text, *tag.center, 12, color, True, "center", w - 10, ellipsis=True)
 
     def _draw_target_arrow(self, s: pg.Surface, target: pg.Rect, color: str, pulse: float) -> None:
         expand = round(2 + 3 * pulse)
@@ -270,6 +290,14 @@ class TutorialGuide:
         metrics = getattr(game, "metrics", None)
         cell_px = metrics.cell if metrics is not None else 40
         cx, cy = center(cell, metrics)
+        # 聚光仅在落塔两步开启。保留快捷栏与实际合法提示。
+        if metrics is not None:
+            shade = pg.Surface((metrics.cell * game.spec.size,) * 2, pg.SRCALPHA)
+            shade.fill((7, 11, 21, 82))
+            pg.draw.circle(
+                shade, (0, 0, 0, 0), (cx - metrics.x, cy - metrics.y), round(cell_px * 1.65)
+            )
+            s.blit(shade, (metrics.x, metrics.y))
         ring_r = max(18, round(cell_px * (0.54 + 0.12 * pulse)))
         glow(s, cx, cy, ring_r + 16, GOLD, int(78 + 42 * pulse))
         pg.draw.circle(s, GOLD, (cx, cy), ring_r, 3)
@@ -325,21 +353,27 @@ class TutorialGuide:
             )
             self._draw_tag(s, cx - 22, cy - cell_px // 2 - 58, f"炉心 {HP}血", TEAL)
         elif self.step == 1 and getattr(game, "mode", "prep") == "prep":
-            target = self._find_button_rect(game, "overlay") or pg.Rect(968, 102, 99, 35)
-            self._draw_target_arrow(s, target, TEAL, pulse)
+            target = self._find_button_rect(game, "overlay") or pg.Rect(
+                PANEL_X + 224, PANEL_Y + 16, 99, 35
+            )
+            self._draw_target_arrow(s, target, GOLD, pulse)
         elif self.step == 2 and getattr(game, "mode", "prep") == "prep":
             self._draw_cell_target(game, self.target_cell, "放第1座狙击塔", pulse)
         elif self.step == 3 and getattr(game, "mode", "prep") == "prep":
             self._draw_cell_target(game, self.second_target_cell, "放第2座封南门", pulse)
         elif self.step == 4 and getattr(game, "mode", "prep") == "prep":
-            target = self._find_button_rect(game, "start") or pg.Rect(744, 718, 432, 66)
+            target = self._find_button_rect(game, "start") or pg.Rect(
+                PANEL_X, PANEL_Y + PANEL_H - 66, PANEL_W, 66
+            )
             self._draw_target_arrow(s, target, ORANGE, pulse)
         elif self.step == 5 and getattr(game, "mode", "") == "report" and not self.compared:
-            target = self._find_button_rect(game, "compare") or pg.Rect(764, 553, 137, 47)
+            target = self._find_button_rect(game, "compare") or pg.Rect(
+                PANEL_X + 20, PANEL_Y + 467, 137, 47
+            )
             self._draw_target_arrow(s, target, CYAN, pulse)
 
     def draw(self, game: "Game | Any") -> None:
-        """同步进度并在棋盘底缘外 (y=748..804) 绘制 56px 零遮挡引导条与跳动箭头。"""
+        """同步进度并在棋盘底缘外 (y=704..762) 绘制 58px 零遮挡引导条与跳动箭头。"""
         self.sync(game)
         if not self.active:
             return
@@ -350,18 +384,18 @@ class TutorialGuide:
         self._draw_step_highlight(game, pulse)
 
         step_info = self.current
-        accent = TEAL if (self.step == 5 and self.compared) else step_info.accent
+        accent = GOLD if (self.step == 5 and self.compared) else step_info.accent
 
-        # 紧凑 56px 引导条停靠在 16×16 棋盘正下方 (y=748..804)，完全不遮挡任何棋格及底部状态栏。
+        # 紧凑 58px 引导条停靠在 16×16 棋盘正下方 (y=704..762)，完全不遮挡任何棋格及底部图例栏。
         card = TUTORIAL_BANNER_RECT.copy()
         self.card_rect = card
         draw_panel(
-            s, card, style="callout", accent=accent, alpha=255, border_color=accent, radius=11
+            s, card, style="callout", accent=accent, alpha=255, border_color=accent, radius=10
         )
 
         badge_rect = pg.Rect(card.x + 10, card.y + 7, 38, 20)
-        rect(s, "#193040", badge_rect, 10)
-        rect(s, accent, badge_rect, 10, 1)
+        rect(s, _BADGE_BG, badge_rect, 8)
+        rect(s, accent, badge_rect, 8, 1)
         txt(s, step_info.badge, *badge_rect.center, 11, accent, True, "center")
 
         draw_icon(s, step_info.icon, card.x + 60, card.y + 17, size=16, color=accent)
@@ -449,7 +483,18 @@ class TutorialGuide:
                 hovered_tip = "结束引导并保留当前胜局继续征战"
 
         title_max_w = max(80, action_rect.x - (card.x + 74) - 8)
-        txt(s, step_info.title, card.x + 74, card.y + 17, 14, accent, True, "left", title_max_w)
+        txt(
+            s,
+            step_info.title,
+            card.x + 74,
+            card.y + 17,
+            14,
+            accent,
+            True,
+            "left",
+            title_max_w,
+            ellipsis=True,
+        )
 
         overlay_mode = int(getattr(game, "overlay_mode", 0) or 0)
         if self.step == 5 and self.compared:
@@ -458,7 +503,22 @@ class TutorialGuide:
             cue = step_info.line2
         else:
             cue = step_info.line1
-        txt(s, cue, card.x + 12, card.y + 42, 12, INK, False, "left", card.width - 24)
+        txt(
+            s,
+            cue,
+            card.x + 12,
+            card.y + 42,
+            12,
+            INK,
+            False,
+            "left",
+            card.width - 24,
+            ellipsis=True,
+        )
 
+        width = (card.width - 24) // len(TUTORIAL_STEPS)
+        for i in range(len(TUTORIAL_STEPS)):
+            color = TEAL if i < self.step else accent if i == self.step else "#424c61"
+            s.fill(color, (card.x + 12 + i * width, card.bottom - 5, width - 3, 2))
         if hovered_tip:
             draw_tooltip(s, hovered_tip, mouse, accent=GOLD)

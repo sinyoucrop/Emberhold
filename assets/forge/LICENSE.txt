@@ -1,0 +1,54 @@
+Emberhold Asset Forge — Third-Party Asset Provenance & Licenses
+================================================================
+Palette Theme: Bundle C (昼灰余烬 × 熔金炉火)
+Generated offline by scripts/forge_assets.py (no extra runtime dependencies).
+
+1. Foozle Spire Tower Pack 1, 3, 4 (Towers 01, 06, 07 — bases, weapons, projectiles)
+   - Author / Distributor: Baldur / Foozle (https://foozlecc.itch.io/)
+   - License: CC0-1.0 Universal (Public Domain)
+   - Modifications: Downsampled 2× (alpha-aware crisp pixel scale), palette-locked,
+     symmetric pivot-cropped, unified #15121d outline & directional rim baked.
+
+2. 0x72 DungeonTileset II v1.7 (enemies, floor cracks, red banner)
+   - Author: Robert Norenberg "0x72" (recolours by GrafxKid)
+   - Source: https://0x72.itch.io/dungeontileset-ii / Tiddybub/2d-assets
+   - License: CC0-1.0 Universal (Public Domain)
+   - Modifications: 2× NEAREST upscaled, palette-locked to Emberhold archetypes,
+     unified #15121d outline, directional rim & foot contact shadow baked.
+
+3. Dungeon Crawl Stone Soup Tiles (crawl/tiles Nov-2015 safe CC0 subset ONLY)
+   - Source: https://github.com/crawl/tiles
+   - License: CC0-1.0 Universal
+   - Compliance: Filtered against TILES_UNDER_UNKNOWN_LICENSE.md BEFORE ingestion;
+     0 excluded files used. Only verified safe tiles used:
+     rect_gray0..2, cobble_blood1, pebble_brown0, stone_dark0..1, stone2_dark0,
+     brick_gray0..1, black_cobalt01..03, grey_dirt0, volcanic_floor0..2,
+     deep_water, shallow_water, makhleb_flame1..2.
+
+4. HoangLong256/pixel-buildings (landmarks: core_keep, gate_tower, title_bastion_a/b)
+   - Source: https://github.com/HoangLong256/pixel-buildings
+   - License: CC0-1.0 Universal
+   - Modifications: Extracted south ('s') angle, remapped snow/grass plinths and
+     sandstone to cold ash-slate foundry stone with warm amber hearthlight highlights.
+
+5. HoangLong256/spritefx (vfx: explosion, hit_spark, portal_ember, portal_shadow,
+   lightning_arc, demon_burst, smoke_puff)
+   - Author: Copyright (c) 2026 Long Nguyen
+   - Source: https://github.com/HoangLong256/spritefx
+   - License: MIT License
+   - Modifications: Built from custom Emberhold palette JSON recipes derived from
+     official example specs; sampled into compact sprite strips.
+
+6. Kenney Fantasy UI Borders 1.0 (ui 9-slice panels, buttons, tooltips, tabs, dividers)
+   - Author: Kenney (www.kenney.nl)
+   - License: CC0-1.0 Universal
+   - Modifications: Tinted to forged dark-iron, brass, and molten-gold bevels.
+
+7. halfmage/pixelarticons (ui/icons — 54 crisp 24×24 RGBA icons)
+   - Author: Copyright (c) 2019 Gerrit Halfmann
+   - Source: https://github.com/halfmage/pixelarticons
+   - License: MIT License
+   - Modifications: Rasterized offline from selected 24×24 SVGs to white RGBA PNGs.
+
+Notice: MIT License texts (spritefx, pixelarticons) require keeping the above
+copyright notices in redistributions. No unknown-license or OFL fonts included.
