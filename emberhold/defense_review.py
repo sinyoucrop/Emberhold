@@ -3,8 +3,8 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .agent import DEFAULT_AI_MODE, Decision, plan, validate_ai_mode
-from .config import Board, Cell, Team
+from .agent import Decision, plan, validate_ai_mode
+from .config import Board, Cell, Team, get_difficulty_profile
 from .defense_memory import prefer_less_covered
 from .modifiers import WaveModifier, get_modifier
 from .reports import Battle
@@ -20,10 +20,17 @@ def plan_wave(
     modifier: WaveModifier,
     seed: int | None,
     *,
-    ai_mode: str = DEFAULT_AI_MODE,
+    ai_mode: str | None = None,
 ) -> Decision:
-    """正式进攻与战后重算共用同一入口，只允许用本波之前的防线破平局。"""
-    validate_ai_mode(ai_mode)
+    """正式进攻与战后重算共用同一入口，只允许用本波之前的防线破平局。
+
+    ai_mode 为 None 时按 terrain.spec.difficulty 绑定策略自动解析；显式传入时严格遵循。
+    """
+    resolved_ai_mode = (
+        get_difficulty_profile(terrain.spec.difficulty).ai_mode
+        if ai_mode is None
+        else validate_ai_mode(ai_mode)
+    )
     wave = len(previous)
     decision = plan(
         board,
@@ -32,9 +39,9 @@ def plan_wave(
         terrain=terrain,
         modifier=modifier,
         seed=seed,
-        ai_mode=ai_mode,
+        ai_mode=resolved_ai_mode,
     )
-    if wave and not terrain.is_classic and ai_mode != "basic":
+    if wave and not terrain.is_classic and resolved_ai_mode != "basic":
         decision = prefer_less_covered(decision, (b.board for b in previous))
     return decision
 

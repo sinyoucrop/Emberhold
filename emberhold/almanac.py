@@ -44,6 +44,7 @@ from .config import (
     TOWERS,
     UNITS,
 )
+from .simulation import effective_damage
 from .ui_skin import (
     TYPO,
     draw_badge,
@@ -91,14 +92,23 @@ class AlmanacEntry:
 
 
 def _build_entries() -> tuple[tuple[AlmanacEntry, ...], tuple[AlmanacEntry, ...]]:
-    """按最新 config 数值构建 4 座防御建筑与 3 种敌方兵种的图鉴条目（含归一化属性条与差异化机制）。"""
+    """按最新 config 数值与 effective_damage() 动态构建 4 座防御建筑与 3 种敌军的图鉴条目。"""
     mg, sn, mo, br = TOWERS
     sc, hv, sh = UNITS
-    splash_dmg = int(mo.damage * MORTAR_SPLASH_RATIO)
-    mg_vs_hv = max(1, mg.damage - HEAVY_ARMOR)
-    mg_vs_sh = mg.damage + MG_SHADOW_BONUS
-    sn_vs_hv = sn.damage + SNIPER_HEAVY_BONUS
-    resist_pct = round(SHADOW_MORTAR_RESIST * 100)
+    raw_splash = int(mo.damage * MORTAR_SPLASH_RATIO)
+    splash_pct = round(MORTAR_SPLASH_RATIO * 100)
+    mg_vs_sc = effective_damage(mg.damage, 0, 0)
+    mg_vs_hv = effective_damage(mg.damage, 0, 1)
+    mg_vs_sh = effective_damage(mg.damage, 0, 2)
+    sn_vs_hv = effective_damage(sn.damage, 1, 1)
+    sn_vs_sh = effective_damage(sn.damage, 1, 2)
+    mo_vs_sh_direct = effective_damage(mo.damage, 2, 2)
+    mo_vs_sh_splash = effective_damage(raw_splash, 2, 2)
+    mg_shots_sc = math.ceil(sc.health / mg_vs_sc)
+    mg_shots_sh = math.ceil(sh.health / mg_vs_sh)
+    sn_shots_hv = math.ceil(hv.health / sn_vs_hv)
+    sh_left_after_sn = max(0, sh.health - sn_vs_sh)
+    mortar_take_pct = round(SHADOW_MORTAR_RESIST * 100)
 
     max_t_cost = max(t.cost for t in TOWERS)
     max_t_rad = max(t.radius for t in TOWERS)
@@ -126,12 +136,15 @@ def _build_entries() -> tuple[tuple[AlmanacEntry, ...], tuple[AlmanacEntry, ...]
                 ("speed", "攻速", f"每 {mg.interval} 拍", _rate_ratio(mg.interval)),
             ),
             good_title="擅长克制",
-            good_text=f"对幽影+{MG_SHADOW_BONUS}伤({mg_vs_sh})一发秒 · 扫清斥候",
+            good_text=f"对幽影+{MG_SHADOW_BONUS}({mg_vs_sh}) {mg_shots_sh}拍击杀 · 压制斥候",
             good_icons=(("enemy", 2), ("enemy", 0)),
             warn_title="注意弱点",
             warn_text=f"打重甲受 {HEAVY_ARMOR} 甲减伤仅 {mg_vs_hv} 伤",
             warn_icons=(("enemy", 1),),
-            tip="架在主通道扫清斥候潮并一发锁杀穿障幽影，别用来硬打重甲",
+            tip=(
+                f"高频压制斥候并 {mg_shots_sh} 拍锁杀穿障幽影；"
+                f"打重甲仅 {mg_vs_hv} 伤，需配狙击塔补破甲"
+            ),
         ),
         AlmanacEntry(
             tab="towers",
@@ -148,34 +161,40 @@ def _build_entries() -> tuple[tuple[AlmanacEntry, ...], tuple[AlmanacEntry, ...]
                 ("speed", "攻速", f"每 {sn.interval} 拍", _rate_ratio(sn.interval)),
             ),
             good_title="擅长克制",
-            good_text=f"无视{HEAVY_ARMOR}甲+对重甲+{SNIPER_HEAVY_BONUS}伤 · 优先瞄重甲",
-            good_icons=(("enemy", 1), ("enemy", 2)),
+            good_text=f"无视{HEAVY_ARMOR}甲+{SNIPER_HEAVY_BONUS}破甲({sn_vs_hv}) · {sn_shots_hv}枪杀重甲",
+            good_icons=(("enemy", 1),),
             warn_title="注意弱点",
-            warn_text="射速较慢，单塔难应付成群斥候潮",
-            warn_icons=(("enemy", 0),),
-            tip="放后排覆盖全路，两枪蒸发重甲也能一发点杀高速幽影",
+            warn_text=f"攻速较慢 · 对幽影单发 {sn_vs_sh} 留 {sh_left_after_sn} 血",
+            warn_icons=(("enemy", 2), ("enemy", 0)),
+            tip=(
+                f"后排超远点杀重甲（{sn_shots_hv} 枪击杀 {hv.health} 血）；"
+                f"对 {sh.health} 血幽影留残血，需交叉火力收割"
+            ),
         ),
         AlmanacEntry(
             tab="towers",
             kind=2,
             slug="mortar",
             name=mo.name,
-            role_tag="大范围轰炸",
+            role_tag="范围轰炸",
             accent=COLORS[2],
             cost_text=f"{mo.cost} 金",
             stats=(
                 ("coin", "造价", f"{mo.cost} 金", mo.cost / max_t_cost),
                 ("heatmap", "射程", f"{mo.radius} 格", mo.radius / max_t_rad),
-                ("sword", "伤害", f"{mo.damage} / 溅{splash_dmg}", mo.damage / max_t_dmg),
+                ("sword", "伤害", f"{mo.damage} / 溅{raw_splash}", mo.damage / max_t_dmg),
                 ("speed", "攻速", f"每 {mo.interval} 拍", _rate_ratio(mo.interval)),
             ),
             good_title="擅长克制",
-            good_text=f"{MORTAR_SPLASH_RADIUS} 格大范围溅射 {splash_dmg} 伤清斥候群",
+            good_text=f"{MORTAR_SPLASH_RADIUS} 格 {splash_pct}%({raw_splash}伤)溅射清扎堆斥候",
             good_icons=(("enemy", 0),),
             warn_title="注意弱点",
-            warn_text=f"幽影闪避 {resist_pct}% 炮火 · 重甲有 {HEAVY_ARMOR} 护甲",
+            warn_text=f"幽影炮伤×{SHADOW_MORTAR_RESIST:.2f}(直{mo_vs_sh_direct}/溅{mo_vs_sh_splash})",
             warn_icons=(("enemy", 2), ("enemy", 1)),
-            tip=f"配合路障把斥候聚进 {MORTAR_SPLASH_RADIUS} 格溅射圈，一发清屏最爽快",
+            tip=(
+                f"配路障聚怪清 {sc.health} 血扎堆斥候；"
+                "但 AI 会错峰或分兵规避溅射，且幽影大幅减免炮伤"
+            ),
         ),
         AlmanacEntry(
             tab="towers",
@@ -197,12 +216,12 @@ def _build_entries() -> tuple[tuple[AlmanacEntry, ...], tuple[AlmanacEntry, ...]
                 ("map", "规则", "禁封死入口", 0.5),
             ),
             good_title="擅长作用",
-            good_text="拉长路线聚怪，喂给迫击炮与机枪网",
+            good_text="紧贴攻击塔延长地面路线并引导聚怪",
             good_icons=(("enemy", 0), ("enemy", 1)),
             warn_title="注意弱点",
-            warn_text="第 3 波幽影直接穿障，须补机枪防线",
+            warn_text="第 3 波幽影可穿障突防，须补交叉火力",
             warn_icons=(("enemy", 2),),
-            tip="低价贴塔延长火力路径，第 3 波前在直通线布好机枪塔锁影",
+            tip="紧贴攻击塔拉长地面路线并引导聚怪；第 3 波幽影穿障前在直通线布置交叉火力",
         ),
     )
 
@@ -212,7 +231,7 @@ def _build_entries() -> tuple[tuple[AlmanacEntry, ...], tuple[AlmanacEntry, ...]
             kind=0,
             slug="scout",
             name=sc.name,
-            role_tag="脆皮潮水",
+            role_tag="快兵渗透",
             accent=ENEMY[0],
             cost_text=f"{sc.cost} 预算",
             stats=(
@@ -222,12 +241,12 @@ def _build_entries() -> tuple[tuple[AlmanacEntry, ...], tuple[AlmanacEntry, ...]
                 ("speed", "移速", "1 格 / 拍", 0.55),
             ),
             good_title="敌方特点",
-            good_text=f"极便宜成群冲锋，漏一只扣 {sc.damage} 炉心",
+            good_text=f"中低造价推进，漏一只扣 {sc.damage} 炉心",
             good_icons=(("enemy", 0),),
             warn_title="克制解法",
-            warn_text=f"血脆 {sc.health} 点，迫击炮 {MORTAR_SPLASH_RADIUS} 格溅射 / 机枪一发秒",
+            warn_text=f"怕 {MORTAR_SPLASH_RADIUS} 格溅射；单机枪需 {mg_shots_sc} 拍击杀",
             warn_icons=(("tower", 2), ("tower", 0)),
-            tip="斥候数量多但一碰就碎，迫击炮大溅射或机枪扫射轻松割草",
+            tip=(f"1 格/拍推进，单座机枪需 {mg_shots_sc} 拍击杀；AI 会用错峰或分兵规避迫击炮溅射"),
         ),
         AlmanacEntry(
             tab="enemies",
@@ -244,12 +263,12 @@ def _build_entries() -> tuple[tuple[AlmanacEntry, ...], tuple[AlmanacEntry, ...]
                 ("shield", "护甲", f"减伤 {HEAVY_ARMOR} · 偶拍走", 0.3),
             ),
             good_title="敌方特点",
-            good_text=f"{HEAVY_ARMOR} 点高护甲抗机枪，突破重创 -{hv.damage} 炉心",
+            good_text=f"高血高甲扛线掩护集结强冲，突破 -{hv.damage}",
             good_icons=(("enemy", 1),),
             warn_title="克制解法",
-            warn_text=f"狙击塔无视护甲打 {sn_vs_hv} 伤，两枪蒸发",
+            warn_text=f"狙击无视护甲打 {sn_vs_hv} 伤（{sn_shots_hv} 枪击杀）",
             warn_icons=(("tower", 1), ("tower", 3)),
-            tip=f"机枪打重甲仅刮 {mg_vs_hv} 伤，务必配狙击塔优先破甲点杀",
+            tip=f"机枪打重甲仅伤 {mg_vs_hv}；务必配狙击塔优先破甲点杀，防快兵借掩护强冲",
         ),
         AlmanacEntry(
             tab="enemies",
@@ -263,15 +282,15 @@ def _build_entries() -> tuple[tuple[AlmanacEntry, ...], tuple[AlmanacEntry, ...]
                 ("coin", "造价", f"{sh.cost} 预算", sh.cost / max_u_cost),
                 ("heart", "生命", f"{sh.health} HP", sh.health / max_u_hp),
                 ("flag", "突破", f"-{sh.damage} 炉心", sh.damage / max_u_dmg),
-                ("speed", "移速", f"2 格/拍 · 闪炮{resist_pct}%", 1.0),
+                ("speed", "移速", f"2格/拍 炮{mortar_take_pct}%", 1.0),
             ),
             good_title="敌方特点",
-            good_text=f"第 3 波解锁，穿路障且闪避 {resist_pct}% 迫击炮",
+            good_text=f"第 3 波解锁，穿障且炮伤仅直{mo_vs_sh_direct}/溅{mo_vs_sh_splash}",
             good_icons=(("tower", 3), ("tower", 2)),
             warn_title="克制解法",
-            warn_text=f"仅 {sh.health} 血，机枪锁影 {mg_vs_sh} 伤 / 狙击 {sn.damage} 伤一发秒",
+            warn_text=f"机枪锁影 {mg_vs_sh}({mg_shots_sh}拍) · 狙击 {sn_vs_sh} 留残血",
             warn_icons=(("tower", 0), ("tower", 1)),
-            tip="别指望路障和迫击炮防幽影，直通线架机枪塔或狙击塔一发秒杀",
+            tip="单发机枪或狙击均不秒杀，专克单塔薄弱防线，需在直通线布置交叉火力",
         ),
     )
     return tower_entries, enemy_entries
@@ -588,50 +607,74 @@ class AlmanacView:
                 self._anim_enemy_shadow(p)
 
     def _anim_tower_mg(self, p: float) -> None:
-        """机枪塔：每拍一发秒斥候与锁影秒幽影，随后打高甲重甲演示仅刮痧 -4。"""
+        """机枪塔：高频 2 拍压制斥候与锁杀穿障幽影，遇重甲受护甲减伤。"""
         s = self.s
-        mg_cell = (5, 1)
+        mg_cell = (5, 0)
         _draw_range_tiles(s, mg_cell, TOWERS[0].radius, TEAL, alpha=26)
         mg_pos = _cell_center(*mg_cell)
         tower(s, *mg_pos, 0, 22)
 
         mg_dmg = TOWERS[0].damage
-        mg_vs_sh = mg_dmg + MG_SHADOW_BONUS
+        mg_vs_sc = effective_damage(mg_dmg, 0, 0)
+        mg_vs_sh = effective_damage(mg_dmg, 0, 2)
+        mg_vs_hv = effective_damage(mg_dmg, 0, 1)
         scout_hp = UNITS[0].health
         shadow_hp = UNITS[2].health
         heavy_hp = UNITS[1].health
-        mg_vs_hv = max(1, mg_dmg - HEAVY_ARMOR)
+        mg_shots_sc = math.ceil(scout_hp / mg_vs_sc)
+        mg_shots_sh = math.ceil(shadow_hp / mg_vs_sh)
 
         if p < 0.62:
-            # 2 只斥候 + 1 只高速幽影冲入射程，机枪一发一个痛快收割
+            # 1 只斥候 + 1 只幽影先后入场，均需 2 拍击杀。
             sub = p / 0.62
             _draw_stage_pill(
-                s, f"连射秒斥候(-{mg_dmg}) · 锁影一发秒幽影(-{mg_vs_sh})", 820, 173, TEAL
+                s,
+                f"斥候 -{mg_vs_sc}({mg_shots_sc}拍杀) · 锁影 -{mg_vs_sh}({mg_shots_sh}拍杀)",
+                820,
+                173,
+                TEAL,
             )
             targets = (
-                (0, 0.30, scout_hp, f"-{mg_dmg} 击杀", TEAL),
-                (0, 0.52, scout_hp, f"-{mg_dmg} 击杀", TEAL),
-                (2, 0.74, shadow_hp, f"-{mg_vs_sh} 锁影!", VIOLET),
+                (0, 0.24, 0.44, scout_hp, mg_vs_sc, f"-{mg_vs_sc}", f"-{mg_vs_sc} 击杀", TEAL, 2),
+                (
+                    2,
+                    0.54,
+                    0.78,
+                    shadow_hp,
+                    mg_vs_sh,
+                    f"-{mg_vs_sh} 锁影",
+                    f"-{mg_vs_sh} 击杀",
+                    VIOLET,
+                    3,
+                ),
             )
-            for idx, (ekind, kill_t, max_hp, tag, tag_col) in enumerate(targets):
-                speed = 9.2 if ekind == 2 else 7.4
-                col = max(0.3, min(9.8, 0.8 - idx * 1.1 + sub * speed))
-                ex, ey = _cell_center(col, 3)
-                if sub < kill_t:
+            for idx, (ekind, t1, t2, max_hp, hit_dmg, tag1, tag2, tag_col, row_i) in enumerate(
+                targets
+            ):
+                speed = 7.2 if ekind == 2 else 6.0
+                col = max(0.5, min(9.8, 1.4 - idx * 1.1 + sub * speed))
+                ex, ey = _cell_center(col, row_i)
+                if sub < t2:
+                    cur_hp = max_hp - (hit_dmg if sub >= t1 else 0)
                     enemy(s, ex, ey, ekind, 17)
-                    _draw_hp_bar(s, ex, ey, max_hp, max_hp, ENEMY[ekind])
+                    _draw_hp_bar(s, ex, ey, cur_hp, max_hp, ENEMY[ekind])
+                    if t1 <= sub < t1 + 0.16:
+                        prog = (sub - t1) / 0.16
+                        if prog < 0.45:
+                            _draw_beam(s, mg_pos, (ex, ey), TEAL, width=4)
+                        _draw_float_dmg(s, tag1, ex, ey, prog, tag_col)
                 else:
-                    since_dead = (sub - kill_t) / 0.18
+                    since_dead = (sub - t2) / 0.20
                     if since_dead <= 1.0:
                         if since_dead < 0.38:
                             _draw_beam(s, mg_pos, (ex, ey), TEAL, width=4)
                         _draw_kill_burst(s, ex, ey, since_dead)
-                        _draw_float_dmg(s, tag, ex, ey, since_dead, tag_col)
+                        _draw_float_dmg(s, tag2, ex, ey, since_dead, tag_col)
         else:
-            # 演示遇到重甲时被高护甲减免仅刮痧
+            # 演示遇到重甲时受护甲减伤，需配狙击塔。
             sub = (p - 0.62) / 0.38
             _draw_stage_pill(
-                s, f"遇重甲受 {HEAVY_ARMOR} 护甲减免 · 仅刮痧 -{mg_vs_hv}", 820, 173, ORANGE
+                s, f"遇重甲受 {HEAVY_ARMOR} 护甲减免 · 仅伤 -{mg_vs_hv}", 820, 173, ORANGE
             )
             col = 3.0 + sub * 3.0
             hx, hy = _cell_center(col, 3)
@@ -649,26 +692,28 @@ class AlmanacView:
                     _draw_float_dmg(s, f"-{mg_vs_hv} (甲-{HEAVY_ARMOR})", hx, hy, prog, ORANGE)
 
     def _anim_tower_sniper(self, p: float) -> None:
-        """狙击塔：超远射程优先瞄准重甲，无视护甲+穿甲重创两枪蒸发重甲。"""
+        """狙击塔：超远射程优先点杀重甲，无视护甲+穿甲重创 4 枪击杀 110 血重甲。"""
         s = self.s
         sn_cell = (1, 2)
         _draw_range_tiles(s, sn_cell, TOWERS[1].radius, CYAN, alpha=24)
         sn_pos = _cell_center(*sn_cell)
         tower(s, *sn_pos, 1, 23)
 
-        sn_vs_hv = TOWERS[1].damage + SNIPER_HEAVY_BONUS
+        sn_vs_hv = effective_damage(TOWERS[1].damage, 1, 1)
         heavy_hp = UNITS[1].health
+        sn_shots_hv = math.ceil(heavy_hp / sn_vs_hv)
         _draw_stage_pill(
             s,
-            f"{TOWERS[1].radius} 格超远射程 · 对重甲破甲 -{sn_vs_hv} 两枪蒸发",
+            f"{TOWERS[1].radius} 格超远射程 · 破甲 -{sn_vs_hv} · {sn_shots_hv} 枪击杀重甲",
             820,
             173,
             CYAN,
         )
 
-        # 重甲沿右半场推进，两发远程破甲狙击直接蒸发
-        shots = (0.28, 0.72)
-        col = 9.2 - min(p, shots[1]) * 3.0
+        # 重甲沿右半场推进，连续 4 发破甲狙击击杀
+        shots = tuple(0.18 + i * 0.20 for i in range(sn_shots_hv))
+        last_shot = shots[-1]
+        col = 9.0 - min(p, last_shot) * 4.2
         hx, hy = _cell_center(col, 2)
         hits = sum(1 for t0 in shots if p >= t0)
         cur_hp = max(0, heavy_hp - hits * sn_vs_hv)
@@ -677,24 +722,28 @@ class AlmanacView:
             _draw_hp_bar(s, hx, hy, cur_hp, heavy_hp, ENEMY[1], width=42)
             _draw_armor_shield(s, hx, hy, flash=False)
         else:
-            kp = min(1.0, (p - shots[1]) / 0.24)
+            kp = min(1.0, (p - last_shot) / 0.22)
             _draw_kill_burst(s, hx, hy, kp)
 
         # 瞄准准星 + 破甲光束
         for idx, t0 in enumerate(shots):
-            if t0 - 0.14 <= p < t0:
+            if t0 - 0.10 <= p < t0:
                 dot(s, CYAN, (hx, hy), 22, 2)
                 ln(s, CYAN, (hx - 26, hy), (hx - 14, hy), 2)
                 ln(s, CYAN, (hx + 14, hy), (hx + 26, hy), 2)
-            elif t0 <= p < t0 + 0.24:
-                prog = (p - t0) / 0.24
+            elif t0 <= p < t0 + 0.19:
+                prog = (p - t0) / 0.19
                 if prog < 0.45:
                     _draw_beam(s, sn_pos, (hx, hy), CYAN, width=5)
-                tag = f"-{sn_vs_hv} 击杀!" if idx == 1 and cur_hp <= 0 else f"-{sn_vs_hv} 破甲!"
-                _draw_float_dmg(s, tag, hx, hy, prog, CYAN if idx == 0 else GOLD)
+                tag = (
+                    f"-{sn_vs_hv} 击杀!"
+                    if idx == len(shots) - 1 and cur_hp <= 0
+                    else f"-{sn_vs_hv} 破甲"
+                )
+                _draw_float_dmg(s, tag, hx, hy, prog, GOLD if cur_hp <= 0 else CYAN)
 
     def _anim_tower_mortar(self, p: float) -> None:
-        """迫击炮：炮弹抛射命中聚集斥候群，中心 -30 + 2 格大范围 -21 溅射一炮全清。"""
+        """迫击炮：炮弹命中聚集斥候群，中心直击与 1 格 70% 溅射清剿扎堆斥候。"""
         s = self.s
         mo_cell = (2, 2)
         _draw_range_tiles(s, mo_cell, TOWERS[2].radius, GOLD, alpha=22)
@@ -703,10 +752,11 @@ class AlmanacView:
 
         mo_dmg = TOWERS[2].damage
         sp_dmg = int(mo_dmg * MORTAR_SPLASH_RATIO)
+        splash_pct = round(MORTAR_SPLASH_RATIO * 100)
         scout_hp = UNITS[0].health
         _draw_stage_pill(
             s,
-            f"中心 -{mo_dmg} · {MORTAR_SPLASH_RADIUS} 格大范围溅射 -{sp_dmg} 清潮",
+            f"中心 -{mo_dmg} · {MORTAR_SPLASH_RADIUS} 格溅射({splash_pct}%) -{sp_dmg} 清斥候",
             820,
             173,
             GOLD,
@@ -714,12 +764,13 @@ class AlmanacView:
 
         impact_t = 0.46
         approach = min(1.0, p / impact_t)
-        shift = (1.0 - approach) * 1.4
+        shift = (1.0 - approach) * 1.2
+        # 全部 4 个目标严格位于 (7, 2) 的曼哈顿半径 1 格以内
         cluster = (
-            (7.0 + shift, 2.0, f"-{mo_dmg} 直击", GOLD, -34, -8),
-            (7.0 + shift, 3.0, f"-{sp_dmg} 溅射", ORANGE, 0, 36),
-            (8.0 + shift, 2.0, f"-{sp_dmg} 溅射", ORANGE, 44, -8),
-            (9.0 + shift, 2.0, f"-{sp_dmg} 溅射", ORANGE, 38, 34),
+            (7.0 + shift, 2.0, f"-{mo_dmg} 直击", GOLD, 0, -20),
+            (7.0 + shift, 3.0, f"-{sp_dmg} 溅射", ORANGE, 0, 84),
+            (8.0 + shift, 2.0, f"-{sp_dmg} 溅射", ORANGE, 42, 0),
+            (6.0 + shift, 2.0, f"-{sp_dmg} 溅射", ORANGE, -42, 0),
         )
         target_xy = _cell_center(7, 2)
 
@@ -764,7 +815,7 @@ class AlmanacView:
                 _draw_hp_bar(s, ex, ey, scout_hp, scout_hp, ENEMY[0])
         else:
             blast_p = (p - impact_t) / (1.0 - impact_t)
-            blast_ring(s, target_xy[0], target_xy[1], min(0.70, blast_p * 1.15), scale=1.45)
+            blast_ring(s, target_xy[0], target_xy[1], min(0.68, blast_p * 1.15), scale=1.25)
             for col, row, label_text, col_txt, x_off, y_off in cluster:
                 ex, ey = _cell_center(col, row)
                 if blast_p < 0.72:
@@ -827,17 +878,23 @@ class AlmanacView:
             _draw_stage_pill(s, "幽影直接穿障!", shx, shy - 26, VIOLET, font_size=11)
 
     def _anim_enemy_scout(self, p: float) -> None:
-        """斥候：1 格/拍低造价群冲，演示被迫击炮溅射克制。"""
+        """斥候：1 格/拍中低造价推进，扎堆时怕迫击炮 1 格溅射。"""
         s = self.s
         sc = UNITS[0]
-        _draw_stage_pill(s, f"{sc.cost} 预算 · 1 格/拍群冲 · 怕范围溅射", 820, 173, ENEMY[0])
+        _draw_stage_pill(
+            s,
+            f"{sc.cost} 预算 · {sc.health} 血 · 1 格/拍 · 扎堆怕溅射",
+            820,
+            173,
+            ENEMY[0],
+        )
         mortar_pos = _cell_center(6, 0)
         tower(s, *mortar_pos, 2, 19)
 
         impact_t = 0.64
-        offsets = ((0.0, 2.0), (-0.7, 2.0), (-0.35, 3.0), (-1.1, 3.0))
+        offsets = ((0.0, 2.0), (-0.65, 2.0), (-0.30, 3.0), (-0.80, 2.8))
         lead_col = 1.4 + min(p, impact_t) * 9.4
-        target_xy = _cell_center(lead_col - 0.3, 2.5)
+        target_xy = _cell_center(lead_col - 0.35, 2.45)
 
         if 0.38 <= p < impact_t:
             u = (p - 0.38) / (impact_t - 0.38)
@@ -854,17 +911,22 @@ class AlmanacView:
                 _draw_hp_bar(s, ex, ey, sc.health, sc.health, ENEMY[0], width=26)
         else:
             bp = (p - impact_t) / (1.0 - impact_t)
-            blast_ring(s, target_xy[0], target_xy[1], min(0.7, bp * 1.2), scale=1.4)
+            blast_ring(s, target_xy[0], target_xy[1], min(0.7, bp * 1.2), scale=1.25)
             for dc, row in offsets:
                 ex, ey = _cell_center(max(0.6, lead_col + dc), row)
                 if bp < 0.78:
                     _draw_kill_burst(s, ex, ey, bp / 0.78)
             _draw_float_dmg(
-                s, "怕溅射群灭!", target_xy[0], target_xy[1] - 6, min(1.0, bp * 1.2), GOLD
+                s,
+                f"{MORTAR_SPLASH_RADIUS}格溅射清群!",
+                target_xy[0],
+                target_xy[1] - 6,
+                min(1.0, bp * 1.2),
+                GOLD,
             )
 
     def _anim_enemy_heavy(self, p: float) -> None:
-        """重甲：偶数拍走 1 格 + 3 点护甲减免机枪伤，被狙击塔破甲克制。"""
+        """重甲：偶数拍走 1 格 + 高护甲减免非破甲伤害，需狙击塔破甲多枪击杀。"""
         s = self.s
         hv = UNITS[1]
         mg_pos = _cell_center(4, 0)
@@ -872,11 +934,12 @@ class AlmanacView:
         tower(s, *mg_pos, 0, 20)
         tower(s, *sn_pos, 1, 20)
 
-        mg_vs_hv = max(1, TOWERS[0].damage - HEAVY_ARMOR)
-        sn_vs_hv = TOWERS[1].damage + SNIPER_HEAVY_BONUS
+        mg_vs_hv = effective_damage(TOWERS[0].damage, 0, 1)
+        sn_vs_hv = effective_damage(TOWERS[1].damage, 1, 1)
+        sn_shots_hv = math.ceil(hv.health / sn_vs_hv)
         _draw_stage_pill(
             s,
-            f"{hv.health} 血 + {HEAVY_ARMOR} 高甲 · 机枪仅伤 -{mg_vs_hv} · 狙击 -{sn_vs_hv} 破甲",
+            f"{hv.health} 血 + {HEAVY_ARMOR} 甲 · 机枪 -{mg_vs_hv} · 狙击 -{sn_vs_hv}({sn_shots_hv}枪杀)",
             820,
             173,
             ENEMY[1],
@@ -914,17 +977,19 @@ class AlmanacView:
             prog = (p - 0.64) / 0.26
             if prog < 0.45:
                 _draw_beam(s, sn_pos, (hx, hy), CYAN, width=5)
-            _draw_float_dmg(s, f"-{sn_vs_hv} 破甲!", hx, hy, prog, CYAN)
+            _draw_float_dmg(s, f"-{sn_vs_hv} 破甲", hx, hy, prog, CYAN)
 
     def _anim_enemy_shadow(self, p: float) -> None:
-        """幽影：2 格/拍穿路障 + 闪避 50% 重炮，随后被机枪高频锁影一发秒杀。"""
+        """幽影：2 格/拍穿障且迫击炮伤按 0.55 倍结算，需机枪锁影 2 拍击杀。"""
         s = self.s
         sh = UNITS[2]
-        mg_vs_sh = TOWERS[0].damage + MG_SHADOW_BONUS
-        resist_pct = round(SHADOW_MORTAR_RESIST * 100)
+        mg_vs_sh = effective_damage(TOWERS[0].damage, 0, 2)
+        mo_vs_sh_direct = effective_damage(TOWERS[2].damage, 2, 2)
+        mo_vs_sh_splash = effective_damage(int(TOWERS[2].damage * MORTAR_SPLASH_RATIO), 2, 2)
+        mg_shots_sh = math.ceil(sh.health / mg_vs_sh)
         _draw_stage_pill(
             s,
-            f"穿障 + 闪避 {resist_pct}% 迫击炮 · 机枪锁影 -{mg_vs_sh} 一发秒杀",
+            f"穿障 · 炮直{mo_vs_sh_direct}/溅{mo_vs_sh_splash} · 机枪锁影 -{mg_vs_sh}({mg_shots_sh}拍杀)",
             820,
             173,
             VIOLET,
@@ -933,12 +998,13 @@ class AlmanacView:
         # 中场路障防线 + 后排机枪塔
         for r in (1, 2, 3):
             tower(s, *_cell_center(4, r), 3, 20)
-        mg_pos = _cell_center(8, 1)
-        _draw_range_tiles(s, (8, 1), 3, TEAL, alpha=22)
+        mg_pos = _cell_center(9, 1)
+        _draw_range_tiles(s, (9, 1), TOWERS[0].radius, TEAL, alpha=22)
         tower(s, *mg_pos, 0, 21)
 
-        kill_t = 0.72
-        col = 0.8 + min(p, kill_t) * 10.6
+        hit1_t = 0.56
+        kill_t = 0.78
+        col = 0.8 + min(p, kill_t) * 9.8
         sx, sy = _cell_center(col, 2)
 
         if p < kill_t:
@@ -948,16 +1014,22 @@ class AlmanacView:
                 if gc >= 0.6:
                     gx, gy = _cell_center(gc, 2)
                     dot(s, "#5e3d8f", (gx, gy), 13 - ghost_i * 2)
+            cur_hp = sh.health - (mg_vs_sh if p >= hit1_t else 0)
             enemy(s, sx, sy, 2, 18)
-            _draw_hp_bar(s, sx, sy, sh.health, sh.health, VIOLET, width=32)
+            _draw_hp_bar(s, sx, sy, cur_hp, sh.health, VIOLET, width=32)
             if 3.2 <= col <= 5.4:
                 _draw_stage_pill(s, "穿透路障!", sx, sy - 28, VIOLET, font_size=12)
+            if hit1_t <= p < kill_t:
+                prog = (p - hit1_t) / (kill_t - hit1_t)
+                if prog < 0.40:
+                    _draw_beam(s, mg_pos, (sx, sy), TEAL, width=4)
+                _draw_float_dmg(s, f"-{mg_vs_sh} 锁影", sx - 6, sy + 4, prog, VIOLET)
         else:
             kp = (p - kill_t) / (1.0 - kill_t)
             if kp < 0.35:
                 _draw_beam(s, mg_pos, (sx, sy), TEAL, width=4)
             _draw_kill_burst(s, sx, sy, kp)
-            _draw_float_dmg(s, f"-{mg_vs_sh} 锁影秒杀!", sx, sy, kp, GOLD)
+            _draw_float_dmg(s, f"-{mg_vs_sh} 击杀!", sx, sy, kp, GOLD)
 
     # ------------------------------------------------------------------
     # 主绘制：顶栏 + 左列种子卡/克制速览 + 右列动态展示台/参数/摆法提示
@@ -1090,11 +1162,13 @@ class AlmanacView:
         txt(s, "克制速览", 68, 624, TYPO["h2"] - 1, INK, True)
         txt(s, "点击直达", 424, 624, TYPO["caption"] - 1, MUTED, False, "right")
         ln(s, EDGE, (40, 644), (428, 644))
+        mg_shots_sh = math.ceil(UNITS[2].health / effective_damage(TOWERS[0].damage, 0, 2))
+        sn_shots_hv = math.ceil(UNITS[1].health / effective_damage(TOWERS[1].damage, 1, 1))
         matchups = (
-            (0, (2, 0), f"连射清潮 · +{MG_SHADOW_BONUS} 锁影", TEAL),
-            (1, (1,), f"无视{HEAVY_ARMOR}甲 · 两枪秒重甲", CYAN),
-            (2, (0,), f"{MORTAR_SPLASH_RADIUS} 格大范围清群", GOLD),
-            (3, (0, 1), "聚怪导流 · 幽影可穿", ORANGE),
+            (0, (2, 0), f"+{MG_SHADOW_BONUS}锁影 · {mg_shots_sh}拍杀幽影", TEAL),
+            (1, (1,), f"无视{HEAVY_ARMOR}甲 · {sn_shots_hv}枪杀重甲", CYAN),
+            (2, (0,), f"{MORTAR_SPLASH_RADIUS} 格溅射清扎堆斥候", GOLD),
+            (3, (0, 1), "贴塔导流 · 幽影可穿", ORANGE),
         )
         for m_idx, (t_kind, e_kinds, m_note, m_col) in enumerate(matchups):
             my = 666 + m_idx * 30

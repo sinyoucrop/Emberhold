@@ -15,7 +15,8 @@ from .rules import connected, has_adjacent_attack_tower
 from .simulation import Field
 from .terrain import CLASSIC_MAP, MapLayout
 
-# 火力档位阈值（每拍平均伤害）：单狙 11、单炮 11.3、单机枪 12、双狙 22、机枪+迫击炮 23.3。
+# 火力档位阈值（每拍平均伤害）：单炮 9.33、单狙 11、单机枪 12、双狙 22、机枪+狙击 23.0。
+# 维持既有阈值以兼容战术热力覆盖测试，确保 0–4 档位层次清晰。
 RISK_THRESHOLDS = (0.0, 11.5, 22.0, 34.0)
 
 

@@ -71,7 +71,8 @@ class DesktopIntegrationTests(unittest.TestCase):
     def test_cli_ai_mode_direct_and_main_title_launch(self):
         """验证 --ai-mode / --direct 解析，默认启动进主菜单而 --direct 直达对局，退出触发自动暂存。"""
         defaults = app_main.parse_args([])
-        self.assertEqual(defaults.ai_mode, "tactical")
+        self.assertIsNone(defaults.ai_mode)
+        self.assertEqual(defaults.difficulty, "standard")
         self.assertFalse(defaults.direct)
 
         parsed = app_main.parse_args(
@@ -85,6 +86,11 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertEqual(desktop.ai_mode, "basic")
         self.assertTrue(desktop.audio.muted)
         self.assertIs(desktop.active, desktop)
+
+        novice_desktop = app_main.build_desktop_game(
+            app_main.parse_args(["--difficulty", "novice", "--direct", "--mute"])
+        )
+        self.assertEqual((novice_desktop.difficulty, novice_desktop.ai_mode), ("novice", "basic"))
 
         # 验证 main() 无参时进入 TitleScreen，--direct 时跳过 TitleScreen，且退出前调用 autosave_if_active。
         fake_screen = pg.Surface((W, H))
@@ -540,11 +546,17 @@ class DesktopIntegrationTests(unittest.TestCase):
         arc.draw()
         _assert_no_rect_overlaps(self, arc.buttons)
 
-        # 返回档案列表，切换地图/难度/AI 档位后发起种子挑战。
+        # 返回档案列表，切换地图与 4 档难度（联动 AI 档位，不含独立 toggle_seed_ai）后发起种子挑战。
         arc.action("list")
+        arc.draw()
+        self.assertNotIn("toggle_seed_ai", {k for _, k in arc.buttons})
         self._click_btn(arc, "toggle_seed_map")
         self._click_btn(arc, "toggle_seed_difficulty")
-        self._click_btn(arc, "toggle_seed_ai")
+        self.assertEqual((arc.seed_difficulty, arc.seed_ai_mode), ("hard", "tactical"))
+        self._click_btn(arc, "toggle_seed_difficulty")
+        self.assertEqual((arc.seed_difficulty, arc.seed_ai_mode), ("extreme", "tactical"))
+        self._click_btn(arc, "toggle_seed_difficulty")
+        self.assertEqual((arc.seed_difficulty, arc.seed_ai_mode), ("novice", "basic"))
         expected_map = arc.seed_map
         expected_diff = arc.seed_difficulty
         expected_ai = arc.seed_ai_mode

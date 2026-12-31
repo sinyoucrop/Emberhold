@@ -45,7 +45,7 @@ class TimingAndRallyTests(unittest.TestCase):
 
         valid_team = (Order(0, path, delay=0, rally=1), Order(0, path, delay=2, rally=1))
         validate({}, 0, valid_team)
-        self.assertEqual(price(valid_team), 10)
+        self.assertEqual(price(valid_team), 16)
 
         bad_orders = [
             Order(0, path, delay=-1, rally=0),
@@ -61,8 +61,8 @@ class TimingAndRallyTests(unittest.TestCase):
                     validate({}, 0, (bad,))
 
     def test_delay_stagger_avoids_mortar_splash(self):
-        """同路齐发会被迫击炮 2 格溅射波及；错峰拉开 >= 3 格后全程零溅射，突破伤害严格提升。"""
-        # 1. 斥候错峰 3 拍（大于迫击炮 2 格溅射半径）：验证零溅射与 pending_gates 标记。
+        """同路齐发会被迫击炮 1 格溅射波及；错峰拉开 >= 3 格后全程零溅射，突破伤害严格提升。"""
+        # 1. 斥候错峰 3 拍（大于迫击炮 1 格溅射半径）：验证零溅射与 pending_gates 标记（3 斥候=24，使用第 2 波预算 30）。
         board = {(4, 8): 2}
         field = Field(board)
         mid_path = next(p for p in field.routes() if p[0] == (0, 8))
@@ -76,23 +76,23 @@ class TimingAndRallyTests(unittest.TestCase):
             Order(0, mid_path, delay=3),
             Order(0, mid_path, delay=6),
         )
-        validate(board, 0, bunched_scouts)
-        validate(board, 0, staggered_scouts)
+        validate(board, 1, bunched_scouts)
+        validate(board, 1, staggered_scouts)
         res_bunched_scouts = field.simulate(bunched_scouts, record=True)
         res_staggered_scouts = field.simulate(staggered_scouts, record=True)
         self.assertEqual(len(res_bunched_scouts.frames[0].shots), 3)
         self.assertTrue(all(len(frame.shots) <= 1 for frame in res_staggered_scouts.frames))
         self.assertIn((0, 8), res_staggered_scouts.frames[0].pending_gates)
 
-        # 2. 双迫击炮扼守中门前段：4 幽影齐发在首拍被双炮溅射全灭（0 伤），错峰避开装填拍零溅射并成功突防。
-        mortar_pair = {(1, 4): 2, (0, 12): 2}
-        pair_field = Field(mortar_pair)
+        # 2. 三迫击炮扼守中门前段：3 幽影（54 <= 68）齐发被溅射全灭（0 伤），错峰避开装填拍零溅射并突破 2 人（6 伤）。
+        mortar_trio = {(1, 4): 2, (0, 12): 2, (3, 6): 2}
+        pair_field = Field(mortar_trio)
         pair_path = pair_field.find_route((0, 8), weight=0.0)
         assert pair_path is not None
-        bunched_shadows = tuple(Order(2, pair_path, delay=0) for _ in range(4))
-        staggered_shadows = tuple(Order(2, pair_path, delay=d) for d in (0, 1, 4, 7))
-        validate(mortar_pair, 5, bunched_shadows)
-        validate(mortar_pair, 5, staggered_shadows)
+        bunched_shadows = tuple(Order(2, pair_path, delay=0) for _ in range(3))
+        staggered_shadows = tuple(Order(2, pair_path, delay=d) for d in (0, 1, 4))
+        validate(mortar_trio, 5, bunched_shadows)
+        validate(mortar_trio, 5, staggered_shadows)
         res_bunched = pair_field.simulate(bunched_shadows, record=True)
         res_staggered = pair_field.simulate(staggered_shadows, record=True)
         splash_dmg = effective_damage(int(TOWERS[2].damage * MORTAR_SPLASH_RATIO), 2, 2)
@@ -122,7 +122,7 @@ class TimingAndRallyTests(unittest.TestCase):
             Order(1, mid_path, delay=0, rally=1),  # 0: 重甲
             Order(0, mid_path, delay=0, rally=1),  # 1: 斥候
         )
-        validate(board, 1, team)
+        validate(board, 2, team)
         res = field.simulate(team, record=True)
 
         # 斥候必曾进入射程外等待态，且等待期间未受到任何攻击。
@@ -159,7 +159,7 @@ class TimingAndRallyTests(unittest.TestCase):
             Order(1, mid_path, delay=0, rally=1),  # 重甲
             Order(2, mid_path, delay=0, rally=1),  # 幽影
         )
-        validate(board, 2, team)
+        validate(board, 3, team)
         res = field.simulate(team, record=True)
 
         shadow_wait_ticks = [t for t, fr in enumerate(res.frames) if 1 in fr.waiting]

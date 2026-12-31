@@ -11,7 +11,7 @@ from pathlib import Path
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame as pg
 
-from emberhold.agent import AI_MODES, DEFAULT_AI_MODE
+from emberhold.agent import AI_MODES
 from emberhold.archive import Archive, DesktopGame
 from emberhold.art import BG, H, W, emblem
 from emberhold.config import ALL_MAP_SPECS, CLASSIC_SPEC, DEFAULT_DIFFICULTY, DIFFICULTIES
@@ -46,13 +46,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--difficulty",
         choices=list(DIFFICULTIES),
         default=DEFAULT_DIFFICULTY,
-        help="选择难度档位：standard（标准攻势，默认）或 hard（高压攻势）",
+        help="选择难度档位：novice（新手）、standard（标准，默认）、hard（困难）或 extreme（极难）",
     )
     parser.add_argument(
         "--ai-mode",
         choices=list(AI_MODES),
-        default=DEFAULT_AI_MODE,
-        help="选择攻城 AI 策略档位：basic（基础直攻）、standard（标准混合）或 tactical（完全体协同，默认）",
+        default=None,
+        help="高级覆盖：显式指定攻城 AI 策略档位（basic/standard/tactical），默认跟随 --difficulty",
     )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(

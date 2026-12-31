@@ -111,7 +111,7 @@ class AIModeTests(unittest.TestCase):
 
 
 class GameAIModeUITests(unittest.TestCase):
-    """验证新局弹窗切换 AI 策略档位、取消不生效、开局生效与无窗口渲染。"""
+    """验证新局弹窗四档难度条联动 AI 策略档位、取消不生效、开局生效与无窗口渲染。"""
 
     def setUp(self):
         pg.font.init()
@@ -124,21 +124,23 @@ class GameAIModeUITests(unittest.TestCase):
     def test_modal_ai_mode_switch_and_render(self):
         with patch("emberhold.game.save"):
             g = Game(classic=True)
-            self.assertEqual(g.ai_mode, "tactical")
+            self.assertEqual((g.difficulty, g.ai_mode), ("standard", "tactical"))
 
-            # 在弹窗内切换后点「继续对局」，不应修改当前对局档位。
+            # 在弹窗内切换难度条后点「继续对局」，不应修改当前对局难度或 AI 档位。
             g.action("new")
             g.draw()
-            g.action("choose_ai:basic")
+            actions = {action for _, action in g.buttons}
+            self.assertFalse(any(str(a).startswith("choose_ai:") for a in actions))
+            g.action("choose_difficulty:novice")
             g.draw()
             g.action("quitmodal")
-            self.assertEqual(g.ai_mode, "tactical")
+            self.assertEqual((g.difficulty, g.ai_mode), ("standard", "tactical"))
 
-            # 重新打开弹窗，切换到 basic 并以经典图开新局，验证 launch 传入 basic。
+            # 重新打开弹窗，切换到新手档（联动 basic）并开经典图，验证 launch 传入 basic。
             g.action("new")
-            g.action("choose_ai:basic")
+            g.action("choose_difficulty:novice")
             g.action("reset_classic")
-            self.assertEqual(g.ai_mode, "basic")
+            self.assertEqual((g.difficulty, g.ai_mode), ("novice", "basic"))
             g.draw()
             with patch("emberhold.game.plan_wave", wraps=plan_wave) as mocked:
                 g.launch()
@@ -147,11 +149,11 @@ class GameAIModeUITests(unittest.TestCase):
             g.action("skip")
             g.draw()
 
-            # 切换至 standard 模式并验证渲染无异常。
+            # 切换至困难档并验证联动 tactical 与渲染无异常。
             g.action("new")
-            g.action("choose_ai:standard")
+            g.action("choose_difficulty:hard")
             g.action("reset_classic")
-            self.assertEqual(g.ai_mode, "standard")
+            self.assertEqual((g.difficulty, g.ai_mode), ("hard", "tactical"))
             g.draw()
             g.launch()
             g.action("skip")

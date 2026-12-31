@@ -10,13 +10,15 @@ import pygame as pg
 if TYPE_CHECKING:
     from .almanac import AlmanacView
 
-from .agent import AI_MODE_LABELS, AI_MODES, DEFAULT_AI_MODE, validate_ai_mode
+from .agent import AI_MODE_LABELS, validate_ai_mode
 from .art import (
     BG,
+    CYAN,
     EDGE,
     GOLD,
     INK,
     MUTED,
+    ORANGE,
     RED,
     TEAL,
     H,
@@ -33,7 +35,9 @@ from .config import (
     DEFAULT_DIFFICULTY,
     DIFFICULTIES,
     DIFFICULTY_LABELS,
+    DIFFICULTY_SHORT_LABELS,
     HP,
+    get_difficulty_profile,
     get_map_spec,
 )
 from .game import Game
@@ -55,10 +59,17 @@ from .ui_skin import (
     draw_tooltip,
 )
 
-_SHORT_AI_LABELS: dict[str, str] = {
-    "basic": "基础",
-    "standard": "标准",
-    "tactical": "完全体",
+_DIFF_ACCENT_COLORS: dict[str, str] = {
+    "teal": TEAL,
+    "cyan": CYAN,
+    "orange": ORANGE,
+    "red": RED,
+}
+_DIFF_BTN_STYLES: dict[str, str] = {
+    "teal": "selected",
+    "cyan": "normal",
+    "orange": "gold",
+    "red": "danger",
 }
 
 PAGE_SIZE = 6
@@ -97,7 +108,7 @@ class DesktopGame(Game):
         classic: bool = False,
         seed: int | None = None,
         map_key: str = CLASSIC_SPEC.key,
-        ai_mode: str = DEFAULT_AI_MODE,
+        ai_mode: str | None = None,
         difficulty: str = DEFAULT_DIFFICULTY,
         muted: bool = False,
         settings: UserSettings | None = None,
@@ -285,7 +296,7 @@ class DesktopGame(Game):
             classic=True,
             map_key=CLASSIC_SPEC.key,
             difficulty=DEFAULT_DIFFICULTY,
-            ai_mode=DEFAULT_AI_MODE,
+            ai_mode=None,
         )
         self.overlay_mode = 0
         self.tool = 1
@@ -577,10 +588,7 @@ class Archive(Game):
                 self.seed_difficulty = DIFFICULTIES[
                     (DIFFICULTIES.index(self.seed_difficulty) + 1) % len(DIFFICULTIES)
                 ]
-            elif a == "toggle_seed_ai":
-                self.seed_ai_mode = AI_MODES[
-                    (AI_MODES.index(self.seed_ai_mode) + 1) % len(AI_MODES)
-                ]
+                self.seed_ai_mode = get_difficulty_profile(self.seed_difficulty).ai_mode
             elif isinstance(a, int) and 0 <= a < len(self.rows) and self.rows[a][1]:
                 self._open(self.rows[a][1])
             elif a == "seed" and self.digits:
@@ -790,10 +798,10 @@ class Archive(Game):
                 else f"{target_spec.name} #{self.target[1]}"
             )
             txt(self.s, f"开始 {name}？", 600, 322, 24, INK, True, "center", 544)
-            meta = (
-                f"{DIFFICULTY_LABELS[self.target_difficulty]}"
-                f"  ·  AI：{AI_MODE_LABELS[self.target_ai_mode]}"
-            )
+            expected_ai = get_difficulty_profile(self.target_difficulty).ai_mode
+            meta = DIFFICULTY_LABELS[self.target_difficulty]
+            if self.target_ai_mode != expected_ai:
+                meta += f"  ·  AI：{AI_MODE_LABELS[self.target_ai_mode]}"
             txt(self.s, meta, 600, 364, 16, GOLD, True, "center", 544)
             txt(self.s, "将替换当前对局，从第 1 波开始", 600, 400, 15, MUTED, False, "center", 544)
             self.btn(370, 444, 220, 52, "取消", "cancel", n=15, icon="close", badge="Esc")
@@ -848,7 +856,7 @@ class Archive(Game):
             first, last = history[0], history[-1]
             spec = get_map_spec(first.map_key, first.difficulty)
             diff_tag = (
-                f" · {DIFFICULTY_LABELS[first.difficulty][:2]}"
+                f" · {DIFFICULTY_SHORT_LABELS[first.difficulty]}"
                 if first.difficulty != DEFAULT_DIFFICULTY
                 else ""
             )
@@ -917,41 +925,36 @@ class Archive(Game):
             icon="map",
             tooltip="点击切换挑战地图",
         )
+        seed_profile = get_difficulty_profile(self.seed_difficulty)
+        seed_accent = _DIFF_ACCENT_COLORS[seed_profile.accent]
+        seed_idx = DIFFICULTIES.index(self.seed_difficulty)
         self.btn(
             346,
             687,
-            118,
-            50,
-            DIFFICULTY_LABELS[self.seed_difficulty][:2],
-            "toggle_seed_difficulty",
-            "gold" if self.seed_difficulty == "hard" else "normal",
-            n=15,
-            icon="sword",
-            tooltip="点击切换标准/高压难度",
-        )
-        self.btn(
-            474,
-            687,
             132,
             50,
-            _SHORT_AI_LABELS[self.seed_ai_mode],
-            "toggle_seed_ai",
-            "selected" if self.seed_ai_mode != DEFAULT_AI_MODE else "normal",
+            DIFFICULTY_SHORT_LABELS[self.seed_difficulty],
+            "toggle_seed_difficulty",
+            _DIFF_BTN_STYLES[seed_profile.accent],
             n=15,
-            icon="advisor",
-            tooltip="点击切换攻城 AI 策略档位",
+            icon="sword",
+            tooltip=f"点击循环切换难度：{seed_profile.label}（{AI_MODE_LABELS[seed_profile.ai_mode]}）",
         )
-        rect(s, BG, (618, 687, 316, 50), 9)
-        rect(s, GOLD if self.digits else EDGE, (618, 687, 316, 50), 9, 1)
+        # 按钮下方微型四档进度槽，与新局弹窗四档难度条视觉呼应
+        rect(s, "#0d1621", (348, 742, 128, 4), 2)
+        fill_w = round(128 * (seed_idx + 1) / len(DIFFICULTIES))
+        rect(s, seed_accent, (348, 742, fill_w, 4), 2)
+        rect(s, BG, (490, 687, 444, 50), 9)
+        rect(s, GOLD if self.digits else EDGE, (490, 687, 444, 50), 9, 1)
         txt(
             s,
             f"#  {self.digits}" if self.digits else "直接键入 1–9 位种子",
-            638,
+            510,
             712,
             TYPO["body"] + 1,
             GOLD if self.digits else MUTED,
             bool(self.digits),
-            maxw=280,
+            maxw=408,
             ellipsis=True,
         )
         self.btn(
@@ -966,5 +969,5 @@ class Archive(Game):
             icon="flag",
             badge="Enter",
             enabled=bool(self.digits),
-            tooltip="按所选地图、难度与 AI 发起种子新局",
+            tooltip="按所选地图与难度发起种子新局",
         )

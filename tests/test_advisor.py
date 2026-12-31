@@ -28,12 +28,12 @@ from emberhold.terrain import CLASSIC_MAP, generate_map
 
 class DrillTests(unittest.TestCase):
     def test_classic_opening(self):
-        """空场中五斥候、错峰五斥候、单重甲配斥候分别造成 10、10、9 点。"""
+        """空场首波预算 22 下，双斥候齐发与双斥候错峰各造成 4 点（重甲 24 超预算跳过）。"""
         result = Drill(0, 12).measure({})
-        self.assertEqual(result.case_count, 9)
-        self.assertEqual([g.losses for g in result.gates], [(10, 10, 9)] * 3)
-        self.assertEqual(result.rank, (0, 10, 87))
-        self.assertAlmostEqual(result.mean, 87 / 9)
+        self.assertEqual(result.case_count, 6)
+        self.assertEqual([g.losses for g in result.gates], [(4, 4)] * 3)
+        self.assertEqual(result.rank, (0, 4, 24))
+        self.assertAlmostEqual(result.mean, 4.0)
 
     def test_attack_profiles_are_legal(self):
         """所有地图和合法词条下，费用、解锁和延迟均符合裁判规则。"""

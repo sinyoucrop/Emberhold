@@ -85,6 +85,8 @@ class GamePanelTests(unittest.TestCase):
         self.assertEqual((g.board, g.cash, g.undo, g.tool), before)
 
     def test_pair_charged_once_and_undone_together(self):
+        # 种子 1 首波参谋推荐双狙组合（种子 42 新数值下仅单狙即可零伤）。
+        self.game = DesktopGame(seed=1)
         g = self.game
         choice = self.ready().choice
         self.assertEqual(len(choice.builds), 2)
@@ -175,6 +177,7 @@ class GamePanelTests(unittest.TestCase):
         self.assertEqual((g.board, g.cash, g.undo), ({}, START + 1, []))
 
     def test_second_build_rejected_after_preview(self):
+        self.game = DesktopGame(seed=1)
         g = self.game
         self.ready()
         with patch("emberhold.advisor.build_error", side_effect=["", "通路已封闭"]) as check:
@@ -210,6 +213,7 @@ class GamePanelTests(unittest.TestCase):
         self.assertEqual(g.mode, "report")
 
     def test_review_does_not_settle_twice_or_modify_history(self):
+        self.game = DesktopGame(seed=1)
         g = self.game
         self.ready()
         self.press("buy")

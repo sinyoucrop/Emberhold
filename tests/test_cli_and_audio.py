@@ -285,7 +285,7 @@ class CliAndAudioTests(unittest.TestCase):
         g.frame = barricade_tick + 0.05
         merged_tip = g._hover_enemy_tip(barricade_pos)
         self.assertIn("幽影", merged_tip)
-        self.assertIn("/17", merged_tip)  # 14 * 1.2 四舍五入为 17
+        self.assertIn("/31", merged_tip)  # 26 * 1.2 四舍五入为 31
         g.mouse = center(barricade_pos, g.metrics)
         g.draw()
 

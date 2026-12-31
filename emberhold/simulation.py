@@ -44,13 +44,16 @@ class Frame(NamedTuple):
 
 @dataclass
 class Result:
-    """单波结算。关闭记录时保留同样的伤害、突破数与轻量战术诊断计数，帧列表为空。"""
+    """单波结算。关闭记录时保留同样的伤害、突破数与防线承压遥测指标，帧列表为空。"""
 
     damage: int
     leaks: int
     frames: list[Frame]
     splash_hits: int = 0
     desync_deaths: int = 0
+    min_left: int = 0
+    penetration_score: int = 0
+    shots_absorbed: int = 0
 
 
 @dataclass(slots=True)
@@ -102,13 +105,13 @@ def effective_damage(raw_damage: int, tower_kind: int, unit_kind: int) -> int:
     """计算单次命中（含直击与溅射）结算机制克制后的实际伤害。
 
     规则依据与边界条件：
-    - 狙击塔（tower_kind == 1）打重甲（unit_kind == 1）时无视护甲并触发穿甲重创
-      （+SNIPER_HEAVY_BONUS），两枪即可击杀重甲。
+    - 狙击塔（tower_kind == 1）打重甲（unit_kind == 1）且启用 SNIPER_PIERCES_ARMOR 时，
+      无视重甲护甲减伤并触发破甲加成（raw_damage + SNIPER_HEAVY_BONUS）。
     - 机枪塔（tower_kind == 0）打幽影（unit_kind == 2）时触发高频锁影加成
-      （+MG_SHADOW_BONUS），一发秒杀灵动幽影。
-    - 幽影（unit_kind == 2）面对慢速迫击炮（tower_kind == 2）具备闪避减伤
-      （乘以 SHADOW_MORTAR_RESIST，向下取整，保底 1 伤）。
-    - 重甲（unit_kind == 1）对非破甲攻击拥有 HEAVY_ARMOR 固定减伤，保底 1 伤。
+      （raw_damage + MG_SHADOW_BONUS）。
+    - 幽影（unit_kind == 2）面对迫击炮（tower_kind == 2）具备闪避减伤
+      （int(raw_damage * SHADOW_MORTAR_RESIST)，保底 1 伤）。
+    - 重甲（unit_kind == 1）受到非破甲攻击时按 HEAVY_ARMOR 固定减伤，保底 1 伤。
     - raw_damage <= 0 时返回 0，避免无伤害事件产生伪扣血。
     """
     if raw_damage <= 0:
@@ -278,9 +281,14 @@ class Field:
     def simulate(self, team: Team, record: bool = False, hp: int = HP) -> Result:
         """从第 0 拍开始执行延迟入场、开火、溅射、集结放行、移动与结算。"""
         live: list[Soldier] = []
+        unit_meta: list[tuple[int, int]] = []
+        unit_min_left: list[int] = []
         for j, raw in enumerate(team):
             order = normalize_order(raw)
             r_step = self.rally_step(order.path, order.kind) if order.rally > 0 else None
+            path_steps = len(order.path) - 1
+            unit_meta.append((order.kind, path_steps))
+            unit_min_left.append(path_steps)
             live.append(
                 Soldier(
                     step=0,
@@ -297,7 +305,7 @@ class Field:
         rally_wait_start: dict[int, int] = {}
         max_rally_wait = self.terrain.spec.size * MAX_RALLY_WAIT_FACTOR
 
-        damage = leaks = tick = splash_hits = desync_deaths = 0
+        damage = leaks = tick = splash_hits = desync_deaths = shots_absorbed = 0
         frames: list[Frame] = []
         while live and damage < hp:
             active = [u for u in live if tick >= u.delay]
@@ -340,7 +348,9 @@ class Field:
                     continue
                 target_pos = target.position
                 hit_damage = effective_damage(tower.damage, tower_kind, target.kind)
-                target.health -= hit_damage
+                if hit_damage > 0:
+                    target.health -= hit_damage
+                    shots_absorbed += 1
                 if target.health <= 0 and target.kind != 1 and heavy_outside:
                     desync_deaths += 1
                 if record:
@@ -356,7 +366,9 @@ class Field:
                                 and dist(other.position, target_pos) <= MORTAR_SPLASH_RADIUS
                             ):
                                 splash = effective_damage(raw_splash, tower_kind, other.kind)
-                                other.health -= splash
+                                if splash > 0:
+                                    other.health -= splash
+                                    shots_absorbed += 1
                                 splash_hits += 1
                                 if other.health <= 0 and other.kind != 1 and heavy_outside:
                                     desync_deaths += 1
@@ -399,6 +411,8 @@ class Field:
                     and unit.rally_step is not None
                 )
                 unit.move(tick, hold_at_rally=hold)
+                if unit.left < unit_min_left[unit.index]:
+                    unit_min_left[unit.index] = unit.left
                 if unit.waiting and unit.rally not in rally_wait_start:
                     rally_wait_start[unit.rally] = tick
                 if unit.left == 0:
@@ -428,4 +442,22 @@ class Field:
                     )
                 )
             tick += 1
-        return Result(min(damage, hp), leaks, frames, splash_hits, desync_deaths)
+        if unit_min_left:
+            min_left = min(unit_min_left)
+            penetration_score = sum(
+                UNITS[kind].damage * (1000 * (path_steps - u_min) // max(1, path_steps))
+                for (kind, path_steps), u_min in zip(unit_meta, unit_min_left)
+            )
+        else:
+            min_left = 0
+            penetration_score = 0
+        return Result(
+            min(damage, hp),
+            leaks,
+            frames,
+            splash_hits,
+            desync_deaths,
+            min_left,
+            penetration_score,
+            shots_absorbed,
+        )

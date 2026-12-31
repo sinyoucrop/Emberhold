@@ -1,5 +1,6 @@
 """PvZ 风格动态战术图鉴（AlmanacView）无窗口单元测试。"""
 
+import re
 import unittest
 
 import pygame as pg
@@ -7,6 +8,7 @@ import pygame as pg
 from emberhold.almanac import CYCLE_SEC, ENEMY_ENTRIES, TOWER_ENTRIES, AlmanacView
 from emberhold.art import H, W, font, label
 from emberhold.audio import SoundBank
+from emberhold.config import TOWERS, UNITS
 from emberhold.ui_skin import clear_cache as clear_skin_cache
 
 
@@ -43,6 +45,42 @@ class AlmanacTests(unittest.TestCase):
         self.assertFalse(view.pending)
         self.assertEqual(len(TOWER_ENTRIES), 4)
         self.assertEqual(len(ENEMY_ENTRIES), 3)
+
+        # 动态图鉴文案须与 config.py 最新数值一致且不含过时割草/旧数值字样。
+        all_texts: list[str] = []
+        for entry in (*TOWER_ENTRIES, *ENEMY_ENTRIES):
+            all_texts.extend(
+                [
+                    entry.role_tag,
+                    entry.cost_text,
+                    entry.good_title,
+                    entry.good_text,
+                    entry.warn_title,
+                    entry.warn_text,
+                    entry.tip,
+                ]
+            )
+            all_texts.extend(val for _, _, val, _ in entry.stats)
+        joined = "\n".join(all_texts)
+        for stale_pat in (
+            r"割草",
+            r"潮水",
+            r"65%",
+            r"半径 ?2",
+            r"(?<!\d)56(?!\d)",
+            r"(?<!\d)84(?!\d)",
+            r"(?<!\d)96(?!\d)",
+            r"(?<!\d)10 ?血",
+            r"(?<!\d)14 ?血",
+        ):
+            self.assertIsNone(re.search(stale_pat, joined), f"图鉴残留过时文案: {stale_pat!r}")
+        for idx, tower in enumerate(TOWERS):
+            self.assertIn(str(tower.cost), TOWER_ENTRIES[idx].cost_text)
+        for idx, unit in enumerate(UNITS):
+            self.assertIn(str(unit.cost), ENEMY_ENTRIES[idx].cost_text)
+            stat_vals = " ".join(val for _, _, val, _ in ENEMY_ENTRIES[idx].stats)
+            self.assertIn(str(unit.health), stat_vals)
+            self.assertIn(str(unit.damage), stat_vals)
 
         for tab, count in (("towers", 4), ("enemies", 3)):
             view.set_tab(tab)

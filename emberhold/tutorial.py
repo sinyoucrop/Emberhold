@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import pygame as pg
 
 from .art import CYAN, GOLD, INK, ORANGE, TEAL, center, glow, rect, txt
-from .config import HP, Cell
+from .config import HP, TOWERS, Cell
 from .ui_skin import draw_button, draw_icon, draw_panel, draw_pointer_arrow, draw_tooltip
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
         index=2,
         badge="3/6",
         title="放第 1 座狙击塔",
-        line1="点高亮格放狙击塔 (50金) 封锁北/中路，看金色缺口立刻南移！",
+        line1=f"点高亮格放狙击塔 ({TOWERS[1].cost}金) 封锁北/中路，看金色缺口立刻南移！",
         line2="",
         icon="tutorial",
         accent=GOLD,
@@ -86,7 +86,8 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
 )
 
 # 经 Field/plan 实测验证：灰壁关隘经典图 (13, 6) 放第 1 座狙击塔后最弱缺口立刻移向南门；
-# 补放 (13, 10) 第 2 座狙击塔（共 100 金，余 40 金）可实现第 1 波与第 2 波 0 损血无伤守城！
+# 补放 (13, 10) 第 2 座狙击塔（共 2×TOWERS[1].cost=100 金，余 44 金；START=144）
+# 在 novice 与 standard（及 hard/extreme）难度下第 1 波与第 2 波均为 0 损血守城。
 DEFAULT_TARGET_CELL: Cell = (13, 6)
 SECOND_TARGET_CELL: Cell = (13, 10)
 TUTORIAL_BANNER_RECT = pg.Rect(24, 748, 644, 56)
