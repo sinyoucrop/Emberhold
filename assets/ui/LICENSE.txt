@@ -33,9 +33,26 @@ Included Kenney Packs (Creator: Kenney, https://www.kenney.nl):
 4. Kenney Board Game Icons (`ui/board-game-icons/PNG/Default (64px)/`)
    - `icons/undo.png`, `redo.png`, `tutorial.png`, `shield.png`, `sword.png`,
      `heart.png`, `map.png`
+5. Kenney Emotes Pack (`ui/emotes-pack/PNG/Vector/Style 1/`)
+   - `emotes/emote_question.png`, `emote_dots1.png`, `emote_dots2.png`,
+     `emote_dots3.png`, `emote_idea.png`, `emote_exclamation.png`,
+     `emote_exclamations.png`, `emote_alert.png`, `emote_swirl.png`,
+     `emote_star.png`, `emote_faceAngry.png`, `emote_bars.png`
+6. Kenney Smoke Particles (`effects/smoke-particles/PNG/`)
+   - `vfx/explosion_00.png` .. `explosion_05.png` (from `Explosion/explosion00,02,04,05,07,08.png`)
+   - `vfx/flash_00.png`, `flash_01.png` (from `Flash/flash00,03.png`)
+7. Kenney Particle Pack 1.1 (`effects/particle-pack/PNG (Transparent)/`)
+   - `vfx/spark_04.png`, `spark_06.png`, `star_07.png`, `star_08.png`,
+     `smoke_04.png`, `smoke_07.png`, `scorch_01.png`, `magic_05.png`,
+     `muzzle_02.png`, `twirl_02.png`, `light_02.png`
+8. Kenney Crosshair Pack (`ui/crosshair-pack/PNG/White/`)
+   - `vfx/crosshair_lock.png` (from `crosshair005.png`)
 
 Modifications:
 - Icons were normalized to pure-white RGBA silhouettes (preserving original
   anti-aliased alpha channels) and losslessly re-encoded without metadata
   chunks so `emberhold/ui_skin.py` can dynamically tint them to match the
   Emberhold palette while keeping total vendored size compact (< 40 KB).
+- Emote sprites are kept at original crisp vector-rasterized size. VFX
+  sprites were cleanly downscaled with smooth filtering (48×48 to 96×96,
+  preserving alpha channels) for crisp rendering and fast 60 FPS blitting.

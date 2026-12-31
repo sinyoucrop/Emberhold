@@ -28,6 +28,7 @@ from .config import (
     Cell,
     dist,
     get_map_spec,
+    normalize_order,
     validate_difficulty,
 )
 from .modifiers import ALL_MODIFIERS, NONE_MODIFIER, WaveModifier
@@ -35,7 +36,7 @@ from .rules import build_error
 from .simulation import Field, Result
 from .tactics import analyze_defense, risk_level
 from .terrain import CLASSIC_MAP, MapLayout, default_map, generate_map
-from .vfx import CombatVFX
+from .vfx import CombatVFX, compute_detour_steps
 
 if TYPE_CHECKING:
     import pygame as pg
@@ -166,7 +167,12 @@ class SandboxView:
         self.timeline_rect: pg.Rect | None = None
         self._dragging_timeline: bool = False
         self._last_vfx_tick: int | None = None
+        self._detour_steps: dict[int, int] = {}
+        self._play_field: Field | None = None
+        self._wave_smart_tags: tuple[str, ...] = ()
+        self._weak_gate_name: str | None = None
         self._anim_phase: float = 0.0
+        self._dust_timer: float = 0.0
         self.vfx = CombatVFX()
         self.message: str = ""
 
@@ -253,7 +259,60 @@ class SandboxView:
         self.paused = False
         self.frame = 0.0
         self._last_vfx_tick = None
+        self._detour_steps = {}
+        self._play_field = None
+        self._wave_smart_tags = ()
+        self._weak_gate_name = None
+        self._dust_timer = 0.0
         self.vfx.reset()
+
+    def _prepare_playback_context(self, entry: ComparisonEntry) -> None:
+        """为沙盒回放缓存风险场、绕路拐点与实况战术标签（纯视觉，不改规则）。"""
+        field = Field(self.board, terrain=self.terrain, modifier=self.modifier)
+        self._play_field = field
+        self._detour_steps = compute_detour_steps(
+            entry.decision.team, self.board, self.terrain, self.modifier
+        )
+        team = entry.decision.team
+        tags = list(tactics_tags(team, self.spec))
+        weak_gate_name: str | None = None
+        if team:
+            gate_exps: dict[Cell, float] = {}
+            for g in self.spec.gates:
+                rt = field.find_route(g, 1.0)
+                if rt:
+                    gate_exps[g] = sum(field.risk.get(c, 0.0) for c in rt)
+            used_gates = {
+                order.path[0] for raw in team for order in (normalize_order(raw),) if order.path
+            }
+            if gate_exps and used_gates:
+                max_exp = max(gate_exps.values())
+                chosen_exps = [gate_exps.get(g, 0.0) for g in used_gates]
+                if max_exp - max(chosen_exps) >= 0.8:
+                    best_g = min(used_gates, key=lambda g: gate_exps.get(g, 0.0))
+                    if best_g in self.spec.gates:
+                        weak_gate_name = self.spec.gate_names[self.spec.gates.index(best_g)]
+                    weak_tag = f"绕{weak_gate_name}弱口" if weak_gate_name else "绕弱口"
+                    if weak_tag not in tags:
+                        tags.insert(0, weak_tag)
+            if self._detour_steps and "主动绕火" not in tags:
+                tags.append("主动绕火")
+            has_phase = any(
+                order.kind == 2 and any(self.board.get(c) == 3 for c in order.path)
+                for raw in team
+                for order in (normalize_order(raw),)
+            )
+            if has_phase and "穿障奇袭" not in tags:
+                tags.append("穿障奇袭")
+            if not tags:
+                has_heavy = any(normalize_order(raw).kind == 1 for raw in team)
+                tags.append("重甲突进" if has_heavy else "正面强攻")
+        deduped: list[str] = []
+        for tag in tags:
+            if tag not in deduped:
+                deduped.append(tag)
+        self._weak_gate_name = weak_gate_name
+        self._wave_smart_tags = tuple(deduped[:4])
 
     def _rebuild_terrain(self, *, keep_board: bool = False) -> None:
         from .art import background, grid_metrics
@@ -431,18 +490,29 @@ class SandboxView:
                 if self.playing:
                     self.frame = 0.0
                     self.paused = False
+                    self._last_vfx_tick = None
+                    self._dust_timer = 0.0
+                    self._prepare_playback_context(self.entries[idx])
+                    self.vfx.reset()
         elif key == "play":
             if self.entries and self.selected_entry and self.selected_entry.result.frames:
                 self.playing = True
                 self.paused = False
                 self.frame = 0.0
                 self._last_vfx_tick = None
+                self._dust_timer = 0.0
+                self._prepare_playback_context(self.selected_entry)
                 self.vfx.reset()
         elif key == "stop":
             self.playing = False
             self.paused = False
             self.frame = 0.0
             self._last_vfx_tick = None
+            self._dust_timer = 0.0
+            self._detour_steps = {}
+            self._play_field = None
+            self._wave_smart_tags = ()
+            self._weak_gate_name = None
             self.vfx.reset()
         elif key == "pause":
             if self.playing:
@@ -587,7 +657,52 @@ class SandboxView:
                     entry.decision.team,
                     self.metrics,
                     self.spec.core,
+                    detour_steps=self._detour_steps,
+                    is_final_wave_tick=(cur_t == total - 1),
+                    wave_survived=(self.hp - entry.result.damage > 0),
+                    tick=cur_t,
+                    field=self._play_field,
+                    gates=self.spec.gates,
+                    gate_names=self.spec.gate_names,
+                    difficulty=self.difficulty,
+                    ai_mode=entry.ai_mode,
                 )
+            self._emit_march_dust(step_dt, entry)
+
+    def _emit_march_dust(self, step_dt: float, entry: ComparisonEntry) -> None:
+        """为沙盒回放中高速行军的敌群生成轻量地尘。"""
+        emit_fn = getattr(self.vfx, "emit_march_dust", None)
+        if not callable(emit_fn):
+            return
+        self._dust_timer += step_dt * max(0.5, min(2.0, self.speed))
+        if self._dust_timer < 0.11:
+            return
+        self._dust_timer = 0.0
+        frames = entry.result.frames
+        if not frames:
+            return
+        from .art import eval_path_pos
+
+        t = max(0, min(int(self.frame), len(frames) - 1))
+        f = max(0.0, min(0.999, self.frame - t))
+        frame = frames[t]
+        before_steps = frame.before_steps or {}
+        clusters: dict[Cell, list[tuple[tuple[Cell, ...], float]]] = {}
+        for uid, _, p, _ in frame.before:
+            if uid in frame.waiting or uid not in frame.after:
+                continue
+            path = entry.decision.team[uid][1]
+            idx = before_steps.get(uid, path.index(p))
+            end = len(path) - 1 - frame.after[uid][2]
+            if end <= idx:
+                continue
+            clusters.setdefault(p, []).append((path, idx + (end - idx) * f))
+        m = self.metrics
+        for members in sorted(clusters.values(), key=len, reverse=True)[:3]:
+            path, step_f = members[0]
+            px, py, tx, _ = eval_path_pos(path, step_f, m)
+            density = 3 if len(members) >= 8 else (2 if len(members) >= 4 else 1)
+            emit_fn(px - tx * 6.0 * m.scale, py + 8.0 * m.scale, scale=m.scale, density=density)
 
     def _draw_routes(self, entry: ComparisonEntry, color: str) -> None:
         import pygame as pg
@@ -625,18 +740,25 @@ class SandboxView:
         core(s, *center(self.spec.core, m), r=icon_r)
 
     def _draw_playback(self, entry: ComparisonEntry) -> None:
+        import pygame as pg
+
         from .art import (
             COLORS,
+            CYAN,
             ENEMY,
             GOLD,
             INK,
             ORANGE,
             RED,
+            VIOLET,
             blast_ring,
             center,
             dot,
             enemy,
             glow,
+            intent_chevrons,
+            label,
+            layout_horde_frame,
             ln,
             pending_badge,
             rally_ring,
@@ -656,7 +778,62 @@ class SandboxView:
         before_steps = frame.before_steps or {}
 
         for gate in frame.pending_gates:
-            pending_badge(s, *center(gate, m), scale=scale)
+            pending_delays = [
+                order.delay - t
+                for raw in entry.decision.team
+                for order in (normalize_order(raw),)
+                if order.path and order.path[0] == gate and order.delay > t
+            ]
+            ticks_left = min(pending_delays) if pending_delays else None
+            pending_badge(
+                s,
+                *center(gate, m),
+                scale=scale,
+                phase=self._anim_phase,
+                ticks_left=ticks_left,
+                count=len(pending_delays),
+            )
+
+        # Into the Breach 风格前瞻战术箭头
+        intent_candidates: list[tuple[int, tuple[Cell, ...], str, bool]] = []
+        seen_intent: set[tuple[Cell, ...]] = set()
+        for i, k, p, _ in frame.before:
+            path = entry.decision.team[i][1]
+            j = before_steps.get(i, path.index(p))
+            if j + 1 >= len(path):
+                continue
+            seg = path[j : min(len(path), j + 3)]
+            if len(seg) < 2:
+                continue
+            left_steps = len(path) - 1 - j
+            det_step = self._detour_steps.get(i)
+            if k == 2 and any(self.board.get(cell_n) == 3 for cell_n in seg[1:]):
+                intent_candidates.append((0, seg, VIOLET, True))
+            elif det_step is not None and det_step - 1 <= j <= det_step + 2:
+                intent_candidates.append((1, seg, CYAN, True))
+            elif left_steps <= 4:
+                intent_candidates.append((2, seg, RED if left_steps <= 2 else ORANGE, True))
+            elif i in frame.waiting:
+                intent_candidates.append((3, seg, GOLD, True))
+            elif k == 2 or (self._weak_gate_name and j <= 2):
+                intent_candidates.append((4, seg, VIOLET if k == 2 else CYAN, False))
+        intent_candidates.sort(key=lambda item: item[0])
+        drawn_intents = 0
+        for _, seg, col, glow_flag in intent_candidates:
+            if drawn_intents >= 5:
+                break
+            if seg in seen_intent:
+                continue
+            seen_intent.add(seg)
+            intent_chevrons(
+                s,
+                [center(cell_c, m) for cell_c in seg],
+                col,
+                phase=self._anim_phase,
+                scale=scale,
+                accent_glow=glow_flag,
+            )
+            drawn_intents += 1
 
         positions = {i: center(p, m) for i, _, p, _ in frame.before}
         self.vfx.draw_under_units(s)
@@ -685,36 +862,64 @@ class SandboxView:
                     )
 
         enemy_r = max(11, round(16 * scale))
-        bar_w = max(18, round(26 * scale))
-        bar_y_off = max(12, round(17 * scale))
-        for i, k, p, hp_val in frame.before:
-            if f > 0.24:
-                if i not in frame.after and not any(j == i for j, _ in frame.events):
-                    continue
-                path = entry.decision.team[i][1]
-                idx = before_steps.get(i, path.index(p))
-                end = len(path) - 1 - (frame.after[i][2] if i in frame.after else 0)
-                m_idx = idx + (end - idx) * min(1.0, (f - 0.24) / 0.67)
-                j = min(int(m_idx), end)
-                x, y = center(path[j], m)
-                if j < end:
-                    u, v = center(path[j + 1], m)
-                    x += (u - x) * (m_idx - j)
-                    y += (v - y) * (m_idx - j)
-                if i in frame.after:
-                    hp_val = frame.after[i][1]
-            else:
-                x, y = center(p, m)
-            rx, ry = round(x), round(y)
-            if i in frame.waiting:
-                rally_ring(s, rx, ry, f, scale=scale)
-            hf = self.vfx.unit_flash_strength(i)
-            if hf <= 0.0 and i in hit_ids_now and f < 0.28:
+        horde_sprites, horde_overflows, waiting_centers = layout_horde_frame(
+            frame.before,
+            frame.after,
+            frame.events,
+            frame.waiting,
+            before_steps,
+            entry.decision.team,
+            m,
+            t,
+            f,
+            self._anim_phase,
+            mod.unit_health,
+            base_enemy_r=enemy_r,
+        )
+        for wx, wy in waiting_centers:
+            rally_ring(s, wx, wy, f, scale=scale, elite=True)
+
+        hit_offset_fn = getattr(self.vfx, "unit_hit_offset", None)
+        for sp in horde_sprites:
+            hx, hy = hit_offset_fn(sp.uid) if callable(hit_offset_fn) else (0, 0)
+            rx = round(sp.x + hx)
+            ry = round(sp.y + hy)
+            hf = self.vfx.unit_flash_strength(sp.uid)
+            if hf <= 0.0 and sp.uid in hit_ids_now and f < 0.28:
                 hf = max(0.0, 1.0 - f / 0.28)
-            enemy(s, rx, ry, k, enemy_r, hit_flash=hf, phase=self._anim_phase)
-            ratio = min(1.0, max(0.0, hp_val / mod.unit_health(k)))
-            rect(s, "#0a121b", (rx - bar_w // 2, ry - bar_y_off, bar_w, 4), 1)
-            rect(s, ENEMY[k], (rx - bar_w // 2, ry - bar_y_off, max(1, int(bar_w * ratio)), 4), 1)
+            enemy(
+                s,
+                rx,
+                ry,
+                sp.kind,
+                sp.radius,
+                hit_flash=hf,
+                phase=self._anim_phase,
+                hop=sp.hop,
+                facing=sp.facing,
+                ground_shadow=True,
+            )
+            if sp.show_bar:
+                ratio = min(1.0, max(0.0, sp.hp / mod.unit_health(sp.kind)))
+                by = ry - round(sp.hop) - sp.bar_y_off
+                bar_h = 4 if sp.kind == 1 else 3
+                rect(s, "#0a121b", (rx - sp.bar_w // 2, by, sp.bar_w, bar_h), 1)
+                rect(
+                    s,
+                    ENEMY[sp.kind],
+                    (rx - sp.bar_w // 2, by, max(1, int(sp.bar_w * ratio)), bar_h),
+                    1,
+                )
+
+        for ov in horde_overflows:
+            ov_txt = f"×{ov.count}"
+            ov_sz = max(10, round(11 * scale))
+            ov_w = label(ov_txt, ov_sz, INK, True).get_width() + 10
+            ov_h = max(15, round(17 * scale))
+            ov_r = pg.Rect(ov.x - ov_w // 2, ov.y - ov_h // 2, ov_w, ov_h)
+            rect(s, "#0e1724", ov_r, 6)
+            rect(s, ENEMY[ov.kind], ov_r, 6, 1)
+            txt(s, ov_txt, *ov_r.center, ov_sz, INK, True, "center")
 
         self.vfx.draw_over_units(s)
         if frame.events and f > 0.74:
@@ -731,6 +936,51 @@ class SandboxView:
                     True,
                     "right",
                 )
+
+        # 沙盒棋盘顶边战术实况胶囊：Citadel 等含北门地图靠左上空位避让北门图标
+        feed_items = tuple(getattr(self.vfx, "tactical_feed", ()))
+        if feed_items:
+            ev_tick, ev_msg, ev_col = feed_items[-1]
+            pill_msg = f"AI 实况 [T{ev_tick}]：{ev_msg}"
+            pill_col = ev_col or GOLD
+        else:
+            tags = self._wave_smart_tags or tuple(tactics_tags(entry.decision.team, self.spec))
+            pill_msg = ("AI 战术：" + " · ".join(tags)) if tags else ""
+            pill_col = GOLD
+        if pill_msg:
+            tw = label(pill_msg, 12, pill_col, True).get_width()
+            north_gates = [g for g in self.spec.gates if g[1] == 0]
+            if north_gates:
+                pill_x = m.x + 8
+                north_left = min(center(g, m)[0] for g in north_gates) - m.half - 8
+                max_pill_w = max(180, min(610, north_left - pill_x))
+                pill_w = min(max_pill_w, tw + 26)
+            else:
+                pill_w = min(610, tw + 30)
+                pill_x = m.x + (m.cell * self.spec.size - pill_w) // 2
+            pill_h = 26
+            pill_y = max(112, m.y + 6)
+            pill = pg.Surface((pill_w, pill_h), pg.SRCALPHA)
+            pg.draw.rect(pill, (12, 22, 34, 212), (0, 0, pill_w, pill_h), border_radius=13)
+            pg.draw.rect(
+                pill,
+                (*pg.Color(CYAN)[:3], 215),
+                (0, 0, pill_w, pill_h),
+                1,
+                border_radius=13,
+            )
+            s.blit(pill, (pill_x, pill_y))
+            txt(
+                s,
+                pill_msg,
+                pill_x + pill_w // 2,
+                pill_y + pill_h // 2,
+                12,
+                pill_col,
+                True,
+                "center",
+                pill_w - 18,
+            )
 
     def draw(self) -> "pg.Surface":
         """渲染 1200×808 极简沙盒：图标顶栏、左侧交互棋盘、右侧三档 AI 对决与图标播放栏。"""

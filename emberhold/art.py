@@ -443,18 +443,50 @@ def tower(
         o("#fff0ba", mx, my, 1.8 + fl * 2.5)
 
 
-def enemy(s, x, y, k, r=15, *, hit_flash: float = 0.0, phase: float = 0.0):
-    """用高对比剪影区分三类敌军（斥候镖形 / 重甲盾块 / 幽影双翼幻影），支持受击闪白。"""
-    a, o = art(s, x, y, r)
-    c = ENEMY[k]
+def enemy(
+    s,
+    x,
+    y,
+    k,
+    r=15,
+    *,
+    hit_flash: float = 0.0,
+    phase: float = 0.0,
+    hop: float = 0.0,
+    facing: float = 1.0,
+    ground_shadow: bool = False,
+):
+    """用高对比剪影区分三类敌军（斥候镖形 / 重甲盾块 / 幽影双翼幻影），支持受击闪白、行军颠簸与朝向翻转。"""
     fl = max(0.0, min(1.0, float(hit_flash)))
+    hop_px = max(0.0, float(hop))
+    flip = -1.0 if facing < 0.0 else 1.0
+    draw_y = y - hop_px
 
+    if ground_shadow:
+        sh_scale = max(0.62, 1.0 - hop_px / max(10.0, r * 1.35))
+        sw = max(8, round(r * 1.48 * sh_scale))
+        sh = max(4, round(r * 0.56 * sh_scale))
+        sh_surf = pg.Surface((sw + 2, sh + 2), pg.SRCALPHA)
+        sh_alpha = int(128 * sh_scale)
+        pg.draw.ellipse(sh_surf, (6, 12, 20, sh_alpha), (1, 1, sw, sh))
+        s.blit(sh_surf, (round(x - sw / 2) - 1, round(y + r * 0.44 - sh / 2) - 1))
+
+    c = ENEMY[k]
     if k == 2:
         # 幽影专属冷紫灵能外光晕，让玩家一眼辨认穿障高速单位
         aura_r = max(10, round(r * (1.28 + 0.1 * math.sin(phase * math.tau))))
-        glow(s, round(x), round(y), aura_r, VIOLET, 88 if fl < 0.1 else 160)
+        glow(s, round(x), round(draw_y), aura_r, VIOLET, 88 if fl < 0.1 else 160)
 
-    o("#101521", 0, 2, 16)
+    def _pt(px: float, py: float) -> tuple[int, int]:
+        return round(x + px * flip * r / 20), round(draw_y + py * r / 20)
+
+    def a(col, *pts):
+        poly(s, col, [_pt(*pt) for pt in pts])
+
+    def o(col, px: float, py: float, rad: float):
+        dot(s, col, _pt(px, py), max(1, round(rad * r / 20)))
+
+    o("#0c121d", 0, 2, 16)
     if k == 0:
         a("#a8432b", (-15, -14), (18, 0), (-15, 14), (-7, 0))
         a(c, (-13, -12), (16, 0), (-13, 12), (-6, 0))
@@ -475,6 +507,264 @@ def enemy(s, x, y, k, r=15, *, hit_flash: float = 0.0, phase: float = 0.0):
 
     if fl > 0.08:
         o("#fff9eb" if k != 2 else "#f5e6ff", 0, 0, 12 + fl * 4)
+
+
+class HordeSprite(NamedTuple):
+    """单个敌军单位在连续冲锋纵队中的纯视觉渲染参数。"""
+
+    uid: int
+    kind: int
+    x: float
+    y: float
+    hop: float
+    radius: int
+    facing: float
+    hp: int
+    waiting: bool
+    show_bar: bool
+    bar_w: int
+    bar_y_off: int
+    cell: Cell
+
+
+class HordeOverflow(NamedTuple):
+    """超过单格同屏上限（10人）时在纵队尾角绘制的轻量人数徽标。"""
+
+    x: int
+    y: int
+    count: int
+    kind: int
+
+
+_LANE_PATTERN: tuple[float, ...] = (0.0, -0.82, 0.82, -0.38, 0.38, -1.0, 1.0, -0.60, 0.60, -0.18)
+MAX_HORDE_VISIBLE_PER_CELL = 10
+
+
+def eval_path_pos(
+    path: tuple[Cell, ...], step_f: float, metrics: GridMetrics
+) -> tuple[float, float, float, float]:
+    """沿敌军真实路径连续插值像素位置与单位朝向向量，支持起终点轻量外推并限制在棋盘内。"""
+    if not path:
+        return (float(metrics.x), float(metrics.y), 1.0, 0.0)
+    if len(path) == 1:
+        cx, cy = center(path[0], metrics)
+        return (float(cx), float(cy), 1.0, 0.0)
+    last_idx = len(path) - 1
+    clamped = max(-0.22, min(float(last_idx) + 0.06, float(step_f)))
+    if clamped < 0.0:
+        x0, y0 = center(path[0], metrics)
+        x1, y1 = center(path[1], metrics)
+        dx, dy = float(x1 - x0), float(y1 - y0)
+        px, py = x0 + dx * clamped, y0 + dy * clamped
+    elif clamped >= last_idx:
+        x0, y0 = center(path[-2], metrics)
+        x1, y1 = center(path[-1], metrics)
+        dx, dy = float(x1 - x0), float(y1 - y0)
+        extra = clamped - last_idx
+        px, py = x1 + dx * extra, y1 + dy * extra
+    else:
+        j = int(clamped)
+        frac = clamped - j
+        x0, y0 = center(path[j], metrics)
+        x1, y1 = center(path[j + 1], metrics)
+        dx, dy = float(x1 - x0), float(y1 - y0)
+        px, py = x0 + dx * frac, y0 + dy * frac
+    seg_len = math.hypot(dx, dy)
+    tx, ty = (dx / seg_len, dy / seg_len) if seg_len > 1e-6 else (1.0, 0.0)
+    return (px, py, tx, ty)
+
+
+def layout_horde_frame(
+    before,
+    after,
+    events,
+    waiting_ids,
+    before_steps: dict[int, int],
+    team,
+    metrics: GridMetrics,
+    tick: int,
+    frac: float,
+    anim_phase: float,
+    max_hp_fn,
+    *,
+    base_enemy_r: int | None = None,
+) -> tuple[list[HordeSprite], list[HordeOverflow], list[tuple[int, int]]]:
+    """保卫萝卜式沿路径纵队拉丝排布 + 王国保卫战重甲领衔蜂群 + 全拍连续冲锋与 2.5D Y 排序。
+
+    纯渲染辅助函数，零模拟逻辑副作用。返回 (按脚底 Y 排序的单位列表, 超 10 人队尾徽标, 集结格中心)。
+    """
+    scale = metrics.scale
+    base_r = max(11, round(17 * scale)) if base_enemy_r is None else base_enemy_r
+    base_bar_w = max(18, round(28 * scale))
+    base_bar_y = max(13, round(18 * scale))
+    event_ids = {j for j, _ in events}
+    f = max(0.0, min(0.999, float(frac)))
+    min_bx = metrics.x + max(6, round(8 * scale))
+    max_bx = metrics.x + metrics.cell * metrics.size - max(6, round(8 * scale))
+    min_by = metrics.y + max(6, round(8 * scale))
+    max_by = metrics.y + metrics.cell * metrics.size - max(6, round(8 * scale))
+
+    # 1. 全拍连续冲锋插值（消除前 24% 站桩停顿），按逻辑起始格归组
+    groups: dict[Cell, list[tuple[int, int, tuple[Cell, ...], float, int, bool, bool]]] = {}
+    for uid, k, p, hp_before in before:
+        path = team[uid][1]
+        idx = before_steps.get(uid, path.index(p))
+        if uid in after:
+            end = len(path) - 1 - after[uid][2]
+            base_step = idx + (end - idx) * f
+            hp_now = after[uid][1] if f > 0.22 else hp_before
+            is_moving = (uid not in waiting_ids) and (end > idx)
+        elif uid in event_ids:
+            end = len(path) - 1
+            base_step = idx + (end - idx) * min(1.0, f / 0.85)
+            hp_now = hp_before
+            is_moving = True
+        else:
+            # 阵亡单位继续冲锋至各自交错命中时刻，再在爆裂瞬间退场
+            death_f = 0.26 + (uid % 4) * 0.035
+            if f >= death_f:
+                continue
+            stride = 2 if k == 2 else (0 if (k == 1 and tick % 2) else 1)
+            proj_end = min(len(path) - 1, idx + stride)
+            base_step = idx + (proj_end - idx) * f
+            hp_now = hp_before if f < death_f * 0.55 else max(1, hp_before // 3)
+            is_moving = proj_end > idx
+        groups.setdefault(p, []).append(
+            (uid, k, path, base_step, hp_now, uid in waiting_ids, is_moving)
+        )
+
+    sprites: list[HordeSprite] = []
+    overflows: list[HordeOverflow] = []
+    waiting_centers: list[tuple[int, int]] = []
+
+    for cell, grp in groups.items():
+        # 重甲优先排在纵队最前居中充当盾墙，其次按稳定编号排序防止帧间抖动换位
+        grp.sort(key=lambda item: (0 if item[1] == 1 else (1 if item[1] == 2 else 2), item[0]))
+        total_n = len(grp)
+        visible = grp[:MAX_HORDE_VISIBLE_PER_CELL]
+        vis_n = len(visible)
+
+        if vis_n == 1:
+            unit_scale = 1.0
+        elif vis_n == 2:
+            unit_scale = 0.90
+        elif vis_n <= 4:
+            unit_scale = 0.85
+        elif vis_n <= 7:
+            unit_scale = 0.80
+        else:
+            unit_scale = 0.76
+
+        # 反血条糊屏策略：<=3 人全显；>3 人显示重甲、先锋及最多 3 名受损最重单位的血条
+        bar_uids: set[int] = set()
+        if vis_n <= 3:
+            bar_uids = {item[0] for item in visible}
+        else:
+            bar_uids.add(visible[0][0])
+            wounded_candidates: list[tuple[float, int]] = []
+            for item in visible:
+                uid_v, k_v, _, _, hp_v, _, _ = item
+                max_hp_v = max(1, max_hp_fn(k_v))
+                if k_v == 1:
+                    bar_uids.add(uid_v)
+                elif hp_v < max_hp_v:
+                    wounded_candidates.append((hp_v / max_hp_v, uid_v))
+            wounded_candidates.sort()
+            for _, uid_w in wounded_candidates[:3]:
+                bar_uids.add(uid_w)
+
+        any_waiting = any(item[5] for item in visible)
+        if any_waiting:
+            # 集结环绘于队伍先锋位置中心
+            lead = visible[0]
+            lx, ly, _, _ = eval_path_pos(lead[2], lead[3], metrics)
+            waiting_centers.append((round(lx), round(ly)))
+
+        heavy_count = sum(1 for item in visible if item[1] == 1)
+        heavy_seen = 0
+        tail_pos: tuple[float, float] | None = None
+
+        for rank, (uid, k, path, base_step, hp_now, is_wait, is_moving) in enumerate(visible):
+            if vis_n == 1:
+                long_off = 0.0
+                lat_off = 0.0
+            else:
+                frac_rank = rank / (vis_n - 1)
+                if is_wait:
+                    # 集结待命方阵：纵向适度铺开 + 更宽横向错位，呈现清晰列阵
+                    half_span = min(0.42, 0.16 + 0.032 * vis_n)
+                    long_off = half_span * (1.0 - 2.0 * frac_rank)
+                    if base_step - half_span < 0.0:
+                        long_off += min(0.24, (half_span - base_step) * 0.45)
+                else:
+                    # 保卫萝卜式不对称拖尾纵队：先锋略前 (+0.24)，后排沿已走路径自然拉丝展开
+                    front_off = 0.34 if (base_step < 1.0 and vis_n >= 4) else 0.24
+                    target_back = (
+                        min(1.45, 0.28 + 0.14 * vis_n)
+                        if vis_n >= 4
+                        else (0.24 + 0.12 * (vis_n - 1))
+                    )
+                    # 避免在入口首格因负外推截断导致后排挤成一团
+                    avail_back = max(0.36, min(target_back, base_step + 0.20))
+                    long_off = front_off - (front_off + avail_back) * frac_rank
+                if k == 1:
+                    # 重甲盾墙居中偏前
+                    if heavy_count <= 1:
+                        lat_slot = 0.0
+                    else:
+                        lat_slot = -0.58 if heavy_seen % 2 == 0 else 0.58
+                    heavy_seen += 1
+                    lat_amp = (5.0 if is_wait else 4.4) * scale
+                else:
+                    lat_slot = _LANE_PATTERN[rank % len(_LANE_PATTERN)]
+                    lat_amp = (
+                        min(13.0, 6.8 + 0.72 * vis_n) if is_wait else min(11.2, 6.2 + 0.55 * vis_n)
+                    ) * scale
+                lat_off = lat_slot * lat_amp
+
+            px, py, tx, ty = eval_path_pos(path, base_step + long_off, metrics)
+            ux = max(min_bx, min(max_bx, px - ty * lat_off))
+            uy = max(min_by, min(max_by, py + tx * lat_off))
+            tail_pos = (ux, uy)
+
+            if is_moving:
+                freq = 11.2 if k == 2 else (5.2 if k == 1 else 8.8)
+                amp = (4.2 if k == 2 else (2.4 if k == 1 else 3.6)) * scale
+                hop = abs(math.sin(anim_phase * freq + uid * 1.37)) * amp
+            else:
+                hop = abs(math.sin(anim_phase * 2.4 + uid * 1.13)) * 0.55 * scale
+
+            facing = -1.0 if tx < -0.25 else 1.0
+            eff_scale = min(0.98, unit_scale + (0.06 if (k == 1 and vis_n > 1) else 0.0))
+            u_r = max(9, round(base_r * eff_scale))
+            u_bar_w = max(14, round(base_bar_w * eff_scale))
+            u_bar_y = max(10, round(base_bar_y * eff_scale))
+            sprites.append(
+                HordeSprite(
+                    uid=uid,
+                    kind=k,
+                    x=ux,
+                    y=uy,
+                    hop=hop,
+                    radius=u_r,
+                    facing=facing,
+                    hp=hp_now,
+                    waiting=is_wait,
+                    show_bar=(uid in bar_uids),
+                    bar_w=u_bar_w,
+                    bar_y_off=u_bar_y,
+                    cell=cell,
+                )
+            )
+
+        if total_n > MAX_HORDE_VISIBLE_PER_CELL and tail_pos is not None:
+            bx = max(min_bx + 12, min(max_bx - 12, round(tail_pos[0] + 10 * scale)))
+            by = max(min_by + 8, min(max_by - 8, round(tail_pos[1] + 8 * scale)))
+            overflows.append(HordeOverflow(x=bx, y=by, count=total_n, kind=visible[0][1]))
+
+    # 严格按脚底 Y 坐标升序排序，实现 2.5D 纵深前后遮挡
+    sprites.sort(key=lambda sp: (sp.y, sp.x, sp.uid))
+    return sprites, overflows, waiting_centers
 
 
 def jammed_badge(s, x, y, scale: float = 1.0):
@@ -515,11 +805,21 @@ def blast_ring(s, x, y, progress, scale: float = 1.0):
         dot(s, "#ffe7a8", (round(x), round(y)), radius - 11, 1)
 
 
-def rally_ring(s, x, y, phase: float, scale: float = 1.0):
+def rally_ring(s, x, y, phase: float, scale: float = 1.0, *, elite: bool = False):
     """绘制射程外集结等待光环与菱形旗标，提示该单位正在等待队友同步强冲。"""
     pulse = 1.0 + 0.18 * math.sin(phase * math.tau)
     rad = max(9, round(15 * scale * pulse))
     dot(s, CYAN, (x, y), rad, 2)
+    if elite:
+        outer_r = rad + max(3, round(4 * scale))
+        rot = phase * math.tau * 0.65
+        tick_len = max(3, round(4 * scale))
+        for k in range(4):
+            ang = rot + k * (math.pi * 0.5)
+            ca, sa = math.cos(ang), math.sin(ang)
+            p1 = (round(x + ca * (outer_r - 1)), round(y + sa * (outer_r - 1)))
+            p2 = (round(x + ca * (outer_r + tick_len)), round(y + sa * (outer_r + tick_len)))
+            ln(s, GOLD, p1, p2, 2)
     flag_y = y - max(10, round(15 * scale))
     size = max(3, round(4 * scale))
     poly(
@@ -534,14 +834,146 @@ def rally_ring(s, x, y, phase: float, scale: float = 1.0):
     )
 
 
-def pending_badge(s, x, y, scale: float = 1.0):
-    """在仍有延迟增援待入场的入口旁绘制琥珀色提示徽章。"""
+def pending_badge(
+    s,
+    x,
+    y,
+    scale: float = 1.0,
+    phase: float = 0.0,
+    ticks_left: int | None = None,
+    count: int = 0,
+    accent: str | None = None,
+):
+    """在仍有延迟增援待入场的入口旁绘制倒计时胶囊与脉冲雷达环（兼容旧签名）。"""
     dx = max(7, round(11 * scale))
     dy = max(7, round(11 * scale))
     rad = max(4, round(6 * scale))
+    imminent = ticks_left is not None and ticks_left <= 1
+    ring_col = accent or (ORANGE if imminent else GOLD)
+    rgb = pg.Color(ring_col)[:3]
+
+    if phase > 0.0 or ticks_left is not None:
+        speed = 2.0 if imminent else 1.4
+        ring_p = (phase * speed) % 1.0
+        # 入口中心扩散脉冲雷达环
+        gate_r = max(10, round((12.0 + 18.0 * ring_p) * scale))
+        gate_a = int((205 if imminent else 165) * (1.0 - ring_p))
+        if gate_a > 6:
+            glayer = pg.Surface((gate_r * 2 + 6, gate_r * 2 + 6), pg.SRCALPHA)
+            pg.draw.circle(
+                glayer, (*rgb, gate_a), (gate_r + 3, gate_r + 3), gate_r, 2 if imminent else 1
+            )
+            s.blit(glayer, (round(x) - gate_r - 3, round(y) - gate_r - 3))
+        # 角标处小脉冲圈
+        ring_r = max(rad + 2, round((rad + 14.0 * ring_p) * scale))
+        ring_a = int(175 * (1.0 - ring_p))
+        if ring_a > 6:
+            layer = pg.Surface((ring_r * 2 + 4, ring_r * 2 + 4), pg.SRCALPHA)
+            pg.draw.circle(layer, (*rgb, ring_a), (ring_r + 2, ring_r + 2), ring_r, 2)
+            s.blit(layer, (x + dx - ring_r - 2, y - dy - ring_r - 2))
+
     dot(s, "#121a26", (x + dx, y - dy), rad + 1)
-    dot(s, GOLD, (x + dx, y - dy), rad, 2)
-    dot(s, ORANGE, (x + dx, y - dy), max(2, rad - 3))
+    dot(s, ring_col, (x + dx, y - dy), rad, 2)
+    dot(s, RED if imminent else ORANGE, (x + dx, y - dy), max(2, rad - 3))
+
+    if ticks_left is not None and ticks_left > 0:
+        pill_txt = f"{count}兵·{ticks_left}拍" if count > 1 else f"{ticks_left}拍"
+        font_sz = max(10, round(11 * max(0.85, scale)))
+        tw = label(pill_txt, font_sz, ring_col, True).get_width()
+        pill_w = tw + 12
+        pill_h = max(17, round(19 * max(0.85, scale)))
+        # 智能避开地图四边框，避免东/北/南边界入口的胶囊出界
+        px = round(x + dx + 4) if x < 620 else round(x - dx - pill_w - 4)
+        py = round(y - dy - pill_h + 2) if y > 136 else round(y + dy + 4)
+        px = max(32, min(716 - pill_w, px))
+        py = max(92, min(752 - pill_h, py))
+        pill = pg.Surface((pill_w, pill_h), pg.SRCALPHA)
+        pg.draw.rect(pill, (12, 20, 30, 228), (0, 0, pill_w, pill_h), border_radius=8)
+        pg.draw.rect(pill, (*rgb, 235), (0, 0, pill_w, pill_h), 1, border_radius=8)
+        s.blit(pill, (px, py))
+        txt(s, pill_txt, px + pill_w // 2, py + pill_h // 2, font_sz, ring_col, True, "center")
+
+
+def intent_chevrons(
+    s,
+    cells_px: list[tuple[int, int]] | tuple[tuple[int, int], ...],
+    color: str,
+    phase: float = 0.0,
+    scale: float = 1.0,
+    *,
+    accent_glow: bool = False,
+):
+    """Into the Breach 风格前瞻战术箭头：以轻量虚线与流动折线箭头预告敌军下 1–2 步意图。"""
+    if len(cells_px) < 2:
+        return
+    rgb = pg.Color(color)[:3]
+    xs = [pt[0] for pt in cells_px]
+    ys = [pt[1] for pt in cells_px]
+    pad = max(12, round(16 * scale))
+    min_x = max(0, min(xs) - pad)
+    min_y = max(0, min(ys) - pad)
+    max_x = min(s.get_width(), max(xs) + pad)
+    max_y = min(s.get_height(), max(ys) + pad)
+    w, h = max_x - min_x, max_y - min_y
+    if w <= 2 or h <= 2:
+        return
+
+    layer = pg.Surface((w, h), pg.SRCALPHA)
+    line_w = max(2, round((3 if accent_glow else 2) * scale))
+    chev_len = max(4.0, (6.5 if accent_glow else 5.5) * scale)
+    chev_wing = max(3.5, (5.5 if accent_glow else 4.5) * scale)
+    scroll = (phase * 1.65) % 1.0
+
+    for seg_i, ((ax, ay), (bx, by)) in enumerate(zip(cells_px, cells_px[1:])):
+        dx, dy = bx - ax, by - ay
+        seg_len = math.hypot(dx, dy)
+        if seg_len < 4.0:
+            continue
+        ux, uy = dx / seg_len, dy / seg_len
+        px_v, py_v = -uy, ux
+        # 轻量双段虚线底轨（越靠后的预测步越柔和）
+        fade = 1.0 if seg_i == 0 else 0.72
+        dash_a = int((168 if accent_glow else 132) * fade)
+        for st, ed in ((0.16, 0.44), (0.58, 0.86)):
+            p1 = (round(ax + dx * st - min_x), round(ay + dy * st - min_y))
+            p2 = (round(ax + dx * ed - min_x), round(ay + dy * ed - min_y))
+            if accent_glow:
+                pg.draw.line(layer, (*rgb, max(30, dash_a // 2)), p1, p2, line_w + 2)
+            pg.draw.line(layer, (*rgb, dash_a), p1, p2, line_w)
+
+        # 沿行进方向流动的前瞻折线箭头（chevron）
+        for offset in (0.0, 0.5):
+            t_pos = (scroll + offset) % 1.0
+            if t_pos < 0.14 or t_pos > 0.92:
+                continue
+            cx = ax + dx * t_pos - min_x
+            cy = ay + dy * t_pos - min_y
+            edge_fade = min(1.0, (t_pos - 0.14) / 0.18, (0.92 - t_pos) / 0.18)
+            chev_a = int((235 if accent_glow else 198) * fade * edge_fade)
+            if chev_a <= 10:
+                continue
+            tip = (round(cx + ux * chev_len * 0.55), round(cy + uy * chev_len * 0.55))
+            left_pt = (
+                round(cx - ux * chev_len * 0.55 + px_v * chev_wing),
+                round(cy - uy * chev_len * 0.55 + py_v * chev_wing),
+            )
+            right_pt = (
+                round(cx - ux * chev_len * 0.55 - px_v * chev_wing),
+                round(cy - uy * chev_len * 0.55 - py_v * chev_wing),
+            )
+            pg.draw.lines(layer, (10, 18, 28, chev_a), False, (left_pt, tip, right_pt), line_w + 2)
+            pg.draw.lines(layer, (*rgb, chev_a), False, (left_pt, tip, right_pt), line_w)
+
+    # 终点微型菱形落点标记
+    ex, ey = cells_px[-1][0] - min_x, cells_px[-1][1] - min_y
+    dr = max(3, round((4.5 if accent_glow else 3.5) * scale))
+    end_a = 205 if accent_glow else 150
+    diamond = [(ex, ey - dr), (ex + dr, ey), (ex, ey + dr), (ex - dr, ey)]
+    pg.draw.polygon(layer, (*rgb, end_a), diamond, 1)
+    if accent_glow:
+        pg.draw.circle(layer, (*rgb, 95), (round(ex), round(ey)), dr + 2, 1)
+
+    s.blit(layer, (min_x, min_y))
 
 
 def background(terrain: MapLayout = CLASSIC_MAP):
