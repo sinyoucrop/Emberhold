@@ -582,6 +582,36 @@ def _seed_tactical_templates(
                     )
                     evaluate(synced_push)
 
+    # 7. 重甲先导吸火 + 快兵延迟跟进模板：适配全塔距塔最近索敌，令重甲先行吸引火力后再放快兵/幽影切入。
+    if budget >= unit_costs[1] + min_fast_cost and best_ground:
+        lead_path = best_ground[0]
+        for fast_kind in (k for k in (2, 0) if k in unlocked):
+            if len(pool) >= limit_cap:
+                return
+            rem = budget - unit_costs[1]
+            fast_cnt = rem // unit_costs[fast_kind]
+            if fast_cnt < 1:
+                continue
+            fast_gates = best_shadow if fast_kind == 2 else best_ground
+            follow_path = fast_gates[0]
+            lead_delay = 4 if fast_kind == 2 else 3
+            tank_lead = tuple(
+                [compact_order(1, lead_path, 0, 0)]
+                + [compact_order(fast_kind, follow_path, lead_delay, 0) for _ in range(fast_cnt)]
+            )
+            evaluate(tank_lead)
+            if len(pool) < limit_cap and len(fast_gates) >= 2:
+                alt_follow = next((p for p in fast_gates if p[0] != lead_path[0]), fast_gates[0])
+                if alt_follow != follow_path:
+                    tank_flank_lead = tuple(
+                        [compact_order(1, lead_path, 0, 0)]
+                        + [
+                            compact_order(fast_kind, alt_follow, lead_delay, 0)
+                            for _ in range(fast_cnt)
+                        ]
+                    )
+                    evaluate(tank_flank_lead)
+
 
 def _evolve(
     pool: dict[Team, Score],
@@ -693,7 +723,7 @@ def _refine_tactics(
             if len(pool) < refine_limit:
                 evaluate(_stagger_team(team, step=2, decoy_only=True))
 
-        # 诊断 B：快慢兵脱节或含重甲/多门进攻未集结 -> 尝试射程外同步强冲。
+        # 诊断 B：快慢兵脱节或含重甲/多门进攻未集结 -> 尝试射程外同步强冲及重甲先导延迟跟进。
         has_heavy = any(o.kind == 1 for o in orders)
         has_fast = any(o.kind != 1 for o in orders)
         distinct_gates = len({o.path[0] for o in orders})
@@ -707,6 +737,14 @@ def _refine_tactics(
                 synced_keep = _rally_team(team, field, heavy_first=False)
                 if synced_keep is not None:
                     evaluate(synced_keep)
+            if len(pool) < refine_limit and has_heavy and has_fast:
+                for fast_k, d_ticks in ((2, 4), (0, 3)):
+                    if len(pool) >= refine_limit:
+                        break
+                    if any(o.kind == fast_k for o in orders):
+                        delayed = _delay_team_by_kind(team, fast_k, d_ticks)
+                        if delayed is not None:
+                            evaluate(delayed)
 
         # 诊断 C：零伤近核逼近强队或头部零伤强队 -> 试分兵、集结、错峰与反制换兵。
         if damage == 0 and (min_left <= 6 or rank < 2) and len(pool) < refine_limit:

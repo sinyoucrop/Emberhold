@@ -6,8 +6,8 @@ from dataclasses import dataclass
 import pygame as pg
 
 from .art import CYAN, GOLD, INK, RED, TEAL, VIOLET, center, glow, rect, txt
-from .chronicle import events
-from .config import SNIPER_CORE_SAVE_STEPS, TOWERS, UNITS, dist
+from .chronicle import SNIPER_CORE_SAVE_STEPS, events
+from .config import TOWERS, UNITS, dist
 from .modifiers import get_modifier
 from .tactics import analyze_defense
 

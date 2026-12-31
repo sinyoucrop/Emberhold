@@ -11,8 +11,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from emberhold.chronicle import events, honors
-from emberhold.config import SNIPER_CORE_SAVE_STEPS
+from emberhold.chronicle import SNIPER_CORE_SAVE_STEPS, events, honors
 
 ROOT = Path(__file__).resolve().parents[1]
 

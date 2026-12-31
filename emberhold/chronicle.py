@@ -27,7 +27,8 @@
 - 多杀：至少一拍击杀不少于 2 名敌人（覆盖迫击炮多杀，按实际击杀记录判定）。
 """
 
-from .config import SNIPER_CORE_SAVE_STEPS
+# 救核击杀判定阈值（纯战报演出/战勋展示常量，与索敌规则解耦）。
+SNIPER_CORE_SAVE_STEPS = 3
 
 MACHINE_GUN = 0
 SNIPER = 1

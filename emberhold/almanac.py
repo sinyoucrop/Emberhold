@@ -1261,7 +1261,7 @@ class AlmanacView:
         )
 
     def _anim_tower_sniper(self, p: float) -> None:
-        """狙击塔：超远射程优先点杀重甲，无视护甲+穿甲重创 4 枪击杀 110 血重甲。"""
+        """狙击塔：超远射程锁定最近目标，无视护甲+穿甲重创重甲。"""
         s = self.s
         lm = self._lm
         sn_cell = (1, 2)
@@ -1341,7 +1341,7 @@ class AlmanacView:
                 _draw_float_dmg(s, tag, hx, hy, prog, _FORGE_GOLD if cur_hp <= 0 else _SNIPER_BLUE)
 
     def _anim_tower_mortar(self, p: float) -> None:
-        """迫击炮：炮弹命中聚集斥候群，中心直击与 1 格 70% 溅射清剿扎堆斥候。"""
+        """迫击炮：炮弹命中聚集斥候群，中心直击与 2 格 75% 溅射清剿扎堆斥候。"""
         s = self.s
         lm = self._lm
         mo_cell = (2, 2)
@@ -1363,6 +1363,7 @@ class AlmanacView:
         impact_t = 0.46
         approach = min(1.0, p / impact_t)
         shift = (1.0 - approach) * 1.2
+        # 全部 4 个目标严格位于 (7, 2) 的曼哈顿半径 <= MORTAR_SPLASH_RADIUS 格以内
         cluster = (
             (7.0 + shift, 2.0, f"-{mo_dmg} 直击", _FORGE_GOLD, 0, -24),
             (7.0 + shift, 3.0, f"-{sp_dmg} 溅射", _MORTAR_ORANGE, 0, 82),
@@ -1525,7 +1526,7 @@ class AlmanacView:
             _draw_stage_pill(s, "幽影直接穿障!", shx, shy - 32, _SHADOW_VIOLET, font_size=11)
 
     def _anim_enemy_scout(self, p: float) -> None:
-        """斥候：1 格/拍中低造价推进，扎堆时怕迫击炮 1 格溅射。"""
+        """斥候：1 格/拍低造价潮水推进，扎堆时怕迫击炮 2 格溅射。"""
         s = self.s
         lm = self._lm
         sc = UNITS[0]
@@ -1651,7 +1652,7 @@ class AlmanacView:
             _draw_float_dmg(s, f"-{sn_vs_hv} 破甲", hx, hy, prog, _SNIPER_BLUE)
 
     def _anim_enemy_shadow(self, p: float) -> None:
-        """幽影：2 格/拍穿障且迫击炮伤按 0.55 倍结算，需机枪锁影 2 拍击杀。"""
+        """幽影：2 格/拍穿障且迫击炮伤按 0.50 倍结算，被机枪锁影 1 拍击杀。"""
         s = self.s
         lm = self._lm
         sh = UNITS[2]

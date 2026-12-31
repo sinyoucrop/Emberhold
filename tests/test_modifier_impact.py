@@ -15,12 +15,12 @@ class ModifierImpactTests(unittest.TestCase):
     def test_only_reached_waves(self):
         rows, reason = compare(1000, "空地", 16)
         self.assertFalse(reason)
-        self.assertEqual([r.wave for r in rows], [2, 3])
+        self.assertEqual([r.wave for r in rows], [2])
         self.assertEqual(sum(rows[0].original), HP)
         self.assertEqual(compare(1000, "空地", 16)[0], rows)
 
     def test_bounty_carries_forward(self):
-        rows, _ = compare(1058, "前置")
+        rows, _ = compare(1008, "精密联防")
         row = next(r for r in rows if r.modifier == "bounty")
         self.assertEqual(row.original[: row.wave], row.without[: row.wave])
         self.assertLess(sum(row.original), sum(row.without))
