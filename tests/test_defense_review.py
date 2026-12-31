@@ -51,8 +51,8 @@ class ReviewTests(unittest.TestCase):
         for item in self.review.rows:
             self.assertEqual(item.fixed.team, self.history[0].decision.team)
             self.assertEqual(item.fixed.leaks * 2, item.fixed.damage)
-        self.assertEqual(self.review.replan((4, 8)).damage, 4)
-        self.assertEqual(self.review.replan((5, 6)).damage, 4)
+        self.assertEqual(self.review.replan((4, 8)).damage, 8)
+        self.assertEqual(self.review.replan((5, 6)).damage, 8)
         self.assertEqual(self.history, self.game.history)
 
     def test_only_prior_waves_are_visible(self):
@@ -175,7 +175,7 @@ class ExportTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             main(args)
         self.assertIn("共 2 次", out.getvalue())
-        self.assertIn("实战 0  移除后原指令 0  重算 4", out.getvalue())
+        self.assertIn("实战 0  移除后原指令 0  重算 8", out.getvalue())
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             main(args)
         self.assertEqual(error.exception.code, 2)

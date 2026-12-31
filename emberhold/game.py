@@ -131,14 +131,14 @@ _TOWER_CHIPS: tuple[str, ...] = (
 )
 _TOWER_ROLES: tuple[str, ...] = (
     f"克制：斥候、幽影（锁影 +{MG_SHADOW_BONUS} 伤）",
-    f"克制：重甲（优先重甲，破甲 +{SNIPER_HEAVY_BONUS}）",
+    f"克制：重甲（锁最近目标，破甲 +{SNIPER_HEAVY_BONUS}）",
     f"克制：集群敌军（{MORTAR_SPLASH_RADIUS}格范围溅射）",
     "用途：导流聚怪，拉长受击路程",
 )
 _ENEMY_ROLES: tuple[str, ...] = (
     "每拍 1 格 · 脆皮潮水集群",
     f"偶数拍 1 格 · {HEAVY_ARMOR} 护甲（狙击破甲克制）",
-    f"每拍 2 格 · 穿障 · 闪避 {round(SHADOW_MORTAR_RESIST * 100)}% 迫击炮",
+    f"每拍 2 格 · 穿障 · 闪避 {round((1 - SHADOW_MORTAR_RESIST) * 100)}% 迫击炮",
 )
 
 
@@ -2039,7 +2039,7 @@ class Game:
                     if k == 0:
                         tip += f"    锁影 +{MG_SHADOW_BONUS}"
                     elif k == 1:
-                        tip += f"    破甲（优先重甲 +{SNIPER_HEAVY_BONUS}）"
+                        tip += f"    破甲（锁最近目标 +{SNIPER_HEAVY_BONUS}）"
                     elif k == 2:
                         tip += (
                             f"    {MORTAR_SPLASH_RADIUS}格{round(MORTAR_SPLASH_RATIO * 100)}%溅射"
@@ -2607,7 +2607,7 @@ class Game:
                 if k == 0:
                     lines_list.append(f"特性：高频锁影，对幽影 +{MG_SHADOW_BONUS} 伤")
                 elif k == 1:
-                    lines_list.append(f"特性：优先重甲，破甲 +{SNIPER_HEAVY_BONUS} 伤")
+                    lines_list.append(f"特性：锁最近目标，破甲 +{SNIPER_HEAVY_BONUS} 伤")
                 elif k == 2:
                     lines_list.append(
                         f"特性：{MORTAR_SPLASH_RADIUS}格 {round(MORTAR_SPLASH_RATIO * 100)}% 范围轰炸"
@@ -3732,7 +3732,7 @@ class Game:
                     [
                         "每拍 1 格 · 集群潮水",
                         f"偶数拍 1 格 · {HEAVY_ARMOR} 护甲",
-                        f"每拍 2 格 · W3 · 穿障 · 闪炮{round(SHADOW_MORTAR_RESIST * 100)}%",
+                        f"每拍 2 格 · W3 · 穿障 · 闪炮{round((1 - SHADOW_MORTAR_RESIST) * 100)}%",
                     ][j],
                     934,
                     y,

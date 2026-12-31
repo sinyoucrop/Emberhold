@@ -12,7 +12,6 @@ from .config import (
     MORTAR_SPLASH_RADIUS,
     MORTAR_SPLASH_RATIO,
     SHADOW_MORTAR_RESIST,
-    SNIPER_CORE_SAVE_STEPS,
     SNIPER_HEAVY_BONUS,
     SNIPER_PIERCES_ARMOR,
     TOWERS,
@@ -326,24 +325,12 @@ class Field:
             for idx in sorted(targets):
                 pos, tower = self.towers[idx]
                 tower_kind = self.tower_kinds[idx]
-                if tower_kind == 1:
-                    # 狙击塔优先点杀射程内的重甲目标；若有敌军逼近炉心（<= SNIPER_CORE_SAVE_STEPS 格）则紧急救核。
-                    target = min(
-                        (unit for unit in targets[idx] if unit.health > 0),
-                        key=lambda u: (
-                            0 if u.left <= SNIPER_CORE_SAVE_STEPS else (1 if u.kind == 1 else 2),
-                            u.left,
-                            -u.health,
-                            u.index,
-                        ),
-                        default=None,
-                    )
-                else:
-                    target = min(
-                        (unit for unit in targets[idx] if unit.health > 0),
-                        key=lambda u: (u.left, u.health, u.index),
-                        default=None,
-                    )
+                # 全部攻击塔统一锁定距塔本身最近的目标（同距依次比剩余步数、低生命与小编号）。
+                target = min(
+                    (unit for unit in targets[idx] if unit.health > 0),
+                    key=lambda u: (dist(pos, u.position), u.left, u.health, u.index),
+                    default=None,
+                )
                 if target is None:
                     continue
                 target_pos = target.position

@@ -112,37 +112,37 @@ class DifficultyConfigTests(unittest.TestCase):
             self.assertEqual(nov.with_difficulty("hard").with_difficulty("extreme"), ext)
 
     def test_swarm_unit_breakpoints(self):
-        """校验反割草重平衡后的四塔、三兵数值与核心克制常数。"""
+        """校验重平衡后的四塔、三兵数值与核心克制常数。"""
         self.assertEqual(HP, 20)
         self.assertEqual(
             [(t.cost, t.radius, t.damage, t.interval) for t in TOWERS],
-            [(38, 4, 12, 1), (50, 7, 22, 2), (54, 5, 28, 3), (12, 0, 0, 1)],
+            [(38, 4, 12, 1), (50, 7, 23, 2), (46, 5, 22, 2), (12, 0, 0, 1)],
         )
         scout, heavy, shadow = UNITS
-        self.assertEqual((scout.cost, scout.health, scout.damage), (8, 18, 2))
-        self.assertEqual((heavy.cost, heavy.health, heavy.damage), (24, 110, 6))
-        self.assertEqual((shadow.cost, shadow.health, shadow.damage), (18, 26, 3))
-        self.assertEqual(HEAVY_ARMOR, 5)
-        self.assertEqual(SNIPER_HEAVY_BONUS, 9)
-        self.assertEqual(MG_SHADOW_BONUS, 5)
-        self.assertEqual(MORTAR_SPLASH_RADIUS, 1)
-        self.assertEqual(MORTAR_SPLASH_RATIO, 0.70)
-        self.assertEqual(SHADOW_MORTAR_RESIST, 0.55)
+        self.assertEqual((scout.cost, scout.health, scout.damage), (6, 12, 2))
+        self.assertEqual((heavy.cost, heavy.health, heavy.damage), (22, 108, 7))
+        self.assertEqual((shadow.cost, shadow.health, shadow.damage), (15, 18, 3))
+        self.assertEqual(HEAVY_ARMOR, 9)
+        self.assertEqual(SNIPER_HEAVY_BONUS, 16)
+        self.assertEqual(MG_SHADOW_BONUS, 6)
+        self.assertEqual(MORTAR_SPLASH_RADIUS, 2)
+        self.assertEqual(MORTAR_SPLASH_RATIO, 0.75)
+        self.assertEqual(SHADOW_MORTAR_RESIST, 0.50)
 
     def test_balance_presets_all_four_difficulties(self):
-        """双地图四档平衡门禁：单塔全败、主流混搭不割草、极难精密惊险通关且跨档严格单调。"""
+        """双地图四档平衡门禁：单塔全败、主流混搭不割草、极难均衡联防惊险通关且跨档严格单调。"""
         cases = [
             (
                 "pass",
                 ("机枪", "火炮", "远程"),
                 ("双狙", "混合", "路障"),
-                ("双狙", "精密联防"),
+                ("精密联防",),
             ),
             (
                 "citadel",
                 ("内环机枪", "四隅狙击", "四门火炮"),
                 ("四面均衡", "路障导流"),
-                ("四面均衡", "精密联防"),
+                ("四面均衡",),
             ),
         ]
         for map_key, mono_names, mainstream_names, precision_names in cases:
