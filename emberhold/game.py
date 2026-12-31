@@ -41,13 +41,16 @@ from .art import (
     dot,
     emblem,
     enemy,
+    eval_path_pos,
     gate_direction,
     gem,
     glow,
     grid_metrics,
     heat_tile,
+    intent_chevrons,
     jammed_badge,
     label,
+    layout_horde_frame,
     ln,
     pending_badge,
     poly,
@@ -79,6 +82,7 @@ from .config import (
     dist,
     get_difficulty_profile,
     get_map_spec,
+    normalize_order,
     validate_difficulty,
 )
 from .defense_review import plan_wave
@@ -106,7 +110,7 @@ from .ui_skin import (
     ease_out_cubic,
     wrap_text,
 )
-from .vfx import CombatVFX
+from .vfx import CombatVFX, compute_detour_steps
 
 _DIFF_ACCENT_COLORS: dict[str, str] = {
     "teal": TEAL,
@@ -126,15 +130,15 @@ _TOWER_CHIPS: tuple[str, ...] = (
     "",
 )
 _TOWER_ROLES: tuple[str, ...] = (
-    f"克制：斥候、幽影（高频锁影 +{MG_SHADOW_BONUS} 伤）",
-    f"克制：重甲（无视护甲，额外 +{SNIPER_HEAVY_BONUS} 伤）",
-    f"克制：集群敌军（{MORTAR_SPLASH_RADIUS} 格大范围溅射）",
-    "用途：导流拉长敌军受击路程",
+    f"克制：斥候、幽影（锁影 +{MG_SHADOW_BONUS} 伤）",
+    f"克制：重甲（优先重甲，破甲 +{SNIPER_HEAVY_BONUS}）",
+    f"克制：集群敌军（{MORTAR_SPLASH_RADIUS}格范围溅射）",
+    "用途：导流聚怪，拉长受击路程",
 )
 _ENEMY_ROLES: tuple[str, ...] = (
-    "每拍 1 格 · 廉价集群冲锋",
+    "每拍 1 格 · 脆皮潮水集群",
     f"偶数拍 1 格 · {HEAVY_ARMOR} 护甲（狙击破甲克制）",
-    f"每拍 2 格 · W3 解锁 · 穿路障 · 闪避 {round(SHADOW_MORTAR_RESIST * 100)}% 迫击炮",
+    f"每拍 2 格 · 穿障 · 闪避 {round(SHADOW_MORTAR_RESIST * 100)}% 迫击炮",
 )
 
 
@@ -194,6 +198,7 @@ class Game:
         self.audio = SoundBank(muted=effective_muted, volume=self.settings.volume)
         self.audio.set_volume(self.settings.volume)
         self._last_sound_tick: int | None = None
+        self._detour_steps: dict[int, int] = {}
         self._saves_folder: Path | None = saves_folder
         self._blueprints_folder: Path | None = blueprints_folder
         self._on_settings_change: Callable[[UserSettings], None] | None = None
@@ -316,9 +321,14 @@ class Game:
         self._pulses: list[list] = []
         self._shake_t: float = 0.0
         self._anim_phase: float = 0.0
+        self._dust_timer: float = 0.0
         self.vfx = CombatVFX()
         self.timeline_rect = None
         self._last_sound_tick = None
+        self._detour_steps = {}
+        self._play_field: Field | None = None
+        self._wave_smart_tags: tuple[str, ...] = ()
+        self._weak_gate_name: str | None = None
 
     def _hover_build_error(self, p, k: int) -> str:
         """按当前棋盘、金币与悬停格缓存 build_error，确保任意态势模式下都所见即所得。"""
@@ -585,6 +595,62 @@ class Game:
             except OSError:
                 self.failed = True
 
+    def _prepare_play_context(self) -> None:
+        """为当前战斗回放缓存风险场、绕路拐点与实况战术标签（纯视觉，不改规则）。"""
+        if not self.history:
+            self._play_field = None
+            self._detour_steps = {}
+            self._wave_smart_tags = ()
+            self._weak_gate_name = None
+            return
+        b = self.battle
+        mod = get_modifier(b.modifier)
+        field = Field(b.board, terrain=self.terrain, modifier=mod)
+        self._play_field = field
+        self._detour_steps = compute_detour_steps(b.decision.team, b.board, self.terrain, mod)
+
+        team = b.decision.team
+        tags = list(tactics_tags(team, self.spec))
+        weak_gate_name: str | None = None
+        if team:
+            gate_exps: dict[tuple[int, int], float] = {}
+            for g in self.spec.gates:
+                rt = field.find_route(g, 1.0)
+                if rt:
+                    gate_exps[g] = sum(field.risk.get(c, 0.0) for c in rt)
+            used_gates = {
+                order.path[0] for raw in team for order in (normalize_order(raw),) if order.path
+            }
+            if gate_exps and used_gates:
+                max_exp = max(gate_exps.values())
+                chosen_exps = [gate_exps.get(g, 0.0) for g in used_gates]
+                if max_exp - max(chosen_exps) >= 0.8:
+                    best_g = min(used_gates, key=lambda g: gate_exps.get(g, 0.0))
+                    if best_g in self.spec.gates:
+                        weak_gate_name = self.spec.gate_names[self.spec.gates.index(best_g)]
+                    weak_tag = f"绕{weak_gate_name}弱口" if weak_gate_name else "绕弱口"
+                    if weak_tag not in tags:
+                        tags.insert(0, weak_tag)
+            if self._detour_steps and "主动绕火" not in tags:
+                tags.append("主动绕火")
+            has_phase = any(
+                order.kind == 2 and any(b.board.get(c) == 3 for c in order.path)
+                for raw in team
+                for order in (normalize_order(raw),)
+            )
+            if has_phase and "穿障奇袭" not in tags:
+                tags.append("穿障奇袭")
+            if not tags:
+                has_heavy = any(normalize_order(raw).kind == 1 for raw in team)
+                tags.append("重甲突进" if has_heavy else "正面强攻")
+
+        deduped: list[str] = []
+        for tag in tags:
+            if tag not in deduped:
+                deduped.append(tag)
+        self._weak_gate_name = weak_gate_name
+        self._wave_smart_tags = tuple(deduped[:4])
+
     def start_play(self):
         """重置播放指针与战场特效。正式战斗与历史回放共用这个入口。"""
         self.frame = 0.0
@@ -592,6 +658,8 @@ class Game:
         self.mode = "play"
         self.alternate = False
         self._last_sound_tick = None
+        self._dust_timer = 0.0
+        self._prepare_play_context()
         self.vfx.reset()
         self.audio.reset_playback()
 
@@ -599,7 +667,23 @@ class Game:
         """按当前逻辑拍的新增事件播放开火/命中/击杀/突破音效，并驱动战场视觉冲击特效。"""
         frame = self.battle.result.frames[tick]
         board = self.battle.board
-        self.vfx.on_tick(frame, board, self.battle.decision.team, self.metrics, self.spec.core)
+        total_frames = len(self.battle.result.frames)
+        self.vfx.on_tick(
+            frame,
+            board,
+            self.battle.decision.team,
+            self.metrics,
+            self.spec.core,
+            detour_steps=self._detour_steps,
+            is_final_wave_tick=(tick == total_frames - 1),
+            wave_survived=(self.battle.hp - self.battle.result.damage > 0),
+            tick=tick,
+            field=self._play_field,
+            gates=self.spec.gates,
+            gate_names=self.spec.gate_names,
+            difficulty=self.battle.difficulty,
+            ai_mode=self.battle.ai_mode,
+        )
         if frame.events:
             self.audio.play("leak", tick=tick)
             self._shake_t = 0.22
@@ -691,6 +775,41 @@ class Game:
                 if cur_tick != self._last_sound_tick:
                     self._last_sound_tick = cur_tick
                     self._play_tick_sounds(cur_tick)
+                self._emit_march_dust(step_dt)
+
+    def _emit_march_dust(self, step_dt: float) -> None:
+        """冲锋行军扬尘：按时间节流为正在高速推进的敌群脚下生成轻量地尘。"""
+        emit_fn = getattr(self.vfx, "emit_march_dust", None)
+        if not callable(emit_fn):
+            return
+        self._dust_timer += step_dt * max(0.5, min(2.0, self.speed))
+        if self._dust_timer < 0.11:
+            return
+        self._dust_timer = 0.0
+        frames = self.battle.result.frames
+        if not frames:
+            return
+        t = max(0, min(int(self.frame), len(frames) - 1))
+        f = max(0.0, min(0.999, self.frame - t))
+        frame = frames[t]
+        before_steps = frame.before_steps or {}
+        clusters: dict[tuple[int, int], list[tuple[int, tuple[tuple[int, int], ...], float]]] = {}
+        for uid, k, p, _ in frame.before:
+            if uid in frame.waiting or uid not in frame.after:
+                continue
+            path = self.battle.decision.team[uid][1]
+            idx = before_steps.get(uid, path.index(p))
+            end = len(path) - 1 - frame.after[uid][2]
+            if end <= idx:
+                continue
+            clusters.setdefault(p, []).append((k, path, idx + (end - idx) * f))
+        m = self.metrics
+        ranked = sorted(clusters.values(), key=len, reverse=True)[:3]
+        for members in ranked:
+            _, path, step_f = members[0]
+            px, py, tx, ty = eval_path_pos(path, step_f, m)
+            density = 3 if len(members) >= 8 else (2 if len(members) >= 4 else 1)
+            emit_fn(px - tx * 6.0 * m.scale, py + 8.0 * m.scale, scale=m.scale, density=density)
 
     def _apply_settings(self, new_settings: UserSettings) -> None:
         """同步用户设置到当前音频、倍速与态势叠加，并通知外层持久化回调。"""
@@ -1917,8 +2036,10 @@ class Game:
                     tip += f"    实战命中 {len(shots)} 次    击杀 {sum(q[-1] for q in shots)}"
                 elif k != 3:
                     tip += f"    射程 {eff_r}    伤害 {hit}    每 {eff_delay} 拍开火"
-                    if k == 1:
-                        tip += f"    破甲（对重甲额外 +{SNIPER_HEAVY_BONUS}）"
+                    if k == 0:
+                        tip += f"    锁影 +{MG_SHADOW_BONUS}"
+                    elif k == 1:
+                        tip += f"    破甲（优先重甲 +{SNIPER_HEAVY_BONUS}）"
                     elif k == 2:
                         tip += (
                             f"    {MORTAR_SPLASH_RADIUS}格{round(MORTAR_SPLASH_RATIO * 100)}%溅射"
@@ -2151,7 +2272,22 @@ class Game:
 
         for gate in pending_gates:
             gx, gy = center(gate, m)
-            pending_badge(s, gx, gy, scale=scale)
+            pending_delays = [
+                order.delay - t
+                for raw in b.decision.team
+                for order in (normalize_order(raw),)
+                if order.path and order.path[0] == gate and order.delay > t
+            ]
+            ticks_left = min(pending_delays) if pending_delays else None
+            pending_badge(
+                s,
+                gx,
+                gy,
+                scale=scale,
+                phase=self._anim_phase,
+                ticks_left=ticks_left,
+                count=len(pending_delays),
+            )
 
         # 多名敌军可能经过相同路段，用身后的渐短线段指示前进方向。
         for i, k, p, _ in before:
@@ -2167,6 +2303,47 @@ class Game:
                     ((a + u) // 2 + (u - a) // 4, (c + v) // 2 + (v - c) // 4),
                     max(1, round((5 - n) * scale)),
                 )
+
+        # Into the Breach 风格前瞻战术箭头：预告绕火、穿障、集结冲锋与压核敌军的下 2 步走向
+        intent_candidates: list[tuple[int, tuple[tuple[int, int], ...], str, bool]] = []
+        seen_intent: set[tuple[tuple[int, int], ...]] = set()
+        for i, k, p, _ in before:
+            path = b.decision.team[i][1]
+            j = before_steps.get(i, path.index(p))
+            if j + 1 >= len(path):
+                continue
+            seg = path[j : min(len(path), j + 3)]
+            if len(seg) < 2:
+                continue
+            left_steps = len(path) - 1 - j
+            det_step = self._detour_steps.get(i)
+            if k == 2 and any(b.board.get(cell_n) == 3 for cell_n in seg[1:]):
+                intent_candidates.append((0, seg, VIOLET, True))
+            elif det_step is not None and det_step - 1 <= j <= det_step + 2:
+                intent_candidates.append((1, seg, CYAN, True))
+            elif left_steps <= 4:
+                intent_candidates.append((2, seg, RED if left_steps <= 2 else ORANGE, True))
+            elif i in waiting_ids:
+                intent_candidates.append((3, seg, GOLD, True))
+            elif k == 2 or (self._weak_gate_name and j <= 2):
+                intent_candidates.append((4, seg, VIOLET if k == 2 else CYAN, False))
+        intent_candidates.sort(key=lambda item: item[0])
+        drawn_intents = 0
+        for _, seg, col, glow_flag in intent_candidates:
+            if drawn_intents >= 5:
+                break
+            if seg in seen_intent:
+                continue
+            seen_intent.add(seg)
+            intent_chevrons(
+                s,
+                [center(cell_c, m) for cell_c in seg],
+                col,
+                phase=self._anim_phase,
+                scale=scale,
+                accent_glow=glow_flag,
+            )
+            drawn_intents += 1
         positions = {i: center(p, m) for i, k, p, hp in before}
         self.vfx.draw_under_units(s)
         hit_ids_now = {i for _, i, _, _ in shots}
@@ -2191,116 +2368,131 @@ class Game:
                         (x + math.cos(n) * f * 35 * scale, y + math.sin(n) * f * 35 * scale),
                         2,
                     )
-        # 前 24% 时间表现塔开火，其余时间沿显式步数插值，支持原地集结等待且无 path.index 偏差。
-        stacks: dict[tuple[int, int], list[tuple[int, int, int, bool]]] = {}
-        for i, k, p, hp in before:
-            if f > 0.24:
-                if i not in after and not any(j == i for j, v in events):
-                    continue
-                path = b.decision.team[i][1]
-                idx = before_steps.get(i, path.index(p))
-                end = len(path) - 1 - (after[i][2] if i in after else 0)
-                m_idx = idx + (end - idx) * min(1, (f - 0.24) / 0.67)
-                j = min(int(m_idx), end)
-                x, y = center(path[j], m)
-                if j < end:
-                    u, v = center(path[j + 1], m)
-                    x += (u - x) * (m_idx - j)
-                    y += (v - y) * (m_idx - j)
-                if i in after:
-                    hp = after[i][1]
-            else:
-                x, y = center(p, m)
-            stacks.setdefault((round(x), round(y)), []).append((i, k, hp, i in waiting_ids))
-
-        # 同格有多名单位时在格内做轻量视觉散开；超过 4 名时用角标显示总人数。
+        # 全拍丝滑连续冲锋 + 保卫萝卜式路径纵队拉丝排布 + 重甲领衔蜂群 + 2.5D 脚底 Y 排序
         enemy_r = max(11, round(17 * scale))
-        bar_w = max(20, round(28 * scale))
-        bar_y_off = max(13, round(18 * scale))
-        badge_x = max(8, round(12 * scale))
-        badge_y = max(6, round(8 * scale))
-        badge_r = max(7, round(9 * scale))
-        spread = max(4, round(6 * scale))
-        spread_offsets = {
-            2: ((-spread, -spread // 2), (spread, spread // 2)),
-            3: ((0, -spread), (-spread, spread // 2), (spread, spread // 2)),
-            4: ((-spread, -spread), (spread, -spread), (-spread, spread), (spread, spread)),
-        }
-        for (x, y), units in stacks.items():
-            any_waiting = any(w_flag for _, _, _, w_flag in units)
-            if any_waiting:
-                rally_ring(s, x, y, f, scale=scale)
-            if len(units) in spread_offsets:
-                sub_r = max(9, round(enemy_r * 0.78))
-                sub_bar_w = max(14, round(bar_w * 0.72))
-                sub_bar_y = max(10, round(bar_y_off * 0.76))
-                for (dx, dy), (uid, k, hp, _) in zip(spread_offsets[len(units)], units):
-                    ux, uy = x + dx, y + dy
-                    if self.settings.high_contrast:
-                        dot(s, "#ffffff", (ux, uy), sub_r + 1, 2)
-                    hf = self.vfx.unit_flash_strength(uid)
-                    if hf <= 0.0 and uid in hit_ids_now and f < 0.28:
-                        hf = max(0.0, 1.0 - f / 0.28)
-                    enemy(s, ux, uy, k, sub_r, hit_flash=hf, phase=self._anim_phase)
-                    ratio = min(1.0, max(0.0, hp / mod.unit_health(k)))
-                    rect(s, "#0a121b", (ux - sub_bar_w // 2, uy - sub_bar_y, sub_bar_w, 3), 1)
-                    rect(
-                        s,
-                        ENEMY[k],
-                        (
-                            ux - sub_bar_w // 2,
-                            uy - sub_bar_y,
-                            max(1, int(sub_bar_w * ratio)),
-                            3,
-                        ),
-                        1,
-                    )
-                continue
-            uid_m, k, hp, _ = min(units, key=lambda u: u[2])
+        horde_sprites, horde_overflows, waiting_centers = layout_horde_frame(
+            before,
+            after,
+            events,
+            waiting_ids,
+            before_steps,
+            b.decision.team,
+            m,
+            t,
+            f,
+            self._anim_phase,
+            mod.unit_health,
+            base_enemy_r=enemy_r,
+        )
+        for wx, wy in waiting_centers:
+            rally_ring(s, wx, wy, f, scale=scale, elite=True)
+
+        hit_offset_fn = getattr(self.vfx, "unit_hit_offset", None)
+        live_positions: dict[int, tuple[int, int]] = {}
+        for sp in horde_sprites:
+            hx, hy = hit_offset_fn(sp.uid) if callable(hit_offset_fn) else (0, 0)
+            rx = round(sp.x + hx)
+            ry = round(sp.y + hy)
+            live_positions[sp.uid] = (rx, ry - round(sp.hop))
             if self.settings.high_contrast:
-                dot(s, "#ffffff", (x, y), enemy_r + 1, 2)
-            hf = max((self.vfx.unit_flash_strength(u[0]) for u in units), default=0.0)
-            if hf <= 0.0 and any(u[0] in hit_ids_now for u in units) and f < 0.28:
+                dot(s, "#ffffff", (rx, ry - round(sp.hop)), sp.radius + 1, 2)
+            hf = self.vfx.unit_flash_strength(sp.uid)
+            if hf <= 0.0 and sp.uid in hit_ids_now and f < 0.28:
                 hf = max(0.0, 1.0 - f / 0.28)
-            enemy(s, x, y, k, enemy_r, hit_flash=hf, phase=self._anim_phase)
-            if len(units) > 1:
-                dot(s, "#111b29", (x + badge_x, y + badge_y), badge_r)
-                txt(
-                    s,
-                    len(units),
-                    x + badge_x,
-                    y + badge_y,
-                    max(10, round(12 * scale)),
-                    INK,
-                    True,
-                    "center",
-                )
-            ratio = min(1.0, max(0.0, hp / mod.unit_health(k)))
-            rect(s, "#0a121b", (x - bar_w // 2, y - bar_y_off, bar_w, 4), 1)
-            rect(
+            enemy(
                 s,
-                ENEMY[k],
-                (x - bar_w // 2, y - bar_y_off, max(1, int(bar_w * ratio)), 4),
-                1,
+                rx,
+                ry,
+                sp.kind,
+                sp.radius,
+                hit_flash=hf,
+                phase=self._anim_phase,
+                hop=sp.hop,
+                facing=sp.facing,
+                ground_shadow=True,
             )
+            if sp.show_bar:
+                ratio = min(1.0, max(0.0, sp.hp / mod.unit_health(sp.kind)))
+                by = ry - round(sp.hop) - sp.bar_y_off
+                bar_h = 4 if sp.kind == 1 else 3
+                rect(s, "#0a121b", (rx - sp.bar_w // 2, by, sp.bar_w, bar_h), 1)
+                rect(
+                    s,
+                    ENEMY[sp.kind],
+                    (rx - sp.bar_w // 2, by, max(1, int(sp.bar_w * ratio)), bar_h),
+                    1,
+                )
+
+        for ov in horde_overflows:
+            ov_txt = f"×{ov.count}"
+            ov_sz = max(10, round(11 * scale))
+            ov_w = label(ov_txt, ov_sz, INK, True).get_width() + 10
+            ov_h = max(15, round(17 * scale))
+            ov_r = pg.Rect(ov.x - ov_w // 2, ov.y - ov_h // 2, ov_w, ov_h)
+            rect(s, "#0e1724", ov_r, 6)
+            rect(s, ENEMY[ov.kind], ov_r, 6, 1)
+            txt(s, ov_txt, *ov_r.center, ov_sz, INK, True, "center")
+
         self.vfx.draw_over_units(s)
         if self.settings.show_damage_numbers and f < 0.72:
-            hit_counts: dict[int, int] = {}
+            hit_counts: dict[tuple[int, int], int] = {}
+            fan_x = (0, -16, 16, -26, 26)
             dmg_size = max(12, round(14 * scale))
             for _, i, hit, dead in shots:
-                x, y = positions[i]
-                idx = hit_counts.get(i, 0)
-                hit_counts[i] = idx + 1
-                rise = round((25 + 22 * f + idx * 15) * scale)
+                x, y = live_positions.get(i, positions[i])
+                cell_key = (round(x), round(y))
+                idx = hit_counts.get(cell_key, 0)
+                hit_counts[cell_key] = idx + 1
+                off_x = round(fan_x[idx % len(fan_x)] * scale)
+                rise = round((25 + 22 * f + (idx // 2) * 14) * scale)
+                dx_pos = x + off_x
                 dy = max(m.y + 8, y - rise)
                 sz = dmg_size + (2 if dead else 0)
-                txt(s, f"-{hit}", x + 1, dy + 1, sz, "#091018", True, "center")
-                txt(s, f"-{hit}", x, dy, sz, GOLD if dead else INK, True, "center")
+                txt(s, f"-{hit}", dx_pos + 1, dy + 1, sz, "#091018", True, "center")
+                txt(s, f"-{hit}", dx_pos, dy, sz, GOLD if dead else INK, True, "center")
         if events and f > 0.74:
             x, y = center(self.spec.core, m)
             glow(s, x, y, max(36, round(54 * scale)), RED, 220)
             if not self.vfx.popups:
                 txt(s, "-" + str(sum(v for _, v in events)), x - 5, y - 30, 21, RED, True, "right")
+        # 全程常驻棋盘顶边战术胶囊：Citadel 等含北门地图靠左上空位避让北门图标
+        intent_tags = self._wave_smart_tags or tuple(tactics_tags(b.decision.team, self.spec))
+        if intent_tags:
+            alpha = 232 if self.frame < 8.0 else 192
+            msg = "AI 战术：" + " · ".join(intent_tags)
+            tw = label(msg, 12, GOLD, True).get_width()
+            north_gates = [g for g in self.spec.gates if g[1] == 0]
+            if north_gates:
+                pill_x = m.x + 8
+                north_left = min(center(g, m)[0] for g in north_gates) - m.half - 8
+                max_pill_w = max(180, min(610, north_left - pill_x))
+                pill_w = min(max_pill_w, tw + 26)
+            else:
+                pill_w = min(610, tw + 30)
+                pill_x = m.x + (m.cell * self.spec.size - pill_w) // 2
+            pill_h = 26
+            pill_y = 164 if self._banner is not None else max(112, m.y + 6)
+            pill = pg.Surface((pill_w, pill_h), pg.SRCALPHA)
+            pg.draw.rect(pill, (12, 22, 34, alpha), (0, 0, pill_w, pill_h), border_radius=13)
+            pg.draw.rect(
+                pill,
+                (*pg.Color(CYAN)[:3], alpha),
+                (0, 0, pill_w, pill_h),
+                1,
+                border_radius=13,
+            )
+            s.blit(pill, (pill_x, pill_y))
+            txt(
+                s,
+                msg,
+                pill_x + pill_w // 2,
+                pill_y + pill_h // 2,
+                12,
+                GOLD,
+                True,
+                "center",
+                pill_w - 18,
+            )
 
     def prep_panel(self):
         """PvZ 风格种子卡布防栏 + 紧凑图标工具条 + 极简敌情卡片。"""
@@ -2413,12 +2605,12 @@ class Game:
                 stat_line = f"射程 {eff_r} · 伤 {hit} · 每{delay}拍 ({dps_str}/拍)"
                 lines_list = [stat_line]
                 if k == 0:
-                    lines_list.append(f"特性：对幽影锁影额外 +{MG_SHADOW_BONUS} 伤")
+                    lines_list.append(f"特性：高频锁影，对幽影 +{MG_SHADOW_BONUS} 伤")
                 elif k == 1:
-                    lines_list.append(f"特性：无视护甲，对重甲 +{SNIPER_HEAVY_BONUS} 伤")
+                    lines_list.append(f"特性：优先重甲，破甲 +{SNIPER_HEAVY_BONUS} 伤")
                 elif k == 2:
                     lines_list.append(
-                        f"特性：{MORTAR_SPLASH_RADIUS}格 {round(MORTAR_SPLASH_RATIO * 100)}% 溅射伤害"
+                        f"特性：{MORTAR_SPLASH_RADIUS}格 {round(MORTAR_SPLASH_RATIO * 100)}% 范围轰炸"
                     )
                 lines_list.append(_TOWER_ROLES[k])
                 lines_list.append("规则：攻击塔 8 邻禁贴，不可封路")
@@ -2717,8 +2909,75 @@ class Game:
                     else "敌军行进中…"
                 )
             )
-            for j, line in enumerate(text[:4] or [idle_msg]):
-                txt(s, line, 766, 382 + 26 * j, 14, MUTED if not text else INK, maxw=388)
+            # AI 战术实况微卡片（实时播报智能体绕火/集结/错峰/穿障/护航/压核动态）
+            tac_card = pg.Rect(764, 368, 392, 68)
+            draw_panel(s, tac_card, style="card", border_color="#29485c", radius=9)
+            rect(s, CYAN, (tac_card.x + 2, tac_card.y + 8, 3, tac_card.height - 16), 2)
+            dot(s, CYAN, (tac_card.x + 16, tac_card.y + 14), 3)
+            txt(s, "AI 战术实况", tac_card.x + 25, tac_card.y + 14, 12, CYAN, True)
+            feed_items = tuple(getattr(self.vfx, "tactical_feed", ()))[-2:]
+            header_tag = (
+                self._wave_smart_tags[0]
+                if self._wave_smart_tags
+                else ("实时追踪" if not feed_items else f"第 {feed_items[-1][0]} 拍")
+            )
+            txt(
+                s,
+                header_tag,
+                tac_card.right - 12,
+                tac_card.y + 14,
+                11,
+                GOLD,
+                True,
+                "right",
+                148,
+            )
+            if feed_items:
+                for idx_f, (ev_tick, ev_msg, ev_col) in enumerate(feed_items):
+                    ry = tac_card.y + 34 + idx_f * 21
+                    chip_r = pg.Rect(tac_card.x + 12, ry - 8, 38, 16)
+                    rect(s, "#101b27", chip_r, 4)
+                    rect(s, EDGE, chip_r, 4, 1)
+                    txt(s, f"T{ev_tick}", *chip_r.center, 10, MUTED, True, "center")
+                    txt(
+                        s,
+                        ev_msg,
+                        tac_card.x + 56,
+                        ry,
+                        12,
+                        ev_col or INK,
+                        idx_f == len(feed_items) - 1,
+                        "left",
+                        tac_card.width - 66,
+                    )
+            else:
+                summary_line = (
+                    " · ".join(self._wave_smart_tags) if self._wave_smart_tags else "常规编队推进"
+                )
+                txt(
+                    s,
+                    summary_line,
+                    tac_card.x + 14,
+                    tac_card.y + 35,
+                    12,
+                    GOLD,
+                    True,
+                    "left",
+                    tac_card.width - 26,
+                )
+                txt(
+                    s,
+                    idle_msg,
+                    tac_card.x + 14,
+                    tac_card.y + 55,
+                    12,
+                    MUTED,
+                    False,
+                    "left",
+                    tac_card.width - 26,
+                )
+            for j, line in enumerate(text[:2] or [idle_msg]):
+                txt(s, line, 766, 452 + 22 * j, 13, MUTED if not text else INK, maxw=388)
             # 本波战况摘要卡（填充下栏留白，直观呈现剩余敌军与进度）
             total_units = len(d.team)
             kills_so_far = sum(1 for fr in frames[: tick + 1] for _, _, _, dead in fr.shots if dead)
@@ -3471,9 +3730,9 @@ class Game:
                 txt(
                     s,
                     [
-                        "每拍 1 格",
+                        "每拍 1 格 · 集群潮水",
                         f"偶数拍 1 格 · {HEAVY_ARMOR} 护甲",
-                        "每拍 2 格 · W3 解锁 · 穿路障",
+                        f"每拍 2 格 · W3 · 穿障 · 闪炮{round(SHADOW_MORTAR_RESIST * 100)}%",
                     ][j],
                     934,
                     y,
@@ -3481,7 +3740,7 @@ class Game:
                     MUTED,
                     False,
                     "right",
-                    320,
+                    340,
                 )
             txt(
                 s,
@@ -3543,7 +3802,15 @@ class Game:
             "可贴塔导流 · 幽影可穿行"
             if kind == 3
             else f"射程 {eff_r} · 伤 {hit} · 每{delay}拍"
-            + (" · 破甲" if kind == 1 else (" · 溅射" if kind == 2 else ""))
+            + (
+                f" · 锁影+{MG_SHADOW_BONUS}"
+                if kind == 0
+                else (
+                    f" · 破甲+{SNIPER_HEAVY_BONUS}"
+                    if kind == 1
+                    else f" · {MORTAR_SPLASH_RADIUS}格溅射"
+                )
+            )
         )
         txt(s, stat_line, box.x + 12, box.y + 54, 12, INK, False, "left", pw - 24)
         self.btn(
