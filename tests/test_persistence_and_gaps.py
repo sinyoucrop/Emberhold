@@ -59,7 +59,7 @@ class SettingsTests(unittest.TestCase):
     def test_userdata_folder_does_not_create_dir(self):
         path = userdata_folder()
         self.assertEqual(path.name, "userdata")
-        self.assertEqual(saves_folder(), path / "saves")
+        self.assertEqual(saves_folder(), path / "saves" / "v2")
 
     def test_roundtrip_and_clamping(self):
         with tempfile.TemporaryDirectory() as tmp:

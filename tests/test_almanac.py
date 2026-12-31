@@ -65,13 +65,13 @@ class AlmanacTests(unittest.TestCase):
         for stale_pat in (
             r"割草",
             r"潮水",
-            r"65%",
+            r"75%",
             r"半径 ?2",
             r"(?<!\d)56(?!\d)",
             r"(?<!\d)84(?!\d)",
             r"(?<!\d)96(?!\d)",
             r"(?<!\d)10 ?血",
-            r"(?<!\d)14 ?血",
+            r"(?<!\d)12 ?血",
         ):
             self.assertIsNone(re.search(stale_pat, joined), f"图鉴残留过时文案: {stale_pat!r}")
         for idx, tower in enumerate(TOWERS):

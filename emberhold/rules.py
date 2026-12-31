@@ -6,6 +6,7 @@ from .config import (
     TOWERS,
     Board,
     Cell,
+    FireGate,
     Team,
     dist,
     normalize_order,
@@ -98,6 +99,20 @@ def price(team: Team, modifier: WaveModifier = NONE_MODIFIER) -> int:
     return sum(modifier.unit_cost(normalize_order(item).kind) for item in team)
 
 
+def inventory(wave: int, budget: int, modifier: WaveModifier) -> tuple[int, int, int]:
+    """按零基波次与词条后的预算计算三类上限。库存独立于塔位，不结转。"""
+    scout, heavy, shadow = (modifier.unit_cost(i) for i in range(3))
+
+    def quota(cost: int, percent: int) -> int:
+        return min(budget // cost, (percent * budget + cost * 100 - 1) // (cost * 100))
+
+    return (
+        quota(scout, 75 if wave < 2 else 55),
+        quota(heavy, 60),
+        max(1, 35 * budget // (shadow * 100)) if wave >= 2 and budget >= shadow else 0,
+    )
+
+
 def validate(
     board: Board,
     w: int,
@@ -115,11 +130,43 @@ def validate(
         raise ValueError("波次无效或编队为空")
     ground_cells = terrain.ground - set(board)
     shadow_cells = terrain.ground - {cell for cell, kind in board.items() if kind != 3}
+    counts = [0, 0, 0]
     for raw in team:
         order = normalize_order(raw)
-        k, path, delay, rally = order
+        k, path, delay, rally, gate = order
         if type(k) is not int or k not in range(2 + (w >= 2)):
             raise ValueError("兵种未解锁或编号无效")
+        counts[k] += 1
+        if gate != ():
+            if not isinstance(gate, FireGate) or any(
+                type(v) is not int
+                for v in (gate.step, gate.window, gate.timeout, gate.lead, gate.reserve)
+            ):
+                raise ValueError("条件指令参数类型无效")
+            if (
+                rally
+                or not 0 <= gate.step < len(path) - 1
+                or not isinstance(gate.towers, tuple)
+                or any(
+                    not isinstance(pos, tuple)
+                    or len(pos) != 2
+                    or any(type(n) is not int for n in pos)
+                    for pos in gate.towers
+                )
+                or not 1 <= len(set(gate.towers)) == len(gate.towers) <= 2
+                or any(board.get(pos) not in (0, 1, 2) for pos in gate.towers)
+                or not 1 <= gate.window <= 6
+                or not 1 <= gate.timeout <= 6
+                or not 0 <= gate.lead < len(team)
+                or normalize_order(team[gate.lead]).gate
+                or not -1 <= gate.reserve < len(team)
+                or gate.reserve == gate.lead
+            ):
+                raise ValueError("条件指令无效")
+            if gate.reserve >= 0:
+                reserve = normalize_order(team[gate.reserve]).gate
+                if not isinstance(reserve, FireGate) or reserve._replace(step=gate.step) != gate:
+                    raise ValueError("预备兵未归入同一分队")
         if type(delay) is not int or not 0 <= delay <= MAX_SPAWN_DELAY:
             raise ValueError(f"出生延迟超出范围 [0, {MAX_SPAWN_DELAY}]: {delay!r}")
         if type(rally) is not int or not 0 <= rally <= MAX_RALLY_GROUPS:
@@ -132,5 +179,8 @@ def validate(
             raise ValueError("路线绕圈或穿过障碍物")
         if any(dist(a, b) != 1 for a, b in zip(path, path[1:])):
             raise ValueError("路线存在跳格或斜走")
-    if price(team, modifier) > modifier.effective_budget(w, spec.budget):
+    budget = modifier.effective_budget(w, spec.budget)
+    if any(n > cap for n, cap in zip(counts, inventory(w, budget, modifier))):
+        raise ValueError("编队超出兵种库存")
+    if price(team, modifier) > budget:
         raise ValueError("编队超出预算")

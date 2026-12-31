@@ -36,7 +36,7 @@ class DefenseMemoryTests(unittest.TestCase):
         for cache in (font, label):
             cache.cache_clear()
             self.addCleanup(cache.cache_clear)
-        g = Game(seed=1003)
+        g = Game(seed=1018)
         g.tool = 1
         g.edit((4, 12))
         g.edit((11, 6))
@@ -54,7 +54,7 @@ class DefenseMemoryTests(unittest.TestCase):
             d = g.history[-1].decision
             self.assertEqual((d.team, d.rival), (single.rival, single.team))
             self.assertEqual(
-                (gates(d.team), d.count, d.forecast, g.hp), ("中门", single.count, 12, 8)
+                (gates(d.team), d.count, d.forecast, g.hp), ("中门", single.count, 13, 3)
             )
             g.report(1)
             g.action("retry")
@@ -67,10 +67,10 @@ class DefenseMemoryTests(unittest.TestCase):
         mods = roll_modifiers(1091)
         spec = [(1, 11, 6), (1, 11, 10), (0, 14, 6), (0, 14, 10), (2, 9, 8)]
         history = run_match(spec, terrain=terrain, seed=1091, modifiers=mods)
-        chosen = history[2]
-        raw = plan(chosen.board, 2, chosen.hp, terrain=terrain, modifier=mods[2], seed=1091)
-        # 零伤协同方案（南门集结）不得被 prefer_less_covered 反向退换为无战术备选（中门）。
+        chosen = history[4]
+        raw = plan(chosen.board, 4, chosen.hp, terrain=terrain, modifier=mods[4], seed=1091)
+        # 零伤协同方案（北门集结）不得被 prefer_less_covered 反向退换为无战术备选（中门）。
         self.assertEqual(chosen.decision.team, raw.team)
-        self.assertEqual(gates(chosen.decision.team), "南门")
+        self.assertEqual(gates(chosen.decision.team), "北门")
         self.assertEqual(gates(chosen.decision.rival), "中门")
         self.assertEqual([b.result.damage for b in history], [0, 0, 0, 0, 0, 0])

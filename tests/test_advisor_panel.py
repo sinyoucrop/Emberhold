@@ -213,7 +213,7 @@ class GamePanelTests(unittest.TestCase):
         self.assertEqual(g.mode, "report")
 
     def test_review_does_not_settle_twice_or_modify_history(self):
-        self.game = DesktopGame(seed=1)
+        self.game = DesktopGame(seed=42)
         g = self.game
         self.ready()
         self.press("buy")

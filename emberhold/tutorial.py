@@ -60,7 +60,7 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
         index=3,
         badge="4/6",
         title="补第 2 座塔封南门",
-        line1="在南侧高亮格补狙击塔形成交叉火力（攻击塔8邻禁贴，路障可贴）。",
+        line1="在南侧高亮格补迫击炮。狙击塔打重甲，炮弹溅射清理密集斥候。",
         line2="",
         icon="tutorial",
         accent=GOLD,
@@ -86,10 +86,9 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
 )
 
 # 经 Field/plan 实测验证：灰壁关隘经典图 (13, 6) 放第 1 座狙击塔后最弱缺口立刻移向南门；
-# 补放 (13, 10) 第 2 座狙击塔（共 2×TOWERS[1].cost=100 金，余 44 金；START=144）
-# 在 novice 与 standard（及 hard/extreme）难度下第 1 波与第 2 波均为 0 损血守城。
+# 补放 (14, 10) 迫击炮，标准档首波无损。
 DEFAULT_TARGET_CELL: Cell = (13, 6)
-SECOND_TARGET_CELL: Cell = (13, 10)
+SECOND_TARGET_CELL: Cell = (14, 10)
 TUTORIAL_BANNER_RECT = pg.Rect(24, 748, 644, 56)
 
 
@@ -97,7 +96,7 @@ class TutorialGuide:
     """运行在经典灰壁关隘第 1 波之上的 6 步“包教包会过第 1 波”交互引导。
 
     设计原则：
-    - 先开「热力+路」告别盲摆，再分两步放狙击塔亲眼看缺口转移并 0 伤拿下第 1 波。
+    - 先开「热力+路」告别盲摆，再分两步放狙击塔和迫击炮亲眼看缺口转移并 0 伤拿下第 1 波。
     - 零遮挡布局：56px 紧凑条停靠在棋盘底缘外 (y=748..804)，完全不遮挡 16×16 任意棋格。
     - 绝不死锁：每一步均支持「跳过」/ Esc 退出，且点击条内绝不穿透误建底图。
     """
@@ -174,11 +173,11 @@ class TutorialGuide:
         if self.step == 5 and alternate:
             self.compared = True
 
-        # 仅在首次进入建塔步骤时默认选中狙击塔 [2]，不再每帧覆盖玩家右键/Esc 取消操作。
+        # 首次进入建塔步骤时选中推荐塔，不再每帧覆盖玩家右键/Esc 取消操作。
         if self.step in (2, 3) and self._last_tool_step != self.step:
             self._last_tool_step = self.step
-            if mode == "prep" and getattr(game, "tool", None) is None:
-                game.tool = 1
+            if mode == "prep":
+                game.tool = 1 if self.step == 2 else 2
 
         return self.step
 
@@ -330,7 +329,7 @@ class TutorialGuide:
         elif self.step == 2 and getattr(game, "mode", "prep") == "prep":
             self._draw_cell_target(game, self.target_cell, "放第1座狙击塔", pulse)
         elif self.step == 3 and getattr(game, "mode", "prep") == "prep":
-            self._draw_cell_target(game, self.second_target_cell, "放第2座封南门", pulse)
+            self._draw_cell_target(game, self.second_target_cell, "补迫击炮封南门", pulse)
         elif self.step == 4 and getattr(game, "mode", "prep") == "prep":
             target = self._find_button_rect(game, "start") or pg.Rect(744, 718, 432, 66)
             self._draw_target_arrow(s, target, ORANGE, pulse)

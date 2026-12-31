@@ -1138,7 +1138,8 @@ class CombatVFX:
         shown_wait_cells: set[Cell] = set()
         link_count = 0
         linked_pairs: set[tuple[int, int]] = set()
-        for uid in sorted(waiting_now):
+        conditional = {uid for uid, _ in frame.signals}
+        for uid in sorted(waiting_now - conditional):
             ticks = self._wait_ticks.get(uid, 0) + 1
             self._wait_ticks[uid] = ticks
             cell = cells[uid]
@@ -1230,7 +1231,7 @@ class CombatVFX:
         # 2. 集结释放“总攻号令”：弹出动态 ! -> !! 气泡 + 冲锋光环 + 同步冲!
         released_cells: set[Cell] = set()
         release_barked = False
-        for uid in sorted(released_ids):
+        for uid in sorted(released_ids - conditional):
             cell = cells[uid]
             if cell in released_cells:
                 continue

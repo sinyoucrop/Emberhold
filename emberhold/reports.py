@@ -17,7 +17,9 @@ from .config import (
     UNITS,
     Board,
     Cell,
+    FireGate,
     MapSpec,
+    Order,
     Team,
     compact_order,
     get_difficulty_profile,
@@ -49,6 +51,46 @@ class Battle:
     ai_mode: str = DEFAULT_AI_MODE
 
 
+def fire_summary(battle: Battle) -> str:
+    """从实际战斗帧提取首次引火、待命拍数和放行后的突破。未下达条件命令返回空串。"""
+    orders = [normalize_order(raw) for raw in battle.decision.team]
+    gates = [o.gate for o in orders if o.gate]
+    if not gates:
+        return ""
+    leads = {uid for g in gates for uid in (g.lead, g.reserve) if uid >= 0}
+    watched = {p for g in gates for p in g.towers}
+    waits = 0
+    released = set()
+    breaches = 0
+    first = ""
+    backup = timeout = False
+    for tick, frame in enumerate(battle.result.frames):
+        fired = set()
+        for pos, uid, _, _ in frame.shots:
+            if pos in fired:
+                continue  # 同一炮的其余命中是溅射。
+            fired.add(pos)
+            if pos in watched and uid in leads and not first:
+                first = (
+                    f"T{tick} {TOWERS[battle.board[pos]].name}击中{UNITS[orders[uid].kind].name}"
+                )
+        waits += int(any(reason == "等待火力间隙" for _, reason in frame.signals))
+        for uid, reason in frame.signals:
+            if reason == "趁装填推进":
+                released.add(uid)
+            elif reason == "补派先锋":
+                backup = True
+            elif reason == "超时推进":
+                timeout = True
+        breaches += sum(uid in released for uid, _ in frame.events)
+    source = first or ("其他目标引火" if released else "未诱发放行")
+    if backup:
+        source += " · 补派"
+    if timeout:
+        source += " · 超时"
+    return f"{source} · 等 {waits} 拍 · 放行 {len(released)} 人 · 突破 {breaches} 人"
+
+
 def report_folder() -> Path:
     """返回源码根目录或打包程序旁的战报目录。只计算路径，不创建目录。"""
     root = (
@@ -56,7 +98,7 @@ def report_folder() -> Path:
         if getattr(sys, "frozen", False)
         else Path(__file__).resolve().parents[1]
     )
-    return root / "reports"
+    return root / "reports" / "v2"
 
 
 def serialize_history(
@@ -67,20 +109,22 @@ def serialize_history(
     """将对战历史列表编码为可 JSON 序列化的战报条目列表。
 
     经典默认配置下严格输出原有 15 字段；仅在非默认地图、难度、随机地形、波次词条
-    或非默认 AI 档位时向后兼容地追加可选字段。
+    或非默认 AI 档位时追加可选字段。
     """
     override = validate_ai_mode(ai_mode_override) if ai_mode_override is not None else None
 
     def orders(team: Team) -> list[dict]:
-        """坐标元组由 JSON 编码为数组，仅在存在延迟或集结时追加可选字段。"""
+        """坐标元组由 JSON 编码为数组，仅在存在延迟、集结或条件指令时追加可选字段。"""
         items: list[dict] = []
         for raw in team:
             order = normalize_order(raw)
-            row: dict[str, object] = dict(unit=UNITS[order.kind].name, path=order.path)
+            row: dict[str, object] = dict(rules=2, unit=UNITS[order.kind].name, path=order.path)
             if order.delay:
                 row["delay"] = order.delay
             if order.rally:
                 row["rally"] = order.rally
+            if order.gate:
+                row["gate"] = order.gate._asdict()
             items.append(row)
         return items
 
@@ -130,7 +174,7 @@ def save(history: list[Battle], folder: Path | None = None) -> Path:
     """终局写入 UTF-8 文件。源码模式跟随仓库根目录，打包后跟随可执行文件。
 
     经典无词条对局严格输出原有 15 字段；启用随机地形、波次词条或非默认 AI 档位时，
-    向后兼容地追加可选字段（seed、rocks、modifier、ai_mode），供 load() 完整重建校验。
+    追加可选字段（seed、rocks、modifier、ai_mode），供 load() 完整重建校验。
     """
     if folder is None:
         folder = report_folder()
@@ -270,7 +314,26 @@ def deserialize_history(raw_data: object, *, allow_empty: bool = False) -> list[
                 if raw_rally is None
                 else require_int(raw_rally, f"{item_label}.rally", 0, MAX_RALLY_GROUPS)
             )
-            entries.append(compact_order(unit_ids[name], path, delay, rally))
+            if type(order.get("rules")) is not int or order["rules"] != 2:
+                raise ValueError(f"{item_label} 战报版本不兼容，请使用新版战报")
+            if "gate" not in order:
+                entries.append(compact_order(unit_ids[name], path, delay, rally))
+                continue
+            gate = order["gate"]
+            if not isinstance(gate, dict) or set(gate) != set(FireGate._fields):
+                raise ValueError(f"{item_label} 条件指令格式错误")
+            towers = gate["towers"]
+            if not isinstance(towers, (list, tuple)) or not 1 <= len(towers) <= 2:
+                raise ValueError("观察塔数量无效")
+            control = FireGate(
+                require_int(gate["step"], "等待位置", 0, len(path) - 2),
+                tuple(parse_cell(pos, "观察塔") for pos in towers),
+                require_int(gate["lead"], "先锋", 0, len(raw) - 1),
+                require_int(gate["reserve"], "预备兵", -1, len(raw) - 1),
+                require_int(gate["window"], "安全拍数", 1, 6),
+                require_int(gate["timeout"], "等待上限", 1, 6),
+            )
+            entries.append(Order(unit_ids[name], path, delay, rally, control))
         team = tuple(entries)
         try:
             validate(board, wave_idx, team, terrain=terrain, modifier=get_modifier(mod_key))
@@ -408,7 +471,7 @@ def deserialize_history(raw_data: object, *, allow_empty: bool = False) -> list[
 def load(path: Path | str) -> list[Battle]:
     """读取并校验终局或阶段性战报 JSON，通过确定性模拟重建回放帧。
 
-    输入为 save() 生成的 UTF-8 JSON 文件路径。兼容经典 15 字段格式以及包含可选
+    输入为 save() 生成的 UTF-8 JSON 文件路径。支持规则 v2 经典 15 字段格式以及包含可选
     seed / rocks / modifier / ai_mode 的战报。所有字段校验均采用严格类型检查
     （拒绝以 bool 冒充 int），并核验地形连通、路障上限、编队合法性与重算损血一致。
     若文件不存在将抛出 FileNotFoundError；内容格式、规则或数值不一致时抛出

@@ -20,6 +20,7 @@ class Trial:
     wave: int
     beam: Decision
     hybrid: Decision
+    board: dict[tuple[int, int], int]
 
 
 def compare(seed: int, *, map_key: str = CLASSIC_SPEC.key) -> Iterator[Trial]:
@@ -54,7 +55,7 @@ def compare(seed: int, *, map_key: str = CLASSIC_SPEC.key) -> Iterator[Trial]:
             if result.damage != decision.forecast or decision.count > spec.max_plans:
                 raise RuntimeError(f"种子 {seed} 第 {w + 1} 波校验失败")
             pair.append(decision)
-        yield Trial(seed, w + 1, pair[0], pair[1])
+        yield Trial(seed, w + 1, pair[0], pair[1], dict(board))
 
 
 def main(argv: Sequence[str] | None = None) -> None:

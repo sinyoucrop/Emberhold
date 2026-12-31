@@ -133,7 +133,7 @@ def _build_entries() -> tuple[tuple[AlmanacEntry, ...], tuple[AlmanacEntry, ...]
                 ("coin", "造价", f"{mg.cost} 金", mg.cost / max_t_cost),
                 ("heatmap", "射程", f"{mg.radius} 格", mg.radius / max_t_rad),
                 ("sword", "伤害", f"{mg.damage} / 影{mg_vs_sh}", mg.damage / max_t_dmg),
-                ("speed", "攻速", f"每 {mg.interval} 拍", _rate_ratio(mg.interval)),
+                ("speed", "攻速", "3 发换弹", 3 / 5),
             ),
             good_title="擅长克制",
             good_text=f"对幽影+{MG_SHADOW_BONUS}({mg_vs_sh}) {mg_shots_sh}拍击杀 · 压制斥候",
@@ -141,10 +141,7 @@ def _build_entries() -> tuple[tuple[AlmanacEntry, ...], tuple[AlmanacEntry, ...]
             warn_title="注意弱点",
             warn_text=f"打重甲受 {HEAVY_ARMOR} 甲减伤仅 {mg_vs_hv} 伤",
             warn_icons=(("enemy", 1),),
-            tip=(
-                f"高频压制斥候并 {mg_shots_sh} 拍锁杀穿障幽影；"
-                f"打重甲仅 {mg_vs_hv} 伤，需配狙击塔补破甲"
-            ),
+            tip=(f"每拍一发，三发后停两拍；打重甲仅 {mg_vs_hv} 伤，需配狙击塔补破甲"),
         ),
         AlmanacEntry(
             tab="towers",
@@ -290,7 +287,7 @@ def _build_entries() -> tuple[tuple[AlmanacEntry, ...], tuple[AlmanacEntry, ...]
             warn_title="克制解法",
             warn_text=f"机枪锁影 {mg_vs_sh}({mg_shots_sh}拍) · 狙击 {sn_vs_sh} 留残血",
             warn_icons=(("tower", 0), ("tower", 1)),
-            tip="单发机枪或狙击均不秒杀，专克单塔薄弱防线，需在直通线布置交叉火力",
+            tip="机枪能一击拦截幽影，注意用交叉火力覆盖换弹间隙",
         ),
     )
     return tower_entries, enemy_entries
@@ -607,7 +604,7 @@ class AlmanacView:
                 self._anim_enemy_shadow(p)
 
     def _anim_tower_mg(self, p: float) -> None:
-        """机枪塔：高频 2 拍压制斥候与锁杀穿障幽影，遇重甲受护甲减伤。"""
+        """机枪塔：高频压制斥候与锁杀穿障幽影，遇重甲受护甲减伤。"""
         s = self.s
         mg_cell = (5, 0)
         _draw_range_tiles(s, mg_cell, TOWERS[0].radius, TEAL, alpha=26)
@@ -625,7 +622,7 @@ class AlmanacView:
         mg_shots_sh = math.ceil(shadow_hp / mg_vs_sh)
 
         if p < 0.62:
-            # 1 只斥候 + 1 只幽影先后入场，均需 2 拍击杀。
+            # 1 只斥候 + 1 只幽影先后入场，按伤害阈值决定首枪能否击杀。
             sub = p / 0.62
             _draw_stage_pill(
                 s,
@@ -654,6 +651,8 @@ class AlmanacView:
                 speed = 7.2 if ekind == 2 else 6.0
                 col = max(0.5, min(9.8, 1.4 - idx * 1.1 + sub * speed))
                 ex, ey = _cell_center(col, row_i)
+                if hit_dmg >= max_hp:
+                    t2 = t1
                 if sub < t2:
                     cur_hp = max_hp - (hit_dmg if sub >= t1 else 0)
                     enemy(s, ex, ey, ekind, 17)
@@ -710,7 +709,7 @@ class AlmanacView:
             CYAN,
         )
 
-        # 重甲沿右半场推进，连续 4 发破甲狙击击杀
+        # 重甲沿右半场推进，连续 3 发破甲狙击击杀
         shots = tuple(0.18 + i * 0.20 for i in range(sn_shots_hv))
         last_shot = shots[-1]
         col = 9.0 - min(p, last_shot) * 4.2
@@ -743,7 +742,7 @@ class AlmanacView:
                 _draw_float_dmg(s, tag, hx, hy, prog, GOLD if cur_hp <= 0 else CYAN)
 
     def _anim_tower_mortar(self, p: float) -> None:
-        """迫击炮：炮弹命中聚集斥候群，中心直击与 2 格 75% 溅射清剿扎堆斥候。"""
+        """迫击炮：炮弹命中聚集斥候群，中心直击与 2 格 65% 溅射清剿扎堆斥候。"""
         s = self.s
         mo_cell = (2, 2)
         _draw_range_tiles(s, mo_cell, TOWERS[2].radius, GOLD, alpha=22)
@@ -980,7 +979,7 @@ class AlmanacView:
             _draw_float_dmg(s, f"-{sn_vs_hv} 破甲", hx, hy, prog, CYAN)
 
     def _anim_enemy_shadow(self, p: float) -> None:
-        """幽影：2 格/拍穿障且迫击炮伤按 0.50 倍结算，被机枪锁影 1 拍击杀。"""
+        """幽影：2 格/拍穿障且迫击炮伤按 0.20 倍结算，被机枪锁影 1 拍击杀。"""
         s = self.s
         sh = UNITS[2]
         mg_vs_sh = effective_damage(TOWERS[0].damage, 0, 2)

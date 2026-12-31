@@ -19,7 +19,7 @@ from .config import (
     get_map_spec,
     validate_difficulty,
 )
-from .modifiers import NONE_MODIFIER, roll_modifiers
+from .modifiers import NONE_MODIFIER, get_modifier, roll_modifiers
 from .reports import Battle, deserialize_history, serialize_history
 from .rules import connected, valid_tower_spacing
 from .settings import userdata_folder
@@ -28,7 +28,7 @@ from .terrain import MapLayout, build_map, default_map, generate_map
 AUTOSAVE_SLOT = "autosave"
 MANUAL_SLOTS: tuple[str, ...] = ("slot_1", "slot_2", "slot_3")
 ALL_SLOTS: tuple[str, ...] = (AUTOSAVE_SLOT, *MANUAL_SLOTS)
-SAVE_VERSION = 1
+SAVE_VERSION = 2
 VALID_MODES: tuple[str, ...] = ("prep", "play", "report")
 
 
@@ -73,7 +73,7 @@ class SaveState:
 
 def saves_folder(folder: Path | None = None) -> Path:
     """返回存档目录路径（默认 <userdata>/saves）。只计算路径，不创建目录。"""
-    return userdata_folder() / "saves" if folder is None else Path(folder)
+    return userdata_folder() / "saves" / "v2" if folder is None else Path(folder)
 
 
 def _slot_path(slot: str, folder: Path | None = None) -> Path:
@@ -205,10 +205,8 @@ def load_match(slot: str = AUTOSAVE_SLOT, folder: Path | None = None) -> SaveSta
     if not isinstance(raw, dict):
         raise ValueError("存档顶层必须是 JSON 对象")
 
-    if "version" in raw:
-        version = _require_int(raw["version"], "存档版本号", 1)
-        if version != SAVE_VERSION:
-            raise ValueError(f"不支持的存档版本: {version}")
+    if raw.get("version") != SAVE_VERSION or type(raw.get("version")) is not int:
+        raise ValueError("存档版本不兼容，请开始新对局")
 
     saved_at = raw.get("saved_at", "")
     if not isinstance(saved_at, str):
@@ -269,6 +267,28 @@ def load_match(slot: str = AUTOSAVE_SLOT, folder: Path | None = None) -> SaveSta
         raise ValueError("存档历史 history 必须是列表")
     history = deserialize_history(raw["history"], allow_empty=True)
 
+    # 正式对局的每一波开局都由上一波锁定棋盘、余额及唯一一次收入决定。
+    # 仅在完整存档恢复时重建，独立战报仍为只读锁定态。
+    opening = ({}, spec.start_cash)
+
+    def check_balance(locked: Board, coins: int) -> None:
+        # 出售返还六成。反复买卖只会损失金币，余额不得超过逐格净变动的上限。
+        prior, maximum = opening
+        maximum += sum(TOWERS[k].cost * 3 // 5 for pos, k in prior.items() if locked.get(pos) != k)
+        maximum -= sum(TOWERS[k].cost for pos, k in locked.items() if prior.get(pos) != k)
+        if coins > maximum:
+            raise ValueError("存档金币超出波初可用余额")
+
+    for battle in history:
+        check_balance(battle.board, battle.cash)
+        battle.opening = opening
+        earned = spec.income + get_modifier(battle.modifier).effective_bonus_income(spec)
+        opening = (dict(battle.board), battle.cash + earned)
+    if history and (len(history) == len(spec.budget) or hp == 0):
+        if board != history[-1].board or cash != history[-1].cash:
+            raise ValueError("终局防线或金币与战报不一致")
+    else:
+        check_balance(board, cash)
     if not history:
         if hp <= 0:
             raise ValueError("未结算任何波次的存档炉心生命必须大于 0")
@@ -434,6 +454,11 @@ def apply_save(game, state: SaveState) -> None:
     game.bg = background(terrain)
     game.board = dict(state.board)
     game.cash = state.cash
+    game.wave_opening = ({}, spec.start_cash)
+    if state.history:
+        last = state.history[-1]
+        income = spec.income + get_modifier(last.modifier).effective_bonus_income(spec)
+        game.wave_opening = (dict(last.board), last.cash + income)
     game.hp = state.hp
     game.history = [
         replace(

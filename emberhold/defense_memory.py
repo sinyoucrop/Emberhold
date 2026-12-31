@@ -12,7 +12,7 @@ from .config import TOWERS, Board, Team, dist, normalize_order
 def _uses_tactics(team: Team) -> bool:
     """判断编队是否包含协同战术（出生延迟、集结或分路/多门行军）。"""
     orders = [normalize_order(item) for item in team]
-    if any(o.delay > 0 or o.rally > 0 for o in orders):
+    if any(o.delay > 0 or o.rally > 0 or o.gate for o in orders):
         return True
     return len({o.path for o in orders}) >= 2
 
@@ -30,7 +30,7 @@ def prefer_less_covered(decision: Decision, boards: Iterable[Board]) -> Decision
     if [item[0] for item in decision.team] != [item[0] for item in decision.rival]:
         return decision
     if (
-        decision.forecast == 0
+        (decision.forecast == 0 or any(normalize_order(o).gate for o in decision.team))
         and _uses_tactics(decision.team)
         and not _uses_tactics(decision.rival)
     ):

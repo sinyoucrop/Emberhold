@@ -116,27 +116,27 @@ class DifficultyConfigTests(unittest.TestCase):
         self.assertEqual(HP, 20)
         self.assertEqual(
             [(t.cost, t.radius, t.damage, t.interval) for t in TOWERS],
-            [(38, 4, 12, 1), (50, 7, 23, 2), (46, 5, 22, 2), (12, 0, 0, 1)],
+            [(38, 4, 14, 1), (50, 7, 13, 3), (46, 5, 42, 4), (12, 0, 0, 1)],
         )
         scout, heavy, shadow = UNITS
-        self.assertEqual((scout.cost, scout.health, scout.damage), (6, 12, 2))
+        self.assertEqual((scout.cost, scout.health, scout.damage), (6, 14, 2))
         self.assertEqual((heavy.cost, heavy.health, heavy.damage), (22, 108, 7))
         self.assertEqual((shadow.cost, shadow.health, shadow.damage), (15, 18, 3))
         self.assertEqual(HEAVY_ARMOR, 9)
-        self.assertEqual(SNIPER_HEAVY_BONUS, 16)
-        self.assertEqual(MG_SHADOW_BONUS, 6)
+        self.assertEqual(SNIPER_HEAVY_BONUS, 26)
+        self.assertEqual(MG_SHADOW_BONUS, 4)
         self.assertEqual(MORTAR_SPLASH_RADIUS, 2)
-        self.assertEqual(MORTAR_SPLASH_RATIO, 0.75)
-        self.assertEqual(SHADOW_MORTAR_RESIST, 0.50)
+        self.assertEqual(MORTAR_SPLASH_RATIO, 0.65)
+        self.assertEqual(SHADOW_MORTAR_RESIST, 0.20)
 
     def test_balance_presets_all_four_difficulties(self):
-        """双地图四档平衡门禁：单塔全败、主流混搭不割草、极难均衡联防惊险通关且跨档严格单调。"""
+        """双地图四档平衡门禁：单塔全败、主流混搭不割草、极难新解惊险通关且跨档严格单调。"""
         cases = [
             (
                 "pass",
                 ("机枪", "火炮", "远程"),
                 ("双狙", "混合", "路障"),
-                ("精密联防",),
+                ("混合",),
             ),
             (
                 "citadel",
@@ -163,12 +163,15 @@ class DifficultyConfigTests(unittest.TestCase):
                     self.assertGreater(std_hp, 0)
                     self.assertLess(std_hp, HP)
 
-            # 极难档精密布局惊险通关（0 < hp <= 10）。
-            for prec_name in precision_names:
-                with self.subTest(map_key=map_key, prec=prec_name):
-                    ext_hp, _ = evaluate_layout(layouts[prec_name], terrain=terrains["extreme"])
-                    self.assertGreater(ext_hp, 0)
-                    self.assertLessEqual(ext_hp, 10)
+            # 原有购买队列不变，新胜例单独验证，不能用它替换旧数据。
+            for name, layout in layouts.items():
+                with self.subTest(map_key=map_key, extreme=name):
+                    self.assertEqual(evaluate_layout(layout, terrain=terrains["extreme"])[0], 0)
+            from scripts.balance import CLOSE_WINS
+
+            victory, pattern = evaluate_layout(CLOSE_WINS[map_key], terrain=terrains["extreme"])
+            self.assertEqual(len(pattern), 6)
+            self.assertIn(victory, (1, 2, 3))
 
             # 同一代表布局跨 4 档严格单调：novice >= standard >= hard >= extreme 且 extreme < standard。
             for check_name in dict.fromkeys((*mainstream_names, *precision_names)):
@@ -346,7 +349,8 @@ class DifficultyUITests(unittest.TestCase):
         )
         self.assertEqual(game.spec.budget, get_map_spec("citadel", "extreme").budget)
         self.assertIn(DIFFICULTY_LABELS["extreme"], game.message)
-        game.launch()
+        with patch("emberhold.game.save"):
+            game.launch()
         self.assertEqual(game.history[0].difficulty, "extreme")
         self.assertEqual(game.history[0].ai_mode, "tactical")
         game.draw()

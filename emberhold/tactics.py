@@ -15,7 +15,7 @@ from .rules import connected, has_adjacent_attack_tower
 from .simulation import Field
 from .terrain import CLASSIC_MAP, MapLayout
 
-# 火力档位阈值（每拍平均伤害）：单炮 9.33、单狙 11、单机枪 12、双狙 22、机枪+狙击 23.0。
+# 火力档位阈值（每拍平均伤害）：单炮 10.5、单狙约 4.33、单机枪 8.4。
 # 维持既有阈值以兼容战术热力覆盖测试，确保 0–4 档位层次清晰。
 RISK_THRESHOLDS = (0.0, 11.5, 22.0, 34.0)
 
@@ -95,7 +95,7 @@ def analyze_defense(
     """基于当前公开棋盘、地形与词条计算火力热力图、盲区与各门避火路线。
 
     规则依据与边界说明：
-    - 火力口径与 Field.risk 完全一致：对覆盖该格的攻击塔累加有效 damage / interval，
+    - 火力口径与 Field.risk 完全一致：对覆盖该格的攻击塔累加含换弹时间的平均伤害，
       路障占格但不产生火力覆盖；浓雾减射程与电磁干扰减速均实时计入。
     - 每扇可达城门取 weight=1.0 的避火路线，按 (暴露火力, 步数, 入口编号)
       选出最薄弱入口（weakest_gate），便于玩家直观发现防线缺口。
