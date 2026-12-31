@@ -692,7 +692,7 @@ class AlmanacView:
                     _draw_float_dmg(s, f"-{mg_vs_hv} (甲-{HEAVY_ARMOR})", hx, hy, prog, ORANGE)
 
     def _anim_tower_sniper(self, p: float) -> None:
-        """狙击塔：超远射程优先点杀重甲，无视护甲+穿甲重创 4 枪击杀 110 血重甲。"""
+        """狙击塔：超远射程锁定最近目标，无视护甲+穿甲重创重甲。"""
         s = self.s
         sn_cell = (1, 2)
         _draw_range_tiles(s, sn_cell, TOWERS[1].radius, CYAN, alpha=24)
@@ -743,7 +743,7 @@ class AlmanacView:
                 _draw_float_dmg(s, tag, hx, hy, prog, GOLD if cur_hp <= 0 else CYAN)
 
     def _anim_tower_mortar(self, p: float) -> None:
-        """迫击炮：炮弹命中聚集斥候群，中心直击与 1 格 70% 溅射清剿扎堆斥候。"""
+        """迫击炮：炮弹命中聚集斥候群，中心直击与 2 格 75% 溅射清剿扎堆斥候。"""
         s = self.s
         mo_cell = (2, 2)
         _draw_range_tiles(s, mo_cell, TOWERS[2].radius, GOLD, alpha=22)
@@ -765,7 +765,7 @@ class AlmanacView:
         impact_t = 0.46
         approach = min(1.0, p / impact_t)
         shift = (1.0 - approach) * 1.2
-        # 全部 4 个目标严格位于 (7, 2) 的曼哈顿半径 1 格以内
+        # 全部 4 个目标严格位于 (7, 2) 的曼哈顿半径 <= MORTAR_SPLASH_RADIUS 格以内
         cluster = (
             (7.0 + shift, 2.0, f"-{mo_dmg} 直击", GOLD, 0, -20),
             (7.0 + shift, 3.0, f"-{sp_dmg} 溅射", ORANGE, 0, 84),
@@ -878,7 +878,7 @@ class AlmanacView:
             _draw_stage_pill(s, "幽影直接穿障!", shx, shy - 26, VIOLET, font_size=11)
 
     def _anim_enemy_scout(self, p: float) -> None:
-        """斥候：1 格/拍中低造价推进，扎堆时怕迫击炮 1 格溅射。"""
+        """斥候：1 格/拍低造价潮水推进，扎堆时怕迫击炮 2 格溅射。"""
         s = self.s
         sc = UNITS[0]
         _draw_stage_pill(
@@ -980,7 +980,7 @@ class AlmanacView:
             _draw_float_dmg(s, f"-{sn_vs_hv} 破甲", hx, hy, prog, CYAN)
 
     def _anim_enemy_shadow(self, p: float) -> None:
-        """幽影：2 格/拍穿障且迫击炮伤按 0.55 倍结算，需机枪锁影 2 拍击杀。"""
+        """幽影：2 格/拍穿障且迫击炮伤按 0.50 倍结算，被机枪锁影 1 拍击杀。"""
         s = self.s
         sh = UNITS[2]
         mg_vs_sh = effective_damage(TOWERS[0].damage, 0, 2)

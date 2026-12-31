@@ -45,7 +45,7 @@ class TimingAndRallyTests(unittest.TestCase):
 
         valid_team = (Order(0, path, delay=0, rally=1), Order(0, path, delay=2, rally=1))
         validate({}, 0, valid_team)
-        self.assertEqual(price(valid_team), 16)
+        self.assertEqual(price(valid_team), 12)
 
         bad_orders = [
             Order(0, path, delay=-1, rally=0),
@@ -84,15 +84,15 @@ class TimingAndRallyTests(unittest.TestCase):
         self.assertTrue(all(len(frame.shots) <= 1 for frame in res_staggered_scouts.frames))
         self.assertIn((0, 8), res_staggered_scouts.frames[0].pending_gates)
 
-        # 2. 三迫击炮扼守中门前段：3 幽影（54 <= 68）齐发被溅射全灭（0 伤），错峰避开装填拍零溅射并突破 2 人（6 伤）。
-        mortar_trio = {(1, 4): 2, (0, 12): 2, (3, 6): 2}
-        pair_field = Field(mortar_trio)
+        # 2. 迫击炮扼守中门前段：4 幽影（60 <= 94）齐发被 2 格溅射全灭（0 伤），错峰 3 拍零溅射并突破 1 人（3 伤）。
+        mortar_guard = {(4, 8): 2}
+        pair_field = Field(mortar_guard)
         pair_path = pair_field.find_route((0, 8), weight=0.0)
         assert pair_path is not None
-        bunched_shadows = tuple(Order(2, pair_path, delay=0) for _ in range(3))
-        staggered_shadows = tuple(Order(2, pair_path, delay=d) for d in (0, 1, 4))
-        validate(mortar_trio, 5, bunched_shadows)
-        validate(mortar_trio, 5, staggered_shadows)
+        bunched_shadows = tuple(Order(2, pair_path, delay=0) for _ in range(4))
+        staggered_shadows = tuple(Order(2, pair_path, delay=i * 3) for i in range(4))
+        validate(mortar_guard, 5, bunched_shadows)
+        validate(mortar_guard, 5, staggered_shadows)
         res_bunched = pair_field.simulate(bunched_shadows, record=True)
         res_staggered = pair_field.simulate(staggered_shadows, record=True)
         splash_dmg = effective_damage(int(TOWERS[2].damage * MORTAR_SPLASH_RATIO), 2, 2)

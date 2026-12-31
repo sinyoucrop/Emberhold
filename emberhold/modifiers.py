@@ -127,8 +127,8 @@ ALL_MODIFIERS: tuple[WaveModifier, ...] = (
     WaveModifier(
         key="shadow_raid",
         name="暗影突袭",
-        summary="本波幽影造价 -3（可穿路障突防）",
-        shadow_discount=3,
+        summary="本波幽影造价 -2（可穿路障突防）",
+        shadow_discount=2,
         min_wave=2,
     ),
     WaveModifier(

@@ -208,8 +208,10 @@ class CliAndAudioTests(unittest.TestCase):
             # 开战播放：同一逻辑拍内多次小步 update(dt) 不重复发声。
             play_mock.reset_mock()
             g.tool = 0
-            g.edit((11, 8))
-            self.assertIn((11, 8), g.board)
+            g.edit((13, 6))
+            g.edit((13, 10))
+            self.assertIn((13, 6), g.board)
+            self.assertIn((13, 10), g.board)
             g.launch()
             shot_tick = next(t for t, frame in enumerate(g.battle.result.frames) if frame.shots)
             play_mock.reset_mock()
@@ -285,7 +287,7 @@ class CliAndAudioTests(unittest.TestCase):
         g.frame = barricade_tick + 0.05
         merged_tip = g._hover_enemy_tip(barricade_pos)
         self.assertIn("幽影", merged_tip)
-        self.assertIn("/31", merged_tip)  # 26 * 1.2 四舍五入为 31
+        self.assertIn("/22", merged_tip)  # 18 * 1.2 四舍五入为 22
         g.mouse = center(barricade_pos, g.metrics)
         g.draw()
 
