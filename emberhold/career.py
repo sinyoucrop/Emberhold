@@ -74,6 +74,7 @@ class CareerStats:
     tower_damage: dict[str, int]
     skipped_files: int
     achievements: tuple[Achievement, ...]
+    layouts: tuple = ()
 
 
 def _build_achievements(
@@ -195,6 +196,7 @@ def compute_career(folder: Path | None = None) -> CareerStats:
     tower_builds: dict[str, int] = {t.name: 0 for t in TOWERS}
     tower_damage: dict[str, int] = {t.name: 0 for t in TOWERS}
     won_maps: set[str] = set()
+    layouts = {}
 
     if target_folder.exists() and target_folder.is_dir():
         for path in sorted(target_folder.glob("*.json")):
@@ -215,6 +217,10 @@ def compute_career(folder: Path | None = None) -> CareerStats:
             if summary.won:
                 completed_wins += 1
                 won_maps.add(map_key)
+                key = (map_key, difficulty)
+                if key not in layouts or layouts[key][0] < summary.final_hp:
+                    last = history[-1]
+                    layouts[key] = (summary.final_hp, last.rocks, tuple(last.board.items()))
                 if summary.final_hp == HP and summary.total_damage == 0:
                     perfect_wins += 1
                 if difficulty in ("hard", "extreme"):
@@ -326,11 +332,12 @@ def compute_career(folder: Path | None = None) -> CareerStats:
         tower_damage=tower_damage,
         skipped_files=skipped_files,
         achievements=achievements,
+        layouts=tuple(layouts.items()),
     )
 
 
 class CareerView:
-    """独立 1200×808 极简视觉化生涯战绩与成就界面（悬停卡片查看完整详情）。"""
+    """独立极简视觉化生涯战绩与成就界面（动态适配 W×H，悬停卡片查看完整详情）。"""
 
     def __init__(
         self,
@@ -386,7 +393,7 @@ class CareerView:
                 return
 
     def draw(self) -> "pg.Surface":
-        """绘制精简直观的 1200×808 生涯战绩与 2×4 成就徽章墙。"""
+        """绘制锻铁黄铜风格的生涯战绩与 2×4 成就徽章墙（动态适配 W×H）。"""
         import math
 
         import pygame as pg
@@ -395,13 +402,14 @@ class CareerView:
             BG,
             COLORS,
             CYAN,
-            EDGE,
             GOLD,
             INK,
             MUTED,
             ORANGE,
             RED,
             TEAL,
+            H,
+            W,
             glow,
             ln,
             rect,
@@ -425,7 +433,11 @@ class CareerView:
         hover_tip: tuple[str, tuple[int, int], str] | None = None
         s.fill(BG)
 
-        # 统一 72px 顶栏：标题 + 成就徽章数 + 可选损坏过滤提示 + 刷新/返回
+        margin = 24
+        content_w = W - 2 * margin
+        hdr_h = 64
+
+        # 统一顶栏：标题 + 成就徽章数 + 可选损坏过滤提示 + 刷新/返回
         unlocked_cnt = sum(1 for a in stats.achievements if a.unlocked)
         header_chips: list[tuple[str, str, str]] = [
             (f"{unlocked_cnt} / {len(stats.achievements)}", GOLD if unlocked_cnt else MUTED, "star")
@@ -438,7 +450,7 @@ class CareerView:
             chips=header_chips,
             actions=[("refresh", "retry", "normal")],
             mouse=self.mouse,
-            height=72,
+            height=hdr_h,
             back_action="close",
             back_label="返回",
             back_badge="Esc",
@@ -446,8 +458,8 @@ class CareerView:
         self.buttons.extend(hdr_btns)
         for rect_h, act_h in hdr_btns:
             if act_h == "refresh" and rect_h.collidepoint(self.mouse):
-                hover_tip = ("刷新战绩 [R]", self.mouse, TEAL)
-        if stats.skipped_files > 0 and pg.Rect(300, 20, 140, 32).collidepoint(self.mouse):
+                hover_tip = ("刷新战绩 [R]", self.mouse, GOLD)
+        if stats.skipped_files > 0 and pg.Rect(300, 16, 140, 32).collidepoint(self.mouse):
             hover_tip = (
                 f"已自动过滤 {stats.skipped_files} 份格式损坏的本地战报",
                 self.mouse,
@@ -499,63 +511,71 @@ class CareerView:
                 ),
             ),
         ]
-        card_w = 220
-        gap = 13
+        kpi_gap = 14
+        card_w = (content_w - 4 * kpi_gap) // 5
+        kpi_y = 78
+        kpi_h = 90
         for idx, (icon_name, short_label, value_text, accent, tip_text) in enumerate(kpi_cards):
-            cx = 24 + idx * (card_w + gap)
-            cbox = pg.Rect(cx, 88, card_w, 92)
+            cx = margin + idx * (card_w + kpi_gap)
+            cbox = pg.Rect(cx, kpi_y, card_w, kpi_h)
             draw_panel(s, cbox, style="card", accent=accent)
             if idx == 4 and stats.favorite_tower_kind is not None:
-                tower(s, cx + 36, 134, stats.favorite_tower_kind, 20)
+                tower(s, cx + 38, kpi_y + kpi_h // 2, stats.favorite_tower_kind, 20)
             else:
-                draw_icon(s, icon_name, cx + 36, 134, 28, accent)
-            txt(s, short_label, cx + 68, 114, TYPO["caption"], MUTED, True)
+                draw_icon(s, icon_name, cx + 38, kpi_y + kpi_h // 2, 28, accent)
+            txt(s, short_label, cx + 70, kpi_y + 26, TYPO["caption"], MUTED, True)
             txt(
                 s,
                 value_text,
-                cx + 68,
-                146,
+                cx + 70,
+                kpi_y + 58,
                 TYPO["h1"] if idx != 4 else 21,
                 accent,
                 True,
-                maxw=138,
+                maxw=card_w - 82,
                 ellipsis=True,
             )
             if cbox.collidepoint(self.mouse):
                 hover_tip = (tip_text, self.mouse, accent)
 
-        # 第二行左：地图与难度战绩表（零局时给出友好空态引导）
-        draw_panel(s, (24, 196, 700, 240), style="panel", accent=TEAL)
-        draw_icon(s, "map", 48, 224, 19, TEAL)
-        txt(s, "战绩", 68, 224, TYPO["h2"], INK, True)
+        # 第二行左：地图与难度战绩表（与主界面 732 / 748 分栏齐平）
+        row2_y = 182
+        row2_h = 244
+        left_x = margin
+        left_w = 732 - left_x
+        left_right = left_x + left_w
+        left_cx = left_x + left_w // 2
+        draw_panel(s, (left_x, row2_y, left_w, row2_h), style="panel", accent="#8c724b")
+        draw_icon(s, "map", left_x + 24, row2_y + 28, 19, GOLD)
+        txt(s, "战绩", left_x + 44, row2_y + 28, TYPO["h2"], INK, True)
         pass_b = stats.per_map["pass"]
         citadel_b = stats.per_map["citadel"]
         txt(
             s,
             f"灰壁 {pass_b.wins}/{pass_b.matches}   ·   中庭 {citadel_b.wins}/{citadel_b.matches}",
-            702,
-            224,
+            left_right - 22,
+            row2_y + 28,
             TYPO["caption"],
             MUTED,
             True,
             "right",
         )
         if stats.total_matches == 0:
-            ln(s, EDGE, (42, 248), (706, 248))
-            empty_box = pg.Rect(68, 274, 612, 134)
-            draw_card(s, empty_box, accent=TEAL, radius=12)
-            draw_icon(s, "flag", 374, 314, 28, TEAL)
-            txt(s, "尚未完成任何对局", 374, 354, TYPO["h2"], INK, True, "center")
+            ln(s, "#464f62", (left_x + 18, row2_y + 52), (left_right - 18, row2_y + 52))
+            empty_box = pg.Rect(left_x + 44, row2_y + 80, left_w - 88, 136)
+            draw_card(s, empty_box, accent="#8c724b", radius=12)
+            draw_icon(s, "flag", left_cx, row2_y + 120, 28, GOLD)
+            txt(s, "尚未完成任何对局", left_cx, row2_y + 160, TYPO["h2"], INK, True, "center")
             txt(
                 s,
                 "返回主界面开始征战后，此处将自动记录各图胜率与最高剩余生命",
-                374,
-                384,
+                left_cx,
+                row2_y + 190,
                 TYPO["caption"],
                 MUTED,
                 False,
                 "center",
-                560,
+                left_w - 132,
                 ellipsis=True,
             )
         else:
@@ -566,35 +586,48 @@ class CareerView:
                 "extreme": RED,
             }
             pair_map = {(rec.map_key, rec.difficulty): rec for rec in stats.records}
-            txt(s, "难度", 88, 254, TYPO["caption"], MUTED, True, "center")
+            col_div1 = left_x + 112
+            col_div2 = col_div1 + (left_right - 16 - col_div1) // 2
+            pass_cx = (col_div1 + col_div2) // 2
+            cit_cx = (col_div2 + left_right - 16) // 2
+            txt(
+                s,
+                "难度",
+                (left_x + 16 + col_div1) // 2,
+                row2_y + 58,
+                TYPO["caption"],
+                MUTED,
+                True,
+                "center",
+            )
             txt(
                 s,
                 "灰壁关隘（胜/场 · 最佳）",
-                279,
-                254,
+                pass_cx,
+                row2_y + 58,
                 TYPO["caption"],
-                TEAL,
+                GOLD,
                 True,
                 "center",
             )
             txt(
                 s,
                 "余烬中庭（胜/场 · 最佳）",
-                565,
-                254,
+                cit_cx,
+                row2_y + 58,
                 TYPO["caption"],
                 CYAN,
                 True,
                 "center",
             )
-            ln(s, EDGE, (42, 268), (706, 268))
+            ln(s, "#464f62", (left_x + 18, row2_y + 72), (left_right - 18, row2_y + 72))
 
             def _draw_cell_bucket(rec: RecordBucket, col_x0: int) -> None:
                 mid_y = ry + 16
                 txt(
                     s,
                     f"{rec.wins}/{rec.matches}",
-                    col_x0 + 54,
+                    col_x0 + 56,
                     mid_y,
                     TYPO["body"] - 1,
                     TEAL if rec.wins else (INK if rec.matches else MUTED),
@@ -605,7 +638,7 @@ class CareerView:
                 txt(
                     s,
                     rate_str,
-                    col_x0 + 128,
+                    col_x0 + 134,
                     mid_y,
                     TYPO["caption"],
                     INK if rec.matches else MUTED,
@@ -614,18 +647,18 @@ class CareerView:
                 )
                 hp_col = GOLD if rec.best_hp == HP else TEAL if rec.wins else MUTED
                 if rec.wins:
-                    draw_icon(s, "heart", col_x0 + 188, mid_y, 13, hp_col)
+                    draw_icon(s, "heart", col_x0 + 192, mid_y, 13, hp_col)
                     txt(
                         s,
                         f"{rec.best_hp}/{HP}",
-                        col_x0 + 202,
+                        col_x0 + 206,
                         mid_y,
                         TYPO["body"] - 1,
                         hp_col,
                         True,
                     )
                 else:
-                    txt(s, "—", col_x0 + 220, mid_y, TYPO["body"] - 1, MUTED, False, "center")
+                    txt(s, "—", col_x0 + 224, mid_y, TYPO["body"] - 1, MUTED, False, "center")
 
             def _fmt_bucket_tip(rec: RecordBucket) -> str:
                 short_map = rec.map_name[:2] if rec.map_key == "pass" else rec.map_name[-2:]
@@ -636,12 +669,12 @@ class CareerView:
                 return f"{short_map} {rec.wins}/{rec.matches}({rate}) {best}"
 
             for row_idx, diff in enumerate(DIFFICULTIES):
-                ry = 276 + row_idx * 38
-                row_rect = pg.Rect(40, ry, 668, 32)
+                ry = row2_y + 80 + row_idx * 39
+                row_rect = pg.Rect(left_x + 16, ry, left_w - 32, 33)
                 hovered_row = row_rect.collidepoint(self.mouse)
                 diff_col = diff_colors.get(diff, INK)
                 bg_row = (
-                    "#213649" if hovered_row else ("#192939" if row_idx % 2 == 0 else "#152331")
+                    "#2c3445" if hovered_row else ("#222836" if row_idx % 2 == 0 else "#1b202b")
                 )
                 rect(s, bg_row, row_rect, 8)
                 if hovered_row:
@@ -649,21 +682,21 @@ class CareerView:
 
                 draw_badge(
                     s,
-                    88,
+                    (left_x + 16 + col_div1) // 2,
                     ry + 6,
                     DIFFICULTY_SHORT_LABELS[diff],
                     color=diff_col,
-                    bg="#101f2b",
+                    bg="#161a24",
                     font_size=TYPO["caption"] - 1,
                     height=20,
                     align="center",
                 )
-                ln(s, EDGE, (136, ry + 6), (136, ry + 26))
+                ln(s, "#464f62", (col_div1, ry + 6), (col_div1, ry + 27))
                 p_rec = pair_map[("pass", diff)]
                 c_rec = pair_map[("citadel", diff)]
-                _draw_cell_bucket(p_rec, 136)
-                ln(s, EDGE, (422, ry + 6), (422, ry + 26))
-                _draw_cell_bucket(c_rec, 422)
+                _draw_cell_bucket(p_rec, col_div1)
+                ln(s, "#464f62", (col_div2, ry + 6), (col_div2, ry + 27))
+                _draw_cell_bucket(c_rec, col_div2)
 
                 if hovered_row:
                     hover_tip = (
@@ -673,28 +706,34 @@ class CareerView:
                         diff_col,
                     )
 
-        # 第二行右：防塔累计数据 (x=744..1176, y=196..436)
-        draw_panel(s, (744, 196, 432, 240), style="panel", accent=CYAN)
-        draw_icon(s, "stats", 768, 224, 19, CYAN)
-        txt(s, "防塔", 788, 224, TYPO["h2"], INK, True)
-        ln(s, EDGE, (762, 248), (1158, 248))
-        max_metric = max(
-            [stats.tower_shots[t.name] + stats.tower_builds[t.name] * 5 for t in TOWERS] + [1]
-        )
+        # 第二行右：防塔累计数据 (748..W-24)
+        right_x = 748
+        right_w = W - right_x - margin
+        r_inner_x = right_x + 18
+        r_inner_w = right_w - 36
+        draw_panel(s, (right_x, row2_y, right_w, row2_h), style="panel", accent=CYAN)
+        draw_icon(s, "stats", right_x + 26, row2_y + 28, 19, CYAN)
+        txt(s, "防塔", right_x + 46, row2_y + 28, TYPO["h2"], INK, True)
+        ln(s, "#464f62", (r_inner_x, row2_y + 52), (r_inner_x + r_inner_w, row2_y + 52))
+        max_metric = max(1, *stats.tower_builds.values())
+        txt(s, "横条表示建造数量", right_x + right_w - 20, row2_y + 28, 13, MUTED, False, "right")
+        bar_x = r_inner_x + 126
+        bar_w = max(108, r_inner_w - 280)
         for idx, t in enumerate(TOWERS):
-            ty = 260 + idx * 42
-            tbox = pg.Rect(762, ty, 396, 36)
-            rect(s, "#192939", tbox, 8)
-            tower(s, 786, ty + 18, idx, 14)
-            txt(s, t.name, 810, ty + 18, TYPO["body"], COLORS[idx], True)
+            ty = row2_y + 66 + idx * 42
+            tbox = pg.Rect(r_inner_x, ty, r_inner_w, 36)
+            rect(s, "#222836", tbox, 8)
+            rect(s, "#464f62", tbox, 8, 1)
+            tower(s, r_inner_x + 24, ty + 18, idx, 14)
+            txt(s, t.name, r_inner_x + 48, ty + 18, TYPO["body"], COLORS[idx], True)
             builds = stats.tower_builds[t.name]
             shots = stats.tower_shots[t.name]
             kills = stats.tower_kills[t.name]
             dmg = stats.tower_damage[t.name]
             draw_stat_bar(
                 s,
-                (886, ty + 13, 108, 10),
-                shots + builds * 5,
+                (bar_x, ty + 13, bar_w, 10),
+                builds,
                 max_metric,
                 color=COLORS[idx],
                 radius=4,
@@ -703,7 +742,7 @@ class CareerView:
             txt(
                 s,
                 chip_text,
-                1148,
+                r_inner_x + r_inner_w - 10,
                 ty + 18,
                 TYPO["caption"],
                 INK if builds or shots else MUTED,
@@ -718,19 +757,30 @@ class CareerView:
                 )
                 hover_tip = (detail, self.mouse, COLORS[idx])
 
-        # 第三行：2×4 成就徽章墙（卡内直接展示精炼 1 行解锁条件，无需逐一悬停猜谜）
-        draw_panel(s, (24, 452, 1152, 334), style="panel", accent=GOLD)
-        draw_icon(s, "career", 50, 482, 20, GOLD)
-        txt(s, "成就", 72, 482, TYPO["h2"], INK, True)
-        txt(s, f"{unlocked_cnt} / {len(stats.achievements)}", 124, 482, TYPO["body"], GOLD, True)
+        # 第三行：2×4 成就徽章墙（底边 <= 784，留出 16px 画布底边距）
+        ach_y = 442
+        ach_h = H - ach_y - 16
+        draw_panel(s, (margin, ach_y, content_w, ach_h), style="panel", accent=GOLD)
+        draw_icon(s, "career", margin + 26, ach_y + 30, 20, GOLD)
+        txt(s, "成就", margin + 48, ach_y + 30, TYPO["h2"], INK, True)
+        txt(
+            s,
+            f"{unlocked_cnt} / {len(stats.achievements)}",
+            margin + 100,
+            ach_y + 30,
+            TYPO["body"],
+            GOLD,
+            True,
+        )
 
         accent_map = {"gold": GOLD, "teal": TEAL, "cyan": CYAN, "orange": ORANGE}
-        badge_w = 268
-        badge_h = 122
-        bx0 = 44
-        by0 = 512
-        col_gap = 13
+        bx0 = margin + 20
+        by0 = ach_y + 58
+        grid_w = content_w - 40
+        col_gap = 14
         row_gap = 14
+        badge_w = (grid_w - 3 * col_gap) // 4
+        badge_h = 128
         pulse_alpha = round(54 + 22 * math.sin(self._pulse * 2.4))
 
         for idx, ach in enumerate(stats.achievements):
@@ -748,13 +798,34 @@ class CareerView:
                 selected=ach.unlocked,
                 hover=hovered,
                 enabled=True,
-                accent=accent if ach.unlocked else EDGE,
+                accent=accent if ach.unlocked else "#464f62",
                 stripe=ach.unlocked,
                 radius=12,
             )
+            medal_icon = ("flag", "shield", "sword", "map", "target", "fire", "shield", "career")[
+                idx
+            ]
+            metal = accent if ach.unlocked else "#8894a8"
+            mx, my = bx + 34, by + 33
+            for d in (-1, 1):
+                x = mx + d * 7
+                pg.draw.polygon(
+                    s,
+                    "#a44938" if ach.unlocked else "#4e576e",
+                    [
+                        (x - 5, my + 7),
+                        (x + 5, my + 7),
+                        (x + 5, my + 25),
+                        (x, my + 21),
+                        (x - 5, my + 25),
+                    ],
+                )
+            for radius, color in ((19, "#10131e"), (17, metal), (14, "#2b3040")):
+                pg.draw.circle(s, color, (mx, my), radius)
+            draw_icon(s, medal_icon, mx, my, 18, metal)
             if ach.unlocked:
                 glow(s, bx + 34, by + 36, 22, accent, pulse_alpha)
-                draw_icon(s, "star", bx + 34, by + 36, 24, accent)
+                draw_icon(s, medal_icon, mx, my, 18, accent)
                 txt(
                     s,
                     ach.name,
@@ -763,7 +834,7 @@ class CareerView:
                     TYPO["body"] + 2,
                     INK,
                     True,
-                    maxw=118,
+                    maxw=badge_w - 150,
                     ellipsis=True,
                 )
                 draw_badge(
@@ -772,7 +843,7 @@ class CareerView:
                     by + 20,
                     "已达成",
                     color=accent,
-                    bg="#11232c",
+                    bg="#161a24",
                     icon="check",
                     font_size=TYPO["micro"],
                     height=22,
@@ -791,19 +862,18 @@ class CareerView:
                     ellipsis=True,
                 )
                 draw_stat_bar(
-                    s, (bx + 18, by + 98, badge_w - 36, 7), 1.0, 1.0, color=accent, radius=3
+                    s, (bx + 18, by + 100, badge_w - 36, 7), 1.0, 1.0, color=accent, radius=3
                 )
             else:
-                draw_icon(s, "lock", bx + 32, by + 32, 20, "#5d7489")
                 txt(
                     s,
                     ach.name,
-                    bx + 54,
+                    bx + 60,
                     by + 32,
                     TYPO["body"] + 1,
                     INK if hovered else MUTED,
                     True,
-                    maxw=104,
+                    maxw=badge_w - 166,
                     ellipsis=True,
                 )
                 txt(
@@ -822,7 +892,7 @@ class CareerView:
                     s,
                     ach.description,
                     bx + 18,
-                    by + 68,
+                    by + 70,
                     TYPO["caption"],
                     INK if hovered else MUTED,
                     False,
@@ -832,13 +902,39 @@ class CareerView:
                 )
                 draw_stat_bar(
                     s,
-                    (bx + 18, by + 96, badge_w - 36, 8),
+                    (bx + 18, by + 98, badge_w - 36, 8),
                     ach.ratio,
                     1.0,
                     color=accent,
                     radius=4,
                 )
 
+        if hover_tip is not None and self.stats.layouts:
+            from .atlas import draw_map_emblem
+
+            for idx, diff in enumerate(DIFFICULTIES):
+                if pg.Rect(left_x + 16, row2_y + 80 + idx * 39, left_w - 32, 33).collidepoint(
+                    self.mouse
+                ):
+                    key = "pass" if self.mouse[0] < col_div2 else "citadel"
+                    saved = dict(self.stats.layouts).get((key, diff))
+                    if saved and self.mouse[0] > col_div1:
+                        hp, rocks, towers = saved
+                        draw_panel(s, (748, row2_y, right_w, row2_h), style="panel", accent=GOLD)
+                        draw_map_emblem(
+                            s, (766, row2_y + 18, 200, 200), key, rocks=rocks, towers=towers
+                        )
+                        txt(s, "最佳通关防线", 994, row2_y + 65, 20, GOLD, True)
+                        txt(
+                            s,
+                            f"炉心 {hp}/{HP}   ·   {len(towers)} 座建筑",
+                            994,
+                            row2_y + 110,
+                            16,
+                            INK,
+                            True,
+                        )
+                        txt(s, "同地图、同难度剩余生命最高", 994, row2_y + 154, 14, MUTED)
         if hover_tip is not None:
             draw_tooltip(s, hover_tip[0], hover_tip[1], accent=hover_tip[2])
         return s

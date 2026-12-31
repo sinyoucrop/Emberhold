@@ -10,6 +10,7 @@ import pygame as pg
 
 from emberhold.agent import plan
 from emberhold.art import font, label
+from emberhold.chronicle import events
 from emberhold.config import HP, FireGate, Order, get_map_spec, normalize_order
 from emberhold.game import Game
 from emberhold.modifiers import NONE_MODIFIER, get_modifier
@@ -229,6 +230,9 @@ class RetryTests(unittest.TestCase):
             self.assertGreater(game.battle.result.releases, 0)
             self.assertIn("T26 迫击炮击中斥候", fire_summary(game.battle))
             self.assertIn("突破 1 人", fire_summary(game.battle))
+            marks = events(game.battle)
+            self.assertIn("趁装填推进", marks[26])
+            self.assertNotIn("集结释放", marks[26])
             save_match(game, "autosave")
             self.assertEqual(legacy.read_text(encoding="utf8"), '{"version":1}')
             self.assertEqual(load_match("autosave").history[-1].result, game.battle.result)

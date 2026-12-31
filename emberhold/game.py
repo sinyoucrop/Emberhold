@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pygame as pg
 
+from . import command_deck as deck
 from .advisor import preview_purchase
 from .advisor_panel import AdvisorPanel
 from .agent import (
@@ -34,6 +35,7 @@ from .art import (
     H,
     W,
     background,
+    background_damage_overlay,
     blast_ring,
     center,
     core,
@@ -88,6 +90,18 @@ from .config import (
     validate_difficulty,
 )
 from .defense_review import plan_wave
+from .layout import (
+    BOTTOM_LEGEND_Y,
+    MAP_PANEL,
+    MAP_SLOT_X,
+    MAP_SLOT_Y,
+    MAP_SPAN,
+    PANEL_H,
+    PANEL_W,
+    PANEL_X,
+    PANEL_Y,
+    TOPBAR_H,
+)
 from .menus import SaveLoadModal, SettingsModal
 from .modifiers import NONE_MODIFIER, WaveModifier, get_modifier, roll_modifiers
 from .reports import Battle, fire_summary, save
@@ -102,6 +116,9 @@ from .tutorial import TutorialGuide
 from .ui_skin import (
     draw_badge,
     draw_button,
+    draw_card,
+    draw_divider,
+    draw_hp_gauge,
     draw_icon,
     draw_icon_button,
     draw_panel,
@@ -112,7 +129,37 @@ from .ui_skin import (
     ease_out_cubic,
     wrap_text,
 )
-from .vfx import CombatVFX, compute_detour_steps
+from .vfx import (
+    AmbientEmbers,
+    BattleScarLayer,
+    CombatVFX,
+    compute_detour_steps,
+    draw_modifier_atmosphere,
+    draw_wave_atmosphere,
+)
+
+# Bundle C 锻造暗铁 × 灰石 × 熔金炉火 UI 局部色板（与 ui_skin.py 对齐）。
+_SLATE_BAR = "#141821"
+_SLATE_PANEL = "#1a1f29"
+_SLATE_CARD = "#212734"
+_SLATE_CARD_HOVER = "#2a3242"
+_SLATE_DARK = "#12161f"
+_SLATE_CHIP = "#1c222e"
+_SLATE_TROUGH = "#0e1118"
+_SLATE_OUTLINE = "#0d1017"
+_BRASS_EDGE = "#8c724b"
+_BORDER_HOVER = "#c9a05c"
+_FORGE_GOLD = "#ffb347"
+_BONE_MUTED = "#b4bdcc"
+_MOD_POS_BG = "#1b2c2a"
+_MOD_ACT_BG = "#261c34"
+_DANGER_BG = "#2d171d"
+_PANEL_RIGHT = PANEL_X + PANEL_W
+_PANEL_BOTTOM = PANEL_Y + PANEL_H
+_MAP_RIGHT = MAP_PANEL[0] + MAP_PANEL[2]
+_MAP_BOTTOM = MAP_PANEL[1] + MAP_PANEL[3]
+_MAP_CENTER_X = MAP_PANEL[0] + MAP_PANEL[2] // 2
+_LEGEND_CY = BOTTOM_LEGEND_Y + (H - BOTTOM_LEGEND_Y) // 2
 
 _DIFF_ACCENT_COLORS: dict[str, str] = {
     "teal": TEAL,
@@ -140,7 +187,7 @@ _TOWER_ROLES: tuple[str, ...] = (
 _ENEMY_ROLES: tuple[str, ...] = (
     "每拍 1 格 · 怕炮击溅射，可分兵诱炮",
     f"偶数拍 1 格 · {HEAVY_ARMOR} 护甲（狙击破甲克制）",
-    f"怕机枪 · 穿障 · 减免 {round((1 - SHADOW_MORTAR_RESIST) * 100)}% 迫击炮",
+    f"怕机枪 · 每拍 2 格 · 穿障 · 承受 {round(SHADOW_MORTAR_RESIST * 100)}% 炮伤",
 )
 
 
@@ -288,6 +335,7 @@ class Game:
         self.cash = spec.start_cash
         self.wave_opening = ({}, self.cash)
         self.hp = HP
+        self.deck = deck.Deck(getattr(self, "deck", None))
         self.history = []
         self.undo = []
         self.redo: list[tuple[dict, int]] = []
@@ -325,13 +373,83 @@ class Game:
         self._shake_t: float = 0.0
         self._anim_phase: float = 0.0
         self._dust_timer: float = 0.0
+        self.scars = BattleScarLayer(MAP_SPAN, MAP_SPAN)
+        self.embers = AmbientEmbers(MAP_PANEL, count=36)
         self.vfx = CombatVFX()
+        self.vfx.bind_scars(self.scars, origin=(MAP_SLOT_X, MAP_SLOT_Y))
+        self._tower_xp: dict[tuple[int, int], int] = {}
+        self._xp_view = None
+        self._modal_shade: pg.Surface = pg.Surface((W, H), pg.SRCALPHA)
+        self._modal_shade.fill((6, 8, 13, 206))
+        self._veil_cache: dict[tuple, pg.Surface] = {}
         self.timeline_rect = None
         self._last_sound_tick = None
         self._detour_steps = {}
         self._play_field: Field | None = None
         self._wave_smart_tags: tuple[str, ...] = ()
         self._weak_gate_name: str | None = None
+
+    def _tower_tier(self, cell: tuple[int, int]) -> int:
+        """返回纯视觉战勋等级（1: 0..2, 2: 3..7, 3: 8+），不影响任何战斗数值。"""
+        xp = self._tower_xp.get(cell, 0)
+        return 3 if xp >= 8 else (2 if xp >= 3 else 1)
+
+    def _refresh_tower_appearance(self) -> None:
+        """按当前可见的战报和播放拍数重建外观，跳过、拖动和重试均不累加。"""
+        count = len(self.history) if self.prep else self.index + 1
+        ticks = int(self.frame) + 1 if self.mode == "play" else None
+        board = self.board if self.prep else self.battle.board
+        last = self.history[count - 1] if count else None
+        if self._xp_view is not None:
+            previous, limit, layout = self._xp_view
+            if previous is last and limit == ticks and layout == board:
+                return
+        xp = dict.fromkeys(board, 0)
+        active = set(board)
+        for wave in reversed(self.history[:count]):
+            active = {cell for cell in active if wave.board.get(cell) == board[cell]}
+            if not active:
+                break
+            frames = wave.result.frames
+            if wave is last and ticks is not None:
+                frames = frames[:ticks]
+            for frame in frames:
+                for pos, _, _, dead in frame.shots:
+                    if pos in active:
+                        xp[pos] += 2 if dead else 1
+        self._tower_xp = xp
+        self._xp_view = (last, ticks, dict(board))
+
+    def _cached_rect_veil(
+        self, width: int, height: int, rgba: tuple[int, int, int, int], radius: int = 0
+    ) -> pg.Surface:
+        """缓存轻量半透明格面/遮罩矩形，避免每帧重复创建 SRCALPHA 表面。"""
+        key = (width, height, rgba, radius)
+        surf = self._veil_cache.get(key)
+        if surf is None:
+            if len(self._veil_cache) > 64:
+                self._veil_cache.clear()
+            surf = pg.Surface((width, height), pg.SRCALPHA)
+            if radius > 0:
+                rect(surf, rgba, (0, 0, width, height), radius)
+            else:
+                surf.fill(rgba)
+            self._veil_cache[key] = surf
+        return surf
+
+    def _live_hp(self) -> int:
+        """返回当前展示阶段对应的实时炉心生命值（回放时严格按播放拍揭示伤害）。"""
+        if self.mode == "play" and self.history:
+            frames = self.battle.result.frames
+            if not frames:
+                return self.battle.hp
+            t = min(len(frames) - 1, int(self.frame))
+            return self.battle.hp - (
+                frames[t].damage if self.frame - t > 0.91 else (frames[t - 1].damage if t else 0)
+            )
+        if not self.prep and self.history:
+            return self.battle.hp - self.battle.result.damage
+        return self.hp
 
     def _hover_build_error(self, p, k: int) -> str:
         """按当前棋盘、金币与悬停格缓存 build_error，确保任意态势模式下都所见即所得。"""
@@ -410,11 +528,24 @@ class Game:
         else:
             self._toast_kind = "info"
 
-    def _spawn_floater(self, x: float, y: float, text: str, color: str, duration: float = 0.85):
+    def _spawn_floater(
+        self,
+        x: float,
+        y: float,
+        text: str,
+        color: str,
+        duration: float = 0.85,
+        *,
+        via_vfx: bool = False,
+    ):
         """生成克制的局部世界浮字（-50金 / +30金 / +44金），纯视觉无逻辑副作用。"""
         if len(self._floaters) >= 6:
             self._floaters.pop(0)
-        self._floaters.append([float(x), float(y), text, color, 0.0, duration])
+        self._floaters.append([float(x), float(y), text, color, 0.0, duration, via_vfx])
+        if via_vfx:
+            self.vfx.emit_popup(
+                x, y, text, color, size=13, duration=duration, rise=22.0, slot_kind="num"
+            )
 
     def _spawn_pulse(self, x: float, y: float, color: str, duration: float = 0.32):
         """在建造/出售格子处生成单圈柔和涟漪。"""
@@ -498,7 +629,7 @@ class Game:
             self.cash += value
             sold_name = TOWERS[self.board.pop(p)].name
             self.toast(f"已出售 {sold_name}，返还 +{value} 金", kind="success")
-            self._spawn_floater(cx, cy - 10, f"+{value}金", TEAL)
+            self._spawn_floater(cx + 18, cy - 26, f"+{value}金", TEAL, via_vfx=True)
             self._spawn_pulse(cx, cy, GOLD)
             self.audio.play("sell")
         else:
@@ -507,7 +638,7 @@ class Game:
             self.cash -= cost
             self._empty_start_until = 0.0
             self.message = ""
-            self._spawn_floater(cx, cy - 10, f"-{cost}金", GOLD)
+            self._spawn_floater(cx + 18, cy - 26, f"-{cost}金", GOLD, via_vfx=True)
             self._spawn_pulse(cx, cy, COLORS[self.tool])
             self.audio.play("build")
 
@@ -524,7 +655,7 @@ class Game:
         self.board.pop(p)
         self.cash += value
         cx, cy = center(p, self.metrics)
-        self._spawn_floater(cx, cy - 10, f"+{value}金", TEAL)
+        self._spawn_floater(cx + 18, cy - 26, f"+{value}金", TEAL, via_vfx=True)
         self._spawn_pulse(cx, cy, GOLD)
         self.audio.play("sell")
         prefix = "已快捷出售" if quick else "已出售"
@@ -591,6 +722,8 @@ class Game:
         )
         banner_accent = VIOLET if w == 2 else (ORANGE if w == len(self.spec.budget) - 1 else GOLD)
         self._show_banner(f"第 {w + 1} 波来袭", banner_sub, banner_accent)
+        if len(self.history) > 1:
+            self.scars.fade_between_waves(0.65)
         self.start_play()
         if self.end:
             try:
@@ -658,6 +791,7 @@ class Game:
         """重置播放指针与战场特效。正式战斗与历史回放共用这个入口。"""
         self.frame = 0.0
         self.paused = False
+        self.deck.begin(self)
         self.mode = "play"
         self.alternate = False
         self._last_sound_tick = None
@@ -687,6 +821,32 @@ class Game:
             difficulty=self.battle.difficulty,
             ai_mode=self.battle.ai_mode,
         )
+        self.deck.index_events(self)
+        labels = self.deck.events.get(tick, ())
+        if self.deck.director and tick in self.deck.clips:
+            self.audio.play("medal" if not frame.events else "alarm")
+        if "集结释放" in labels:
+            self.audio.play("rally_horn")
+        elif "幽影穿障" in labels:
+            self.audio.play("phase_shift")
+        elif not tick and self.index + 1 == len(self.spec.budget):
+            self.audio.play("alarm")
+        elif not tick % 2 and any(
+            kind == 1 and uid not in frame.waiting for uid, kind, _, _ in frame.before
+        ):
+            self.audio.play("stone_step" if tick % 4 else "stomp")
+        if self.speed <= 1 and frame.shots:
+            firing = {board[q] for q, *_ in frame.shots}
+            if 2 in firing:
+                self.audio.play("falling")
+            elif 1 in firing:
+                self.audio.play("charge")
+            elif 0 in firing:
+                previous = self.battle.result.frames[tick - 1].shots if tick else ()
+                if not any(board[q] == 0 for q, *_ in previous):
+                    self.audio.play("spinup")
+                elif tick % 3 == 0:
+                    self.audio.play("casing")
         if frame.events:
             self.audio.play("leak", tick=tick)
             self._shake_t = 0.22
@@ -729,15 +889,26 @@ class Game:
             self.audio.play("defeat")
             return
         self.audio.play("victory")
+        if not self.battle.result.damage or self.index + 1 == len(self.spec.budget):
+            self.audio.play("cheer")
         if self.index == len(self.history) - 1 and not self.end:
             mod = get_modifier(self.battle.modifier)
             earned = self.spec.income + mod.effective_bonus_income(self.spec)
-            self._show_banner(f"第 {self.index + 1} 波守住", f"+{earned} 金", TEAL, duration=1.15)
-            self._spawn_floater(488, 54, f"+{earned}金", GOLD, duration=1.0)
+            if mod.is_positive:
+                self.audio.play("mint")
+            label = (
+                "完美防守"
+                if not self.battle.result.damage
+                else "险守成功"
+                if hp_after <= 5
+                else f"第 {self.index + 1} 波守住"
+            )
+            self._show_banner(label, f"+{earned} 金", TEAL, duration=1.15)
 
     def report(self, i):
         """切换到指定波次的战报，默认显示真实进攻路线。"""
         self.index = i
+        self.deck.finish(self)
         self.mode = "report"
         self.alternate = False
         self.vfx.reset()
@@ -746,10 +917,15 @@ class Game:
         """按实际帧间隔推进动画、战场冲击特效与微动效，一倍速时每个逻辑拍播放 0.385 秒。"""
         step_dt = max(0.0, float(dt))
         self._anim_phase += step_dt
+        if self.deck.brief and self.mode == "play":
+            self.deck.brief = max(0, self.deck.brief - step_dt)
+            return
+        self.deck.cues(self)
         if self._shake_t > 0.0:
             self._shake_t = max(0.0, self._shake_t - step_dt)
         if not self.paused or self.mode != "play":
             self.vfx.update(step_dt)
+        self.embers.update(step_dt)
         if self._banner is not None:
             b_title, b_sub, b_acc, b_age, b_dur = self._banner
             b_age += step_dt
@@ -768,8 +944,10 @@ class Game:
             self.advisor.advance()
             return
         if self.mode == "play" and not self.modal and not self.paused:
-            self.frame += step_dt * self.speed / 0.385
+            self.frame += step_dt * self.speed / 0.385 * self.deck.tempo(self)
             frames = self.battle.result.frames
+            if self.deck.advance_clip(self):
+                return
             if self.frame >= len(frames):
                 self._play_wave_end_sound()
                 self.report(self.index)
@@ -821,12 +999,14 @@ class Game:
         self.audio.muted = bool(new_settings.muted)
         self.speed = new_settings.default_speed
         self.overlay_mode = new_settings.default_overlay_mode
+        self.deck.layer = 0
         if self._on_settings_change is not None:
             self._on_settings_change(new_settings)
 
     def _open_settings_modal(self) -> None:
         self._settings_modal = SettingsModal(
             self.settings,
+            deck=self.deck,
             on_change=self._apply_settings,
             on_close=self._close_settings_modal,
         )
@@ -844,6 +1024,7 @@ class Game:
             on_load=self._handle_load_slot,
             on_delete=self._handle_delete_slot,
             on_close=self._close_saves_modal,
+            folder=self._saves_folder,
         )
         self.modal = "saves"
 
@@ -961,7 +1142,8 @@ class Game:
                 except ValueError as exc:
                     self.toast(str(exc))
                 else:
-                    self.undo.append((dict(self.board), self.cash))
+                    prev_board = dict(self.board)
+                    self.undo.append((prev_board, self.cash))
                     self.redo.clear()
                     self.board, self.cash = board, cash
                     self.toast(f"已建造 {len(choice.builds)} 座，花费 {choice.cost} 金币    Z 撤销")
@@ -980,6 +1162,8 @@ class Game:
             return
         if self.advisor:
             self.advisor_action(a)
+            return
+        if not self.modal and self.deck.action(self, a):
             return
         if self.modal == "settings":
             if self._settings_modal is None:
@@ -1145,14 +1329,16 @@ class Game:
         elif a == "start" and self.prep:
             self.pending = True
         elif a == "undo" and self.prep and self.undo:
-            self.redo.append((dict(self.board), self.cash))
+            prev_board = dict(self.board)
+            self.redo.append((prev_board, self.cash))
             self.board, self.cash = self.undo.pop()
             self._hover_err_key = None
             self.inspected_tile = None
             self.audio.play("undo")
             self.toast("已撤销")
         elif a == "redo" and self.prep and self.redo:
-            self.undo.append((dict(self.board), self.cash))
+            prev_board = dict(self.board)
+            self.undo.append((prev_board, self.cash))
             self.board, self.cash = self.redo.pop()
             self._hover_err_key = None
             self.inspected_tile = None
@@ -1163,7 +1349,8 @@ class Game:
             if opening_board == self.board and opening_cash == self.cash:
                 self.toast("当前已是本波初始防线")
             else:
-                self.undo.append((dict(self.board), self.cash))
+                prev_board = dict(self.board)
+                self.undo.append((prev_board, self.cash))
                 self.redo.clear()
                 self.board, self.cash = dict(opening_board), opening_cash
                 self._hover_err_key = None
@@ -1214,6 +1401,10 @@ class Game:
             b = self.history.pop()
             self.wave_opening = b.opening
             self.board, self.cash = dict(b.opening[0]), b.opening[1]
+            if not self.history:
+                self.scars.reset()
+            else:
+                self.scars.fade_between_waves(0.65)
             self.hp = b.hp
             self.undo.clear()
             self.redo.clear()
@@ -1245,6 +1436,7 @@ class Game:
                 + 0.32
             )
             self._last_sound_tick = int(self.frame)
+            self.vfx.reset()
 
     def drag(self, pos: tuple[int, int], buttons: tuple[int, ...]) -> None:
         """处理左键拖动：支持战斗时间轴连续拖动与设置音量条拖动。"""
@@ -1303,6 +1495,8 @@ class Game:
     def click(self, button):
         """先响应上层按钮，再处理弹窗遮罩关闭、教程防穿透与棋盘点选；右键取消工具或关闭弹窗。"""
         if self.pending:
+            return
+        if not self.modal and not self.advisor and self.deck.click(self, button):
             return
         if self.modal == "settings":
             if self._settings_modal is None:
@@ -1389,6 +1583,8 @@ class Game:
 
     def key(self, k):
         """同一按键按当前阶段分派，避免回放时误触发下一波。"""
+        if not self.modal and not self.advisor and self.deck.key(self, k):
+            return
         if self.advisor:
             if isinstance(self.advisor, BlueprintPanel):
                 if self.advisor.editing_name:
@@ -1608,48 +1804,44 @@ class Game:
             self._set_tooltip(tooltip, (r.centerx, anchor_y))
 
     def header(self):
-        """精炼顶栏：左标题(+档案槽)，中生命/金币/6波旗标进度，右统一地图种子与系统图标簇。"""
+        """精炼锻造顶栏（64px）：左徽标标题，中熔金 HP 槽/金币/6波里程碑，右齐平系统图标簇。"""
         s = self.s
-        rect(s, "#111c28", (0, 0, W, 72))
-        ln(s, EDGE, (0, 71), (W, 71))
-        emblem(s, 36, 36, 24)
-        txt(s, "余烬要塞", 68, 36, 21, INK, True)
-        for x in (248, 420, 530, 732):
-            ln(s, EDGE, (x, 18), (x, 54))
-        hp = self.hp
-        if self.mode == "play":
-            frames = self.battle.result.frames
-            t = int(self.frame)
-            # 顶栏按当前播放进度显示历史生命，不能提前泄露后续几拍的伤害。
-            hp = self.battle.hp - (
-                frames[t].damage if self.frame - t > 0.91 else frames[t - 1].damage if t else 0
-            )
-        elif not self.prep:
-            hp = self.battle.hp - self.battle.result.damage
-        hp_col = RED if hp * 3 <= HP else (GOLD if hp * 3 <= HP * 2 else TEAL)
-        draw_icon(s, "heart", 264, 25, 16, hp_col)
-        txt(s, f"{hp} / {HP}", 410, 25, 19, hp_col, True, "right")
-        filled_pips = round(15 * max(0, hp) / max(1, HP))
-        for i in range(15):
-            rect(s, hp_col if i < filled_pips else EDGE, (256 + i * 10, 47, 8, 6), 2)
-        gem(s, 444, 36)
-        txt(s, self.cash if self.prep else self.battle.cash, 518, 36, 22, GOLD, True, "right")
+        rect(s, _SLATE_BAR, (0, 0, W, TOPBAR_H))
+        draw_divider(s, 0, TOPBAR_H - 1, W, ornate=False)
+        emblem(s, 34, 32, 22)
+        txt(s, "余烬要塞", 62, 32, 20, INK, True)
+        for x in (204, 412, 526, 732):
+            ln(s, EDGE, (x, 14), (x, 50))
+        hp = self._live_hp()
+        hp_col = RED if hp * 3 <= HP else (GOLD if hp * 3 <= HP * 2 else _FORGE_GOLD)
+        draw_icon(s, "heart", 222, 32, 16, hp_col)
+        draw_hp_gauge(s, (238, 18, 162, 28), hp, HP, label_text="炉心")
+        self.deck.gauge(self, hp, HP)
+        from .stage import purse
+
+        purse(self)
 
         # PvZ 风格 6 波旗标里程碑进度条
         total_waves = len(self.spec.budget)
         cur_w = self.w
         mod = self.current_modifier
-        draw_icon(s, "flag", 548, 22, 14, GOLD)
-        txt(s, f"第 {cur_w + 1}/{total_waves} 波", 562, 22, 14, INK, True)
+        draw_icon(s, "flag", 542, 20, 14, GOLD)
+        txt(s, f"第 {cur_w + 1}/{total_waves} 波", 556, 20, 13, INK, True)
         if not mod.is_none:
             mod_col = TEAL if mod.is_positive else GOLD
-            txt(s, mod.name, 722, 22, 12, mod_col, True, "right", maxw=86)
+            txt(s, mod.name, 720, 20, 12, mod_col, True, "right", maxw=88)
         milestones = []
         span = max(1, total_waves - 1)
         for idx in range(total_waves):
             m_ratio = idx / span
-            if idx < len(self.history):
-                m_col = TEAL
+            if idx < len(self.history) and not (idx == cur_w and self.mode == "play"):
+                m_col = (
+                    TEAL
+                    if not self.history[idx].result.damage
+                    else ORANGE
+                    if self.history[idx].hp > self.history[idx].result.damage
+                    else RED
+                )
             elif idx == cur_w:
                 m_col = GOLD
             elif idx == 2:
@@ -1660,16 +1852,16 @@ class Game:
                 m_col = MUTED
             milestones.append((m_ratio, m_col))
         prog_ratio = cur_w / span if total_waves > 1 else 1.0
-        wave_bar = pg.Rect(540, 44, 182, 10)
+        wave_bar = pg.Rect(538, 39, 182, 10)
         draw_progress_bar(
             s,
             wave_bar,
             prog_ratio,
-            fill_color=TEAL,
+            fill_color=_FORGE_GOLD,
             milestones=milestones,
             current_idx=cur_w,
         )
-        wave_hit = pg.Rect(536, 10, 192, 52)
+        wave_hit = pg.Rect(534, 8, 194, 48)
         if wave_hit.collidepoint(self.mouse) and not self.modal and not self.advisor:
             budget_now = mod.effective_budget(cur_w, self.spec.budget)
             w_lines = [
@@ -1685,10 +1877,10 @@ class Game:
                 GOLD,
             )
 
-        # 右侧统一收口（与侧栏 744..1176 齐平）：静音 + 完整地图/种子按钮 + 5枚对称系统图标
+        # 右侧统一收口（与右侧战术栏 748..1264 齐平）：静音 + 地图种子 + 分隔 + 5枚系统图标
         self.icon_btn(
-            744,
-            16,
+            PANEL_X,
+            12,
             40,
             40,
             "audio_off" if self.audio.muted else "audio_on",
@@ -1700,9 +1892,9 @@ class Game:
         short_map = "灰壁" if self.spec.key == CLASSIC_SPEC.key else "中庭"
         mode_title = f"{short_map}·经典" if self.classic else f"{short_map} #{self.seed}"
         self.btn(
-            792,
-            16,
-            144,
+            PANEL_X + 48,
+            12,
+            184,
             40,
             mode_title,
             "mode_switch",
@@ -1711,54 +1903,29 @@ class Game:
             icon="map",
             tooltip="切换随机/经典地形或配置新局重开",
         )
-        self.icon_btn(
-            944,
-            16,
-            40,
-            40,
-            "book",
-            "almanac",
-            enabled=not self.pending,
-            icon_size=19,
-            tooltip="动态图鉴 [G]",
+        ln(s, EDGE, (1004, 16), (1004, 48))
+        sys_icons = (
+            ("book", "almanac", "动态图鉴 [G]"),
+            ("save", "saves", "存档与读档"),
+            ("settings", "settings", "系统设置"),
+            ("help", "help", "玩法速查 [F1]"),
         )
-        self.icon_btn(
-            992,
-            16,
-            40,
-            40,
-            "save",
-            "saves",
-            enabled=not self.pending,
-            icon_size=19,
-            tooltip="存档与读档",
-        )
-        self.icon_btn(
-            1040,
-            16,
-            40,
-            40,
-            "settings",
-            "settings",
-            enabled=not self.pending,
-            icon_size=19,
-            tooltip="系统设置",
-        )
-        self.icon_btn(
-            1088,
-            16,
-            40,
-            40,
-            "help",
-            "help",
-            enabled=not self.pending,
-            icon_size=19,
-            tooltip="玩法速查 [F1]",
-        )
+        for idx, (ico, key, tip_t) in enumerate(sys_icons):
+            self.icon_btn(
+                1024 + idx * 50,
+                12,
+                40,
+                40,
+                ico,
+                key,
+                enabled=not self.pending,
+                icon_size=19,
+                tooltip=tip_t,
+            )
         if self.has_title:
             self.icon_btn(
-                1136,
-                16,
+                1224,
+                12,
                 40,
                 40,
                 "home",
@@ -1769,8 +1936,8 @@ class Game:
             )
         else:
             self.icon_btn(
-                1136,
-                16,
+                1224,
+                12,
                 40,
                 40,
                 "pause",
@@ -1793,7 +1960,7 @@ class Game:
             points = [center(p, m) for p in path]
             if self.settings.high_contrast:
                 pg.draw.lines(s, "#ffffff", False, points, max(7, round(9 * m.scale)))
-            pg.draw.lines(s, "#11222b", False, points, max(5, round(7 * m.scale)))
+            pg.draw.lines(s, _SLATE_OUTLINE, False, points, max(5, round(7 * m.scale)))
             pg.draw.lines(s, color, False, points, max(2, round(3 * m.scale)))
             for j, ((x, y), (z, t)) in enumerate(zip(points, points[1:])):
                 if j % 2:
@@ -1811,8 +1978,24 @@ class Game:
                     ],
                 )
         for i, g in enumerate(self.spec.gates):
-            portal(s, *center(g, m), i, direction=gate_direction(g, self.spec), r=icon_r)
-        core(s, *center(self.spec.core, m), r=icon_r)
+            gx, gy = center(g, m)
+            p_wave = math.sin(self._anim_phase * 2.8 + i * 1.1)
+            glow(
+                s,
+                gx,
+                gy,
+                max(12, round((19 + 3 * p_wave) * m.scale)),
+                ORANGE,
+                50 + round(16 * p_wave),
+            )
+            portal(s, gx, gy, i, direction=gate_direction(g, self.spec), r=icon_r)
+        core(
+            s,
+            *center(self.spec.core, m),
+            r=icon_r,
+            hp_ratio=max(0.0, min(1.0, self._live_hp() / max(1, HP))),
+            pulse=self._anim_phase,
+        )
 
     def _hover_enemy_tip(self, p) -> str:
         """返回战斗播放或暂停阶段悬停格 p 的敌军与待入场城门详情。"""
@@ -1906,7 +2089,9 @@ class Game:
                 else frozenset()
             )
         )
-        if self.settings.show_coords:
+        self.deck.terrain(self)
+        self.deck.construction(self)
+        if self.settings.show_coords and not self.deck.focus:
             ruler_size = 11 if spec.size <= 16 else 10
             hover_valid = p in self.terrain.ground | self.terrain.rocks and not self.modal
             for idx in range(spec.size):
@@ -1916,9 +2101,9 @@ class Game:
                 row_hi = hover_valid and p[1] == idx
                 rect(
                     s,
-                    "#1d3848" if col_hi else "#142230",
+                    _SLATE_CARD_HOVER if col_hi else _SLATE_CHIP,
                     (col_x - 10, m.y - 19, 20, 15),
-                    4,
+                    3,
                 )
                 txt(
                     s,
@@ -1926,15 +2111,15 @@ class Game:
                     col_x,
                     m.y - 11,
                     ruler_size,
-                    GOLD if col_hi else TEAL,
+                    GOLD if col_hi else _BONE_MUTED,
                     True,
                     "center",
                 )
                 rect(
                     s,
-                    "#1d3848" if row_hi else "#142230",
+                    _SLATE_CARD_HOVER if row_hi else _SLATE_CHIP,
                     (m.x - 31, row_y - 8, 22, 16),
-                    4,
+                    3,
                 )
                 txt(
                     s,
@@ -1942,7 +2127,7 @@ class Game:
                     m.x - 20,
                     row_y,
                     ruler_size + 1,
-                    GOLD if row_hi else TEAL,
+                    GOLD if row_hi else _BONE_MUTED,
                     True,
                     "center",
                 )
@@ -1962,12 +2147,25 @@ class Game:
                 ground_paths = {route.path for route in defense.safest_routes}
                 if shadow_weak is not None and shadow_weak.path not in ground_paths:
                     dashed_route(s, shadow_weak.path, VIOLET, True, m)
-            for i, g in enumerate(spec.gates):
-                portal(s, *center(g, m), i, direction=gate_direction(g, spec), r=icon_r)
-            core(s, *center(spec.core, m), r=icon_r)
-        if self.mode == "report" and not self.advisor:
+        if self.mode == "report" and not self.advisor and not self.deck.report_layer:
             d = self.battle.decision
             self.routes(d.rival if self.alternate else d.team, CYAN if self.alternate else ORANGE)
+        # 所有阶段均叠加呼吸脉动城门光晕，使传送门保持鲜活。
+        for i, g in enumerate(spec.gates):
+            gx, gy = center(g, m)
+            p_wave = math.sin(self._anim_phase * 2.8 + i * 1.1)
+            glow(
+                s,
+                gx,
+                gy,
+                max(12, round((19 + 3 * p_wave) * m.scale)),
+                ORANGE,
+                48 + round(16 * p_wave),
+            )
+            portal(s, gx, gy, i, direction=gate_direction(g, spec), r=icon_r)
+        from .scenery import gate_flare
+
+        gate_flare(self)
         # 若有就地检视中的已建塔，始终显示其实际射程覆盖与高亮边框
         if (
             self.prep
@@ -1980,12 +2178,8 @@ class Game:
             ik = board[ip]
             if ik < 3:
                 ir = mod.effective_radius(TOWERS[ik].radius)
-                icover = pg.Surface((tile_size, tile_size), pg.SRCALPHA)
-                rect(
-                    icover,
-                    (*pg.Color(COLORS[ik])[:3], 44),
-                    (0, 0, tile_size, tile_size),
-                    tile_rad,
+                icover = self._cached_rect_veil(
+                    tile_size, tile_size, (*pg.Color(COLORS[ik])[:3], 44), tile_rad
                 )
                 for q in self.terrain.ground:
                     if dist(ip, q) <= ir:
@@ -1994,7 +2188,7 @@ class Game:
             ia, ib = center(ip, m)
             rect(s, GOLD, (ia - half, ib - half, m.cell + 1, m.cell + 1), tile_rad + 2, 2)
         near_tile_tag: tuple[int, int, str, str] | None = None
-        if p in self.terrain.ground | self.terrain.rocks and not self.modal:
+        if p in self.terrain.ground | self.terrain.rocks and not self.modal and not self.deck.focus:
             a, b = center(p, m)
             enemy_tip = self._hover_enemy_tip(p) if not self.advisor else ""
             is_sell_mode = self.prep and self.tool == 4
@@ -2013,10 +2207,8 @@ class Game:
             )
             if k is not None and k < 3 and (valid or p in board):
                 r = mod.effective_radius(TOWERS[k].radius)
-                cover = pg.Surface((tile_size, tile_size), pg.SRCALPHA)
-                rect(cover, (*pg.Color(COLORS[k])[:3], 41), (0, 0, tile_size, tile_size), tile_rad)
-                rect(
-                    cover, (*pg.Color(COLORS[k])[:3], 62), (0, 0, tile_size, tile_size), tile_rad, 1
+                cover = self._cached_rect_veil(
+                    tile_size, tile_size, (*pg.Color(COLORS[k])[:3], 41), tile_rad
                 )
                 for q in self.terrain.ground:
                     if dist(p, q) <= r:
@@ -2029,9 +2221,8 @@ class Game:
                 refund = price_ * 3 // 5
                 tip = f"{name}    出售 +{refund} 金" if self.prep else name
                 if is_sell_mode:
-                    sell_tint = pg.Surface((tile_size, tile_size), pg.SRCALPHA)
-                    rect(
-                        sell_tint, (*pg.Color(RED)[:3], 68), (0, 0, tile_size, tile_size), tile_rad
+                    sell_tint = self._cached_rect_veil(
+                        tile_size, tile_size, (*pg.Color(RED)[:3], 68), tile_rad
                     )
                     s.blit(sell_tint, (a - half + 1, b - half + 1))
                     near_tile_tag = (a, b - half - 14, f"出售 +{refund}金", GOLD)
@@ -2055,6 +2246,8 @@ class Game:
                         )
                 else:
                     tip += "    可贴塔导流（幽影可穿行）"
+                if k != 3:
+                    tip += f"    战勋{self._tower_tier(p)}阶·战勋外观（纯视觉）"
                 if p in jammed:
                     tip += "    [电磁干扰]"
                 if enemy_tip:
@@ -2078,8 +2271,9 @@ class Game:
                 tip = "岩石    阻挡通行，不阻挡射击"
             elif self.prep and k is not None and k < 4:
                 if hover_err:
-                    bad_tint = pg.Surface((tile_size, tile_size), pg.SRCALPHA)
-                    rect(bad_tint, (*pg.Color(RED)[:3], 54), (0, 0, tile_size, tile_size), tile_rad)
+                    bad_tint = self._cached_rect_veil(
+                        tile_size, tile_size, (*pg.Color(RED)[:3], 54), tile_rad
+                    )
                     s.blit(bad_tint, (a - half + 1, b - half + 1))
                     tip = f"{TOWERS[k].name}    {hover_err}"
                     near_tile_tag = (a, b - half - 14, _short_error_tag(hover_err), RED)
@@ -2103,10 +2297,10 @@ class Game:
                             f"此格 {cur_risk:.0f}/拍({cur_cov}塔)   "
                             f"新覆盖 +{preview.new_covered} 格"
                         )
-                    tower(s, a, b, k, max(10, round(15 * m.scale)))
+                    self.deck.ghost(self, a, b, k)
                 else:
                     tip = f"{TOWERS[k].name}    -{TOWERS[k].cost} 金    左键放置    右键取消"
-                    tower(s, a, b, k, max(10, round(15 * m.scale)))
+                    self.deck.ghost(self, a, b, k)
             elif defense is not None and p in defense.risk:
                 cur_risk = defense.risk[p]
                 cur_cov = defense.coverage[p]
@@ -2141,17 +2335,7 @@ class Game:
                 outline_w,
             )
         # 实时绘制炉心动态脉动状态（随当前生命比例从青色过渡至金黄/猩红告警）
-        live_hp = self.hp
-        if self.mode == "play" and self.history:
-            frames_now = self.battle.result.frames
-            t_now = min(len(frames_now) - 1, int(self.frame))
-            live_hp = self.battle.hp - (
-                frames_now[t_now].damage
-                if self.frame - t_now > 0.91
-                else (frames_now[t_now - 1].damage if t_now else 0)
-            )
-        elif not self.prep and self.history:
-            live_hp = self.battle.hp - self.battle.result.damage
+        live_hp = self._live_hp()
         core(
             s,
             *center(spec.core, m),
@@ -2161,6 +2345,16 @@ class Game:
         )
         for q, k in board.items():
             cx, cy = center(q, m)
+            t_tier = self._tower_tier(q)
+            links = (
+                sum(
+                    1 << i
+                    for i, (dx, dy) in enumerate(((0, -1), (1, 0), (0, 1), (-1, 0)))
+                    if board.get((q[0] + dx, q[1] + dy)) == 3
+                )
+                if k == 3
+                else 0
+            )
             if self.mode == "play":
                 ox, oy = self.vfx.tower_offset(q)
                 tower(
@@ -2172,9 +2366,12 @@ class Game:
                     aim_angle=self.vfx.tower_aim(q),
                     recoil=self.vfx.tower_recoil(q),
                     flash=self.vfx.tower_flash(q),
+                    phase=self._anim_phase,
+                    links=links,
+                    tier=t_tier,
                 )
             else:
-                tower(s, cx, cy, k, icon_r)
+                tower(s, cx, cy, k, icon_r, phase=self._anim_phase, links=links, tier=t_tier)
             if self.settings.high_contrast:
                 rect(
                     s,
@@ -2183,7 +2380,25 @@ class Game:
                     tile_rad + 1,
                     2,
                 )
+            if self.mode == "play" and k != 3 and not self.deck.focus:
+                delay = TOWERS[k].interval + int(q in jammed)
+                if delay > 1:
+                    for j in range(delay):
+                        col = VIOLET if q in jammed else COLORS[k]
+                        rect(
+                            s,
+                            col if j <= int(self.frame) % delay else "#222431",
+                            (cx - delay * 3 + j * 6, cy + 12, 5, 2),
+                        )
             if q in jammed:
+                if not self.deck.reduced and int(self._anim_phase * 6) % 5 < 2:
+                    pg.draw.lines(
+                        s,
+                        CYAN,
+                        False,
+                        [(cx + 9, cy - 18), (cx + 3, cy - 10), (cx + 9, cy - 11), (cx + 2, cy - 3)],
+                        2,
+                    )
                 jammed_badge(s, cx, cy, scale=m.scale)
         if near_tile_tag is not None and not self.advisor:
             tx_c, ty_c, tag_txt, tag_col = near_tile_tag
@@ -2193,8 +2408,8 @@ class Game:
                 max(m.x + tw // 2, min(m.x + m.cell * spec.size - tw // 2, tx_c)),
                 max(m.y + 12, ty_c),
             )
-            rect(s, "#101b27", trect, 6)
-            rect(s, tag_col, trect, 6, 1)
+            rect(s, _SLATE_DARK, trect, 4)
+            rect(s, tag_col, trect, 4, 1)
             txt(s, tag_txt, *trect.center, 11, tag_col, True, "center", tw - 8)
         if self.advisor:
             return
@@ -2211,18 +2426,18 @@ class Game:
         if self.tutorial is not None and self.tutorial.active:
             return
         if tip:
-            txt(s, f"({p[0]}, {p[1]})", 30, 784, 15, TEAL, True)
-            txt(s, tip, 114, 784, 15, INK, False, "left", 594)
+            txt(s, f"({p[0]}, {p[1]})", 24, _LEGEND_CY, 14, TEAL, True)
+            txt(s, tip, 102, _LEGEND_CY, 14, INK, False, "left", 622)
         elif defense is not None:
             for x, level, label_text in [
-                (34, 0, "盲区"),
-                (94, 1, "低"),
-                (136, 2, "中"),
-                (178, 3, "高"),
+                (28, 0, "盲区"),
+                (88, 1, "低"),
+                (132, 2, "中"),
+                (176, 3, "高"),
                 (220, 4, "集火"),
             ]:
-                dot(s, HEAT_COLORS[level], (x, 784), 5)
-                txt(s, label_text, x + 10, 784, 13, MUTED)
+                dot(s, HEAT_COLORS[level], (x, _LEGEND_CY), 5)
+                txt(s, label_text, x + 10, _LEGEND_CY, 13, MUTED)
             weak = defense.weakest_gate
             ratio = round(defense.coverage_ratio * 100)
             summary = f"覆盖 {ratio}%"
@@ -2231,34 +2446,34 @@ class Game:
             txt(
                 s,
                 summary,
-                708,
-                784,
+                _MAP_RIGHT - 8,
+                _LEGEND_CY,
                 14,
                 GOLD if self.overlay_mode == 2 else TEAL,
                 True,
                 "right",
-                400,
+                420,
             )
         else:
             for x, c, m_text in [
-                (36, ORANGE, "入口"),
-                (108, TEAL, "炉心"),
-                (180, GOLD, "护域"),
-                (252, "#8596a6", "岩石"),
+                (28, ORANGE, "入口"),
+                (100, TEAL, "炉心"),
+                (172, CYAN, "护域"),
+                (244, "#8596a6", "岩石"),
             ]:
-                dot(s, c, (x, 784), 5)
-                txt(s, m_text, x + 11, 784, 14, MUTED)
+                dot(s, c, (x, _LEGEND_CY), 5)
+                txt(s, m_text, x + 11, _LEGEND_CY, 14, MUTED)
             if self.prep and self.tool is None:
                 txt(
                     s,
                     "点已建塔检视 · 右键快捷出售",
-                    708,
-                    784,
+                    _MAP_RIGHT - 8,
+                    _LEGEND_CY,
                     13,
                     MUTED,
                     False,
                     "right",
-                    320,
+                    360,
                 )
 
     def animate(self):
@@ -2377,18 +2592,34 @@ class Game:
             drawn_intents += 1
         positions = {i: center(p, m) for i, k, p, hp in before}
         self.vfx.draw_under_units(s)
+        if not self.deck.reduced:
+            from .ordnance import draw_ordnance
+
+            draw_ordnance(self)
         hit_ids_now = {i for _, i, _, _ in shots}
         mortar_blasted = set()
         for pos, i, hit, dead in shots:
             x, y = positions[i]
             # 若玩家手动步进/拖动时间轴停在某拍（未走 update 触发粒子），仍保留清晰即刻弹道与爆破环
-            if f < 0.39 and not self.vfx.beams:
+            if (
+                f < 0.39
+                and not self.vfx.beams
+                and pos not in mortar_blasted
+                and (b.board[pos] != 2 or self.paused)
+            ):
                 c = COLORS[b.board[pos]]
                 ln(s, c, center(pos, m), (x, y), max(2, round(4 * scale)))
                 ln(s, INK, center(pos, m), (x, y), 1)
                 glow(s, x, y, max(14, round(22 * scale)), c, 175)
             if b.board[pos] == 2 and pos not in mortar_blasted:
                 mortar_blasted.add(pos)
+                if f < 0.48:
+                    target = next(cell for uid, _, cell, _ in before if uid == i)
+                    for tile in self.terrain.ground:
+                        if dist(tile, target) <= MORTAR_SPLASH_RADIUS:
+                            box = pg.Rect(0, 0, m.cell - 3, m.cell - 3)
+                            box.center = center(tile, m)
+                            pg.draw.rect(s, GOLD if f < 0.2 else ORANGE, box, 2, 4)
                 blast_ring(s, x, y, f, scale=scale)
             if dead and f < 0.72 and not self.vfx.sparks:
                 dot(s, GOLD, (x, y), max(3, int((5 + 19 * f) * scale)), 2)
@@ -2418,8 +2649,32 @@ class Game:
         for wx, wy in waiting_centers:
             rally_ring(s, wx, wy, f, scale=scale, elite=True)
 
+        is_final_wave = self.index == len(self.spec.budget) - 1
+        is_surge = mod.key == "surge"
+        elite_uid: int | None = None
+        if horde_sprites and (is_final_wave or is_surge or horde_overflows):
+
+            def _steps_remaining(sp) -> float:
+                path = b.decision.team[sp.uid][1]
+                return float(len(path) - 1 - before_steps.get(sp.uid, 0))
+
+            heavies = [sp for sp in horde_sprites if sp.kind == 1]
+            if heavies:
+                elite_uid = min(heavies, key=_steps_remaining).uid
+            elif horde_overflows:
+                ov_kind = horde_overflows[0].kind
+                matches = [sp for sp in horde_sprites if sp.kind == ov_kind]
+                if matches:
+                    elite_uid = min(matches, key=_steps_remaining).uid
+            elif is_surge or is_final_wave:
+                non_scouts = [sp for sp in horde_sprites if sp.kind == 2]
+                elite_uid = min(non_scouts or horde_sprites, key=_steps_remaining).uid
+
         hit_offset_fn = getattr(self.vfx, "unit_hit_offset", None)
         live_positions: dict[int, tuple[int, int]] = {}
+        occupied = [pg.Rect(0, 0, 32, 32) for _ in self.spec.gates]
+        for box, gate in zip(occupied, self.spec.gates):
+            box.center = center(gate, m)
         for sp in horde_sprites:
             hx, hy = hit_offset_fn(sp.uid) if callable(hit_offset_fn) else (0, 0)
             rx = round(sp.x + hx)
@@ -2435,17 +2690,30 @@ class Game:
                 rx,
                 ry,
                 sp.kind,
-                sp.radius,
+                sp.radius + (2 if sp.kind == 0 else 1),
                 hit_flash=hf,
                 phase=self._anim_phase,
                 hop=sp.hop,
                 facing=sp.facing,
                 ground_shadow=True,
+                elite=(sp.uid == elite_uid),
+                variant=sp.uid,
+                health_ratio=sp.hp / mod.unit_health(sp.kind),
+                phasing=(sp.kind == 2 and b.board.get(sp.cell) == 3),
             )
+            head = (22 if sp.kind == 0 else 34) + (4 if sp.uid == elite_uid else 0)
+            occupied.append(
+                pg.Rect(rx - sp.radius, ry - round(sp.hop) - head, 2 * sp.radius, head + 10)
+            )
+            if mod.key == "armored":
+                draw_icon(s, "shield", rx + 11, ry - 9, 11, ORANGE)
             if sp.show_bar:
                 ratio = min(1.0, max(0.0, sp.hp / mod.unit_health(sp.kind)))
-                by = ry - round(sp.hop) - sp.bar_y_off
+                by = ry - round(sp.hop) - max(sp.bar_y_off, head + 4)
+                if by < MAP_SLOT_Y:
+                    by = ry + 12
                 bar_h = 4 if sp.kind == 1 else 3
+                occupied.append(pg.Rect(rx - sp.bar_w // 2, by - 2, sp.bar_w, bar_h + 4))
                 rect(s, "#0a121b", (rx - sp.bar_w // 2, by, sp.bar_w, bar_h), 1)
                 rect(
                     s,
@@ -2454,28 +2722,19 @@ class Game:
                     1,
                 )
 
+        self.deck.tracked = live_positions
         for ov in horde_overflows:
             ov_txt = f"×{ov.count}"
             ov_sz = max(10, round(11 * scale))
             ov_w = label(ov_txt, ov_sz, INK, True).get_width() + 10
             ov_h = max(15, round(17 * scale))
             ov_r = pg.Rect(ov.x - ov_w // 2, ov.y - ov_h // 2, ov_w, ov_h)
-            rect(s, "#0e1724", ov_r, 6)
-            rect(s, ENEMY[ov.kind], ov_r, 6, 1)
+            rect(s, _SLATE_DARK, ov_r, 4)
+            rect(s, ENEMY[ov.kind], ov_r, 4, 1)
             txt(s, ov_txt, *ov_r.center, ov_sz, INK, True, "center")
 
-        self.vfx.draw_over_units(s)
-        # 直接读取帧内命令，拖动回放时不依赖粒子系统的时钟。
-        for uid, reason in frame.signals:
-            if uid not in live_positions:
-                continue
-            tx, ty = live_positions[uid]
-            tx = max(m.x + 48, min(tx, m.x + m.cell * self.spec.size - 48))
-            ty = max(m.y + 12, ty - enemy_r - 20)
-            color = GOLD if uid in frame.waiting else CYAN
-            rect(s, "#0a1725", (tx - 46, ty - 10, 92, 20), 6)
-            txt(s, reason, tx, ty, 13, color, True, "center")
-            break
+        damage_labels = []
+        bounds = self.vfx.label_bounds(s)
         if self.settings.show_damage_numbers and f < 0.72:
             hit_counts: dict[tuple[int, int], int] = {}
             fan_x = (0, -16, 16, -26, 26)
@@ -2490,147 +2749,93 @@ class Game:
                 dx_pos = x + off_x
                 dy = max(m.y + 8, y - rise)
                 sz = dmg_size + (2 if dead else 0)
-                txt(s, f"-{hit}", dx_pos + 1, dy + 1, sz, "#091018", True, "center")
-                txt(s, f"-{hit}", dx_pos, dy, sz, GOLD if dead else INK, True, "center")
+                value = f"-{hit}"
+                color = GOLD if dead else INK
+                box = label(value, sz, color, True).get_rect(center=(dx_pos, dy))
+                target = self.vfx.place_label(box.inflate(2, 2), bounds, occupied)
+                if target:
+                    damage_labels.append((value, target.center, sz, color))
+        self.vfx.draw_over_units(s, occupied=occupied)
+        for value, (x, y), sz, color in damage_labels:
+            for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                txt(s, value, x + ox, y + oy, sz, _SLATE_OUTLINE, True, "center")
+            txt(s, value, x, y, sz, color, True, "center")
         if events and f > 0.74:
             x, y = center(self.spec.core, m)
             glow(s, x, y, max(36, round(54 * scale)), RED, 220)
             if not self.vfx.popups:
                 txt(s, "-" + str(sum(v for _, v in events)), x - 5, y - 30, 21, RED, True, "right")
-        # 全程常驻棋盘顶边战术胶囊：Citadel 等含北门地图靠左上空位避让北门图标
-        intent_tags = self._wave_smart_tags or tuple(tactics_tags(b.decision.team, self.spec))
-        if intent_tags:
-            alpha = 232 if self.frame < 8.0 else 192
-            msg = "AI 战术：" + " · ".join(intent_tags)
-            tw = label(msg, 12, GOLD, True).get_width()
-            north_gates = [g for g in self.spec.gates if g[1] == 0]
-            if north_gates:
-                pill_x = m.x + 8
-                north_left = min(center(g, m)[0] for g in north_gates) - m.half - 8
-                max_pill_w = max(180, min(610, north_left - pill_x))
-                pill_w = min(max_pill_w, tw + 26)
-            else:
-                pill_w = min(610, tw + 30)
-                pill_x = m.x + (m.cell * self.spec.size - pill_w) // 2
-            pill_h = 26
-            pill_y = 164 if self._banner is not None else max(112, m.y + 6)
-            pill = pg.Surface((pill_w, pill_h), pg.SRCALPHA)
-            pg.draw.rect(pill, (12, 22, 34, alpha), (0, 0, pill_w, pill_h), border_radius=13)
-            pg.draw.rect(
-                pill,
-                (*pg.Color(CYAN)[:3], alpha),
-                (0, 0, pill_w, pill_h),
-                1,
-                border_radius=13,
-            )
-            s.blit(pill, (pill_x, pill_y))
-            txt(
-                s,
-                msg,
-                pill_x + pill_w // 2,
-                pill_y + pill_h // 2,
-                12,
-                GOLD,
-                True,
-                "center",
-                pill_w - 18,
-            )
 
     def prep_panel(self):
-        """PvZ 风格种子卡布防栏 + 紧凑图标工具条 + 极简敌情卡片。"""
+        """战术图层与双列军械工坊。"""
         s = self.s
-        draw_panel(s, (744, 86, 432, 424), style="panel", accent=TEAL)
-        overlay_label, overlay_style = (
-            ("态势", "normal"),
-            ("热力", "selected"),
-            ("热力+路", "gold"),
-        )[self.overlay_mode]
-        self.btn(
-            762,
-            100,
-            126,
-            36,
-            "参谋",
-            "advisor",
-            "gold",
-            14,
-            enabled=not self.pending,
-            icon="advisor",
-            badge="B",
-            tooltip="布防参谋：推荐最佳塔位与双塔组合 [B]",
-        )
-        self.btn(
-            896,
-            100,
-            128,
-            36,
-            overlay_label,
-            "overlay",
-            overlay_style,
-            14,
-            icon="heatmap",
-            badge="H",
-            tooltip="切换火力热力图与避火路线 [H]",
-        )
-        self.btn(
-            1032,
-            100,
-            126,
-            36,
-            "蓝图",
-            "blueprint",
-            "normal",
-            14,
-            enabled=not self.pending,
-            icon="blueprint",
-            badge="L",
-            tooltip="防线蓝图：内置预设与一键套用 [L]",
-        )
+        ix = PANEL_X + 16
+        iw = PANEL_W - 32
+        iright = ix + iw
+        draw_panel(s, (PANEL_X, 70, PANEL_W, 424), style="panel", accent=GOLD)
+        self.deck.toolbar(self)
         barricades_used = sum(1 for kind in self.board.values() if kind == 3)
         mod = self.current_modifier
         spec = self.spec
         for k, (name, cost, r, hit, delay) in enumerate(TOWERS):
-            y = 148 + k * 72
-            box = pg.Rect(762, y, 396, 64)
+            y = 136 + (k // 2) * 146
+            x = ix + (k % 2) * 248
+            box = pg.Rect(x, y, 236, 134)
             self.buttons.append((box, k))
             active = k == self.tool
             hover = box.collidepoint(self.mouse)
             c = COLORS[k]
             barricade_full = k == 3 and barricades_used >= spec.max_barricades
             can_buy = self.cash >= cost and not barricade_full
-            draw_panel(
+            draw_card(
                 s,
                 box,
-                style="card",
-                border_color=(
-                    (c if can_buy else RED)
-                    if active
-                    else ("#4a6880" if (hover and can_buy) else EDGE)
-                ),
-                radius=11,
+                selected=active,
+                hover=hover and can_buy,
+                enabled=can_buy,
+                accent=c if can_buy else RED,
+                stripe=active,
             )
-            if active:
-                rect(s, c if can_buy else RED, (box.x + 2, box.y + 8, 4, box.height - 16), 2)
-                rect(s, c if can_buy else RED, box, 11, 2)
-            # 键位小胶囊 + 防塔图标
-            rect(s, "#121f2d", (774, y + 8, 22, 18), 5)
-            txt(
+            rim = c if can_buy else MUTED
+            hub = (x + 55, y + 65)
+            dot(s, "#121a27", hub, 38)
+            dot(s, rim if active else EDGE, hub, 38, 1)
+            if active or hover:
+                glow(s, *hub, 38, c, 62)
+            old = s.get_clip()
+            s.set_clip(box.inflate(-8, -8))
+            tower(
                 s,
-                k + 1,
-                785,
-                y + 17,
-                11,
-                (c if can_buy else RED) if active else MUTED,
-                True,
-                "center",
+                hub[0],
+                hub[1] + 10,
+                k,
+                29,
+                aim_angle=math.radians(-58 + 18 * math.sin(self._anim_phase * 2) if hover else -58),
+                phase=self._anim_phase,
             )
-            tower(s, 816, y + 32, k, 23)
-            if not can_buy:
-                veil = pg.Surface((box.width - 4, box.height - 4), pg.SRCALPHA)
-                rect(veil, (9, 15, 24, 132), (0, 0, box.width - 4, box.height - 4), 10)
-                s.blit(veil, (box.x + 2, box.y + 2))
-            name_col = (c if active else INK) if can_buy else MUTED
-            txt(s, name, 852, y + 21, 17, name_col, True)
+            s.set_clip(old)
+            rect(s, _SLATE_DARK, (x + 10, y + 9, 22, 18), 3)
+            txt(s, k + 1, x + 21, y + 18, 12, rim, True, "center")
+            txt(s, name, x + 110, y + 28, 19, rim if active else INK, True)
+            count = sum(v == k for v in self.board.values())
+            if count:
+                txt(s, f"×{count}", x + 222, y + 25, 13, rim, True, "right")
+            if k < 2:
+                enemy(s, x + 210, y + 61, 2 - k, 10, phase=self._anim_phase)
+            if active and not self.deck.reduced:
+                for i in range(10):
+                    a = i * math.tau / 10 + self._anim_phase * 0.38
+                    dot(
+                        s,
+                        rim,
+                        (round(hub[0] + 38 * math.cos(a)), round(hub[1] + 38 * math.sin(a))),
+                        2,
+                    )
+            txt(
+                s, ("高频锁影", "破甲狙击", "群体溅射", "引导地面敌军")[k], x + 110, y + 56, 14, rim
+            )
+            gem(s, x + 119, y + 106)
+            txt(s, cost, x + 138, y + 106, 19, GOLD if can_buy else RED, True)
             eff_r = mod.effective_radius(r)
             if k == 3:
                 chip = f"限 {barricades_used}/{spec.max_barricades}"
@@ -2656,29 +2861,30 @@ class Game:
                     )
                 lines_list.append(_TOWER_ROLES[k])
                 lines_list.append("规则：攻击塔 8 邻禁贴，不可封路")
+                lines_list.append("战勋外观（纯视觉）")
                 rich_lines = tuple(lines_list)
-            txt(s, chip, 852, y + 45, 13, MUTED, maxw=194)
             if not can_buy:
+                veil = self._cached_rect_veil(74, 72, (10, 12, 18, 90), 4)
+                s.blit(veil, (x + 18, y + 30))
                 lack_text = "已满" if barricade_full else f"差{cost - self.cash}金"
-                lack_rect = pg.Rect(1024, y + 38, 52, 18)
-                rect(s, "#2a161d", lack_rect, 5)
-                rect(s, RED, lack_rect, 5, 1)
-                txt(s, lack_text, *lack_rect.center, 11, RED, True, "center")
-            gem(s, 1094, y + 32)
-            txt(s, cost, 1144, y + 32, 19, GOLD if can_buy else RED, True, "right")
+                rect(s, _DANGER_BG, (x + 24, y + 74, 62, 21), 3)
+                txt(s, lack_text, x + 55, y + 85, 12, RED, True, "center")
+            txt(s, chip.split(" ·")[0], x + 110, y + 79, 13, MUTED)
+            count = sum(v == k for v in self.board.values())
+            if count and k != 3:
+                txt(s, f"×{count}", x + 218, y + 28, 13, MUTED, True, "right")
             if hover:
                 self._set_rich_tooltip(
                     f"{name} [{k + 1}]  ·  {cost} 金",
                     rich_lines,
-                    (box.centerx, box.top),
+                    (box.left, box.centery),
                     c if can_buy else RED,
                 )
 
-        # 清晰分组的布防战术条（出售铲子 [5] / 撤销 [Z] / 重做 / 清空 / 往期战报）
         self.btn(
-            762,
-            448,
-            118,
+            ix,
+            434,
+            128,
             44,
             "出售",
             4,
@@ -2686,67 +2892,67 @@ class Game:
             14,
             icon="shovel",
             badge="5",
-            selected=(self.tool == 4),
-            tooltip="出售建筑 [5] · 返还 60% 金币（空闲右键也可快捷出售）",
+            tooltip="出售返还 60% [5]",
         )
         self.btn(
-            886,
-            448,
-            114,
+            ix + 138,
+            434,
+            126,
             44,
             "撤销",
             "undo",
             n=14,
-            enabled=bool(self.undo),
             icon="undo",
             badge="Z",
-            tooltip="撤销上一步 [Z]",
-        )
-        self.icon_btn(
-            1006,
-            448,
-            46,
-            44,
-            "redo",
-            "redo",
-            enabled=bool(self.redo),
-            icon_size=19,
-            tooltip="重做 [Y]",
-        )
-        self.icon_btn(
-            1058,
-            448,
-            46,
-            44,
-            "clear",
-            "clear_wave",
             enabled=bool(self.undo),
-            icon_size=19,
-            tooltip="清空本波建造（Z 可撤销）",
         )
-        self.icon_btn(
-            1110,
-            448,
-            48,
-            44,
-            "stats",
-            "history",
-            enabled=bool(self.history),
-            icon_size=19,
-            tooltip="查看往期波次战报",
+        for j, (icon, key, on, tip) in enumerate(
+            (
+                ("redo", "redo", self.redo, "重做 [Y]"),
+                ("clear", "clear_wave", self.undo, "还原本波防线"),
+                ("stats", "history", self.history, "往期战报"),
+            )
+        ):
+            self.icon_btn(
+                ix + 274 + j * 73,
+                434,
+                64,
+                44,
+                icon,
+                key,
+                enabled=bool(on),
+                icon_size=19,
+                tooltip=tip,
+            )
+        draw_panel(s, (PANEL_X, 504, PANEL_W, 188), style="panel", accent=ORANGE)
+        if self.deck.expanded:
+            self.deck.layers(self)
+        else:
+            self.enemy_panel(ix, iw, iright)
+        self.btn(
+            PANEL_X,
+            704,
+            PANEL_W,
+            66,
+            "智能体推演中" if self.pending else f"开始第 {self.w + 1} 波",
+            "start",
+            "main",
+            21,
+            icon="play",
+            badge="空格" if not self.pending else None,
         )
 
-        # 精简敌情卡
-        draw_panel(s, (744, 524, 432, 178), style="panel", accent=ORANGE)
-        draw_icon(s, "sword", 772, 550, 18, ORANGE)
-        txt(s, "敌情", 788, 550, 18, INK, True)
+    def enemy_panel(self, ix, iw, iright):
+        s, mod, spec = self.s, self.current_modifier, self.spec
+        draw_icon(s, "sword", ix + 10, 534, 18, ORANGE)
+        txt(s, "敌情", ix + 26, 534, 18, INK, True)
         diff_profile = get_difficulty_profile(self.difficulty)
-        badge_x = 838
+        badge_x = ix + 76
         if self.difficulty != DEFAULT_DIFFICULTY:
             badge_r = draw_badge(
                 s,
                 badge_x,
-                539,
+                523,
                 diff_profile.short_label,
                 color=_DIFF_ACCENT_COLORS[diff_profile.accent],
                 font_size=12,
@@ -2757,7 +2963,7 @@ class Game:
             draw_badge(
                 s,
                 badge_x,
-                539,
+                523,
                 f"AI:{AI_MODE_LABELS[self.ai_mode][:2]}",
                 color=ORANGE if self.ai_mode == "basic" else CYAN,
                 font_size=12,
@@ -2767,39 +2973,48 @@ class Game:
         txt(
             s,
             f"共用预算 {budget_now}",
-            1156,
-            550,
+            iright,
+            534,
             16,
             GOLD if budget_now > spec.budget[self.w] else ORANGE,
             True,
             "right",
         )
-        mod_bg = "#173234" if mod.is_positive else ("#261c36" if not mod.is_none else "#1a2736")
+        mod_bg = (
+            _MOD_POS_BG if mod.is_positive else (_MOD_ACT_BG if not mod.is_none else _SLATE_CHIP)
+        )
         mod_edge = TEAL if mod.is_positive else (VIOLET if not mod.is_none else EDGE)
         mod_col = TEAL if mod.is_positive else (GOLD if not mod.is_none else MUTED)
-        mod_rect = pg.Rect(762, 572, 396, 26)
-        rect(s, mod_bg, mod_rect, 7)
-        rect(s, mod_edge, mod_rect, 7, 1)
+        mod_rect = pg.Rect(ix, 558, iw, 28)
+        rect(s, mod_bg, mod_rect, 4)
+        rect(s, mod_edge, mod_rect, 4, 1)
         mod_text = (
             f"{mod.name} · {mod.summary_for(spec)}"
             if not mod.is_none
             else ("经典固定地形" if self.classic else "常规攻势")
         )
-        txt(s, mod_text, 774, 585, 13, mod_col, not mod.is_none, maxw=372)
+        txt(s, mod_text, ix + 12, 572, 13, mod_col, not mod.is_none, maxw=iw - 24)
         limits = inventory(self.w, budget_now, mod)
         for i, (name, ucost, uhp, damage) in enumerate(UNITS):
-            cx = 762 + i * 135
-            card = pg.Rect(cx, 610, 126, 76)
+            card_w = 154
+            cx = ix + i * 165
+            card = pg.Rect(cx, 598, card_w, 78)
             locked = i == 2 and self.w < 2
             hov_enemy = card.collidepoint(self.mouse) and not self.modal and not self.advisor
             if not self.pending:
                 self.buttons.append((card, f"almanac_enemy:{i}"))
-            rect(s, "#1c2d3e" if hov_enemy else ("#152231" if not locked else "#111a26"), card, 9)
-            rect(s, ENEMY[i] if hov_enemy else EDGE, card, 9, 1)
-            enemy(s, cx + 26, 634, i, 14)
-            txt(s, name, cx + 48, 634, 15, MUTED if locked else INK, True)
-            sub = "W3 解锁" if locked else f"最多 {limits[i]} 名 · -{damage} 血"
-            txt(s, sub, cx + 63, 667, 13, MUTED, False, "center", 114)
+            draw_card(
+                s,
+                card,
+                selected=False,
+                hover=hov_enemy,
+                enabled=not locked,
+                accent=ENEMY[i] if hov_enemy else EDGE,
+            )
+            enemy(s, cx + 36, 635, i, 20, phase=self._anim_phase)
+            txt(s, name, cx + 68, 622, 15, MUTED if locked else INK, True)
+            sub = "W3 解锁" if locked else f"最多{limits[i]}  -{damage}"
+            txt(s, sub, cx + 68, 650, 13, MUTED, False, "left", 82)
             if hov_enemy:
                 eff_hp = mod.unit_health(i)
                 eff_cost = mod.unit_cost(i)
@@ -2810,41 +3025,32 @@ class Game:
                         _ENEMY_ROLES[i],
                         "点击直达动态图鉴查看演示",
                     ),
-                    (card.centerx, card.top),
+                    (card.left, card.centery),
                     ENEMY[i],
                 )
-        self.btn(
-            744,
-            716,
-            432,
-            68,
-            "智能体推演中…" if self.pending else f"开始第 {self.w + 1} 波",
-            "start",
-            "main",
-            21,
-            icon="play",
-            badge="空格" if not self.pending else None,
-        )
 
     def action_panel(self):
-        """播放时展示精简时间轴与图标控制栏，结束后展示实战/备选对照及重试入口。"""
+        """加宽交战/战报面板（516px）：时间轴、战术实况卡、播控栏与实战/备选对照。"""
         s = self.s
+        ix = PANEL_X + 16
+        iw = PANEL_W - 32
+        iright = PANEL_X + PANEL_W - 16
         b = self.battle
         d = b.decision
         analytics = build_wave_analytics(self.history, self.index)
         play = self.mode == "play"
         last = self.end and self.index == len(self.history) - 1
-        win = last and self.hp > 0
+        win = last and not play and self.hp > 0
         title = "交战中" if play else ("守城成功" if win else "炉心失守") if last else "波次战报"
-        accent = TEAL if win else (RED if last and not play else (GOLD if play else CYAN))
-        draw_panel(s, (744, 86, 432, 616), style="panel", accent=accent)
-        txt(s, title, 765, 122, 24, TEAL if win else RED if last and not play else INK, True)
+        accent = TEAL if win else (RED if last and not play else (_FORGE_GOLD if play else CYAN))
+        draw_panel(s, (PANEL_X, PANEL_Y, PANEL_W, 622), style="panel", accent=accent)
+        txt(s, title, ix + 2, 108, 24, TEAL if win else RED if last and not play else INK, True)
         if play:
             txt(
                 s,
                 f"{self._speed_text()} · " + ("已暂停" if self.paused else "播放中"),
-                1154,
-                122,
+                iright - 2,
+                108,
                 15,
                 GOLD,
                 True,
@@ -2853,9 +3059,9 @@ class Game:
         else:
             self.timeline_rect = None
             self.icon_btn(
-                908,
-                104,
-                44,
+                iright - 272,
+                90,
+                48,
                 36,
                 "stats",
                 "stats",
@@ -2863,9 +3069,9 @@ class Game:
                 tooltip="单塔输出与整局统计 [Tab]",
             )
             self.btn(
-                960,
-                104,
-                94,
+                iright - 214,
+                90,
+                102,
                 36,
                 "上波",
                 "prev",
@@ -2874,9 +3080,9 @@ class Game:
                 enabled=self.index > 0,
             )
             self.btn(
-                1062,
-                104,
-                94,
+                iright - 102,
+                90,
+                102,
                 36,
                 "下波",
                 "next",
@@ -2886,48 +3092,49 @@ class Game:
             )
         mod = get_modifier(b.modifier)
         spec = self.spec
-        ln(s, EDGE, (764, 154), (1156, 154))
-        txt(s, "攻城编队", 766, 180, 15, MUTED, True)
+        draw_divider(s, ix, 140, iw, ornate=False)
+        txt(s, "攻城编队", ix + 2, 166, 15, MUTED, True)
         txt(
             s,
             f"{price(d.team, mod)} / {mod.effective_budget(self.index, spec.budget)}",
-            1154,
-            180,
+            iright - 2,
+            166,
             16,
             GOLD,
             True,
             "right",
         )
-        txt(s, describe(d.team), 766, 214, 20, ORANGE, True, maxw=384)
+        txt(s, describe(d.team), ix + 2, 200, 20, ORANGE, True, maxw=iw - 4)
         gate_line = gates(d.team, spec) + (f"  ·  {mod.name}" if not mod.is_none else "")
-        txt(s, gate_line, 766, 248, 15, INK, False, "left", 388)
+        txt(s, gate_line, ix + 2, 234, 15, INK, False, "left", iw - (165 if play else 4))
         if play:
             tick = int(self.frame)
             frames = b.result.frames
-            bar_x, bar_y, bar_w, bar_h = 766, 326, 388, 10
+            bar_x, bar_y, bar_w, bar_h = ix + 2, 308, iw - 4, 10
             self.timeline_rect = pg.Rect(bar_x, bar_y - 12, bar_w, 34)
             hover_bar = not self.modal and self.timeline_rect.collidepoint(self.mouse)
-            txt(s, f"第 {tick} 拍", 766, 296, 18, INK, True)
+            txt(s, f"第 {tick} 拍", bar_x, 278, 18, INK, True)
             if hover_bar and frames:
                 preview_tick = seek_tick_from_x(self.mouse[0], bar_x, bar_w, len(frames))
-                txt(s, f"跳转第 {preview_tick} 拍", 1154, 296, 14, CYAN, True, "right")
+                txt(s, f"跳转第 {preview_tick} 拍", iright - 2, 278, 14, CYAN, True, "right")
             else:
-                txt(s, f"{tick + 1} / {len(frames)}", 1154, 296, 15, MUTED, False, "right")
-            rect(s, EDGE, (bar_x, bar_y, bar_w, bar_h), 5)
+                txt(s, f"{tick + 1} / {len(frames)}", iright - 2, 278, 15, MUTED, False, "right")
+            rect(s, _SLATE_TROUGH, (bar_x, bar_y, bar_w, bar_h), 4)
+            rect(s, EDGE, (bar_x, bar_y, bar_w, bar_h), 4, 1)
             fill_w = max(4, round(bar_w * self.frame / len(frames))) if frames else 0
-            rect(s, TEAL, (bar_x, bar_y, min(bar_w, fill_w), bar_h), 5)
+            rect(s, _FORGE_GOLD, (bar_x, bar_y, min(bar_w, fill_w), bar_h), 4)
             span = max(1, len(frames) - 1)
             for marker in analytics.timeline_markers:
                 mx = bar_x + round(bar_w * marker.tick / span)
                 marker_color = RED if marker.leak_damage > 0 else CYAN
                 dot(s, marker_color, (mx, bar_y + bar_h // 2), 4 if marker.leak_damage else 3)
             thumb_x = bar_x + round(bar_w * min(tick, span) / span)
-            dot(s, "#0c141e", (thumb_x, bar_y + bar_h // 2), 7)
+            dot(s, _SLATE_OUTLINE, (thumb_x, bar_y + bar_h // 2), 7)
             dot(s, INK, (thumb_x, bar_y + bar_h // 2), 5)
-            dot(s, CYAN, (771, 352), 3)
-            txt(s, "击杀", 780, 352, 12, MUTED)
-            dot(s, RED, (824, 352), 3)
-            txt(s, "突破", 833, 352, 12, MUTED)
+            dot(s, CYAN, (bar_x + 5, 334), 3)
+            txt(s, "击杀", bar_x + 14, 334, 12, MUTED)
+            dot(s, RED, (bar_x + 58, 334), 3)
+            txt(s, "突破", bar_x + 67, 334, 12, MUTED)
             text = []
             for pos, i, hit, dead in frames[tick].shots:
                 text.append(
@@ -2937,22 +3144,21 @@ class Game:
             for i, value in frames[tick].events:
                 text.insert(0, f"{UNITS[d.team[i][0]].name}突破  炉心 -{value}")
             idle_msg = (
-                "射程外集结中…"
+                "射程外集结中"
                 if frames[tick].waiting
                 else (
-                    "分批入场中…"
+                    "分批入场中"
                     if frames[tick].pending_gates and not frames[tick].before
-                    else "敌军行进中…"
+                    else "敌军行进中"
                 )
             )
             if frames[tick].signals:
                 idle_msg = frames[tick].signals[0][1]
-            # AI 战术实况微卡片（实时播报智能体绕火/集结/错峰/穿障/护航/压核动态）
-            tac_card = pg.Rect(764, 368, 392, 68)
-            draw_panel(s, tac_card, style="card", border_color="#29485c", radius=9)
-            rect(s, CYAN, (tac_card.x + 2, tac_card.y + 8, 3, tac_card.height - 16), 2)
-            dot(s, CYAN, (tac_card.x + 16, tac_card.y + 14), 3)
-            txt(s, "AI 战术实况", tac_card.x + 25, tac_card.y + 14, 12, CYAN, True)
+            # AI 战术实况微卡片
+            tac_card = pg.Rect(ix, 354, iw, 74)
+            draw_card(s, tac_card, accent=CYAN, stripe=True)
+            dot(s, CYAN, (tac_card.x + 18, tac_card.y + 16), 3)
+            txt(s, "AI 战术实况", tac_card.x + 28, tac_card.y + 16, 12, CYAN, True)
             feed_items = tuple(getattr(self.vfx, "tactical_feed", ()))[-2:]
             if frames[tick].signals:
                 actions = dict.fromkeys(reason for _, reason in frames[tick].signals)
@@ -2985,31 +3191,31 @@ class Game:
             txt(
                 s,
                 header_tag,
-                tac_card.right - 12,
-                tac_card.y + 14,
+                tac_card.right - 14,
+                tac_card.y + 16,
                 11,
                 GOLD,
                 True,
                 "right",
-                148,
+                180,
             )
             if feed_items:
                 for idx_f, (ev_tick, ev_msg, ev_col) in enumerate(feed_items):
-                    ry = tac_card.y + 34 + idx_f * 21
-                    chip_r = pg.Rect(tac_card.x + 12, ry - 8, 38, 16)
-                    rect(s, "#101b27", chip_r, 4)
-                    rect(s, EDGE, chip_r, 4, 1)
+                    ry = tac_card.y + 38 + idx_f * 21
+                    chip_r = pg.Rect(tac_card.x + 14, ry - 8, 40, 16)
+                    rect(s, _SLATE_DARK, chip_r, 3)
+                    rect(s, EDGE, chip_r, 3, 1)
                     txt(s, f"T{ev_tick}", *chip_r.center, 10, MUTED, True, "center")
                     txt(
                         s,
                         ev_msg,
-                        tac_card.x + 56,
+                        tac_card.x + 62,
                         ry,
                         12,
                         ev_col or INK,
                         idx_f == len(feed_items) - 1,
                         "left",
-                        tac_card.width - 66,
+                        tac_card.width - 76,
                     )
             else:
                 summary_line = (
@@ -3018,34 +3224,46 @@ class Game:
                 txt(
                     s,
                     summary_line,
-                    tac_card.x + 14,
-                    tac_card.y + 35,
+                    tac_card.x + 16,
+                    tac_card.y + 38,
                     12,
                     GOLD,
                     True,
                     "left",
-                    tac_card.width - 26,
+                    tac_card.width - 30,
                 )
                 txt(
                     s,
                     idle_msg,
-                    tac_card.x + 14,
-                    tac_card.y + 55,
+                    tac_card.x + 16,
+                    tac_card.y + 58,
                     12,
                     MUTED,
                     False,
                     "left",
-                    tac_card.width - 26,
+                    tac_card.width - 30,
                 )
             for j, line in enumerate(text[:2] or [idle_msg]):
-                txt(s, line, 766, 452 + 22 * j, 13, MUTED if not text else INK, maxw=388)
-            # 本波战况摘要卡（填充下栏留白，直观呈现剩余敌军与进度）
+                txt(s, line, bar_x, 446 + 22 * j, 13, MUTED if not text else INK, maxw=iw - 4)
+            if self._wave_smart_tags:
+                txt(
+                    s,
+                    " · ".join(self._wave_smart_tags),
+                    iright - 4,
+                    334,
+                    13,
+                    GOLD,
+                    True,
+                    "right",
+                    iw - 144,
+                )
+            # 本波战况摘要卡
             total_units = len(d.team)
             kills_so_far = sum(1 for fr in frames[: tick + 1] for _, _, _, dead in fr.shots if dead)
-            leaks_so_far = sum(len(fr.events) for fr in frames[: tick + 1])
+            leaks_so_far = sum(len(fr.events) for fr in frames[: tick + int(self.frame % 1 > 0.91)])
             remaining_units = max(0, total_units - kills_so_far - leaks_so_far)
-            stat_card = pg.Rect(764, 496, 392, 82)
-            draw_panel(s, stat_card, style="card", border_color=EDGE, radius=10)
+            stat_card = pg.Rect(ix, 492, iw, 86)
+            draw_card(s, stat_card, accent=EDGE)
             txt(s, "本波战况", stat_card.x + 14, stat_card.y + 20, 13, MUTED, True)
             txt(
                 s,
@@ -3060,28 +3278,28 @@ class Game:
             done_ratio = (total_units - remaining_units) / max(1, total_units)
             draw_progress_bar(
                 s,
-                (stat_card.x + 14, stat_card.y + 38, stat_card.width - 28, 10),
+                (stat_card.x + 14, stat_card.y + 40, stat_card.width - 28, 10),
                 done_ratio,
-                fill_color=TEAL if leaks_so_far == 0 else ORANGE,
+                fill_color=_FORGE_GOLD if leaks_so_far == 0 else ORANGE,
             )
-            dmg_now = frames[tick].damage if frames else 0
+            dmg_now = b.hp - self._live_hp()
             txt(
                 s,
                 f"已击杀 {kills_so_far}  ·  突破 {leaks_so_far}  ·  累计损血 {dmg_now}",
                 stat_card.x + 14,
-                stat_card.y + 64,
+                stat_card.y + 66,
                 13,
                 RED if dmg_now > 0 else MUTED,
                 dmg_now > 0,
                 "left",
                 stat_card.width - 28,
             )
-            # PvZ 图标播控条（上一拍 / 暂停播放 / 下一拍 / 倍速）
-            self.icon_btn(764, 594, 92, 54, "prev", "left", icon_size=22, tooltip="上一拍 [←]")
+            # 播控条（4 枚等宽 112px 锻造按钮）
+            self.icon_btn(ix, 598, 112, 54, "prev", "left", icon_size=22, tooltip="上一拍 [←]")
             self.icon_btn(
-                864,
-                594,
-                92,
+                ix + 124,
+                598,
+                112,
                 54,
                 "play" if self.paused else "pause",
                 "pause",
@@ -3089,11 +3307,13 @@ class Game:
                 icon_size=22,
                 tooltip="继续播放 [空格]" if self.paused else "暂停 [空格]",
             )
-            self.icon_btn(964, 594, 92, 54, "step", "right", icon_size=22, tooltip="下一拍 [→]")
+            self.icon_btn(
+                ix + 248, 598, 112, 54, "step", "right", icon_size=22, tooltip="下一拍 [→]"
+            )
             self.btn(
-                1064,
-                594,
-                92,
+                ix + 372,
+                598,
+                112,
                 54,
                 self._speed_text(),
                 "speed",
@@ -3101,7 +3321,7 @@ class Game:
                 icon="speed",
                 tooltip="切换播放倍速 [S / 1-4] (0.5× / 1× / 2× / 4×)",
             )
-            self.btn(744, 716, 432, 68, "跳至战报", "skip", n=18, icon="skip", badge="回车")
+            self.btn(PANEL_X, 704, PANEL_W, 66, "跳至战报", "skip", n=18, icon="skip", badge="回车")
             return
         kills = analytics.wave_summary.kills
         for j, (key, val) in enumerate(
@@ -3112,33 +3332,31 @@ class Game:
                 ("实伤", b.result.damage),
             ]
         ):
-            cx = 762 + 101 * j
-            rect(s, "#162434", (cx, 280, 93, 68), 9)
-            rect(s, EDGE, (cx, 280, 93, 68), 9, 1)
-            txt(s, key, cx + 46, 298, 13, MUTED, False, "center")
+            cx = ix + 124 * j
+            draw_card(s, (cx, 264, 112, 72))
+            txt(s, key, cx + 56, 284, 13, MUTED, False, "center")
             txt(
                 s,
                 val,
-                cx + 46,
-                326,
+                cx + 56,
+                314,
                 22,
                 TEAL if (j == 0 or (j == 3 and val == 0)) else ORANGE if j == 3 else INK,
                 True,
                 "center",
             )
-        ln(s, EDGE, (764, 364), (1156, 364))
-        txt(s, "AI 复盘", 766, 392, 17, INK, True)
+        draw_divider(s, ix, 352, iw, ornate=False)
+        txt(s, "AI 复盘", ix + 2, 369, 17, INK, True)
         txt(
             s,
             f"{d.paths}路 · {d.count}次 · {d.ms}ms",
-            1154,
-            392,
+            iright - 2,
+            369,
             13,
             MUTED,
             False,
             "right",
         )
-        # 展示实际运行的算法与本波采用的协同战术标签。
         if self.ai_mode == "basic":
             strategy = "最短路 · 基础直攻"
         else:
@@ -3151,7 +3369,7 @@ class Game:
                 tags = tactics_tags(d.team, spec)
                 if tags:
                     strategy += " · " + "、".join(tags)
-        txt(s, strategy, 766, 420, 14, TEAL, maxw=386)
+        txt(s, strategy, ix + 2, 394, 14, TEAL, maxw=iw - 4)
         team = d.rival if self.alternate else d.team
         txt(
             s,
@@ -3159,12 +3377,12 @@ class Game:
             + gates(team, spec)
             + "  "
             + describe(team),
-            766,
-            452,
+            ix + 2,
+            419,
             16,
             CYAN if self.alternate else ORANGE,
             True,
-            maxw=384,
+            maxw=iw - 4,
         )
         diff = d.forecast - d.alternative
         if d.forecast == 0:
@@ -3175,12 +3393,12 @@ class Game:
             why = f"实战 -{d.forecast}  vs  备选 -{d.alternative}（伤害相同）"
         if recap := fire_summary(b):
             why = f"实战 {d.forecast} 伤 · 同路取消等待 {d.alternative} 伤 · 差 {diff:+d}"
-            txt(s, recap, 766, 513, 14, GOLD, maxw=386)
-        txt(s, why, 766, 486, 15, INK if diff else MUTED, False, maxw=386)
+            txt(s, recap, ix + 2, 477, 14, GOLD, maxw=iw - 4)
+        txt(s, why, ix + 2, 449, 15, INK if diff else MUTED, False, maxw=iw - 4)
         self.btn(
-            762,
-            546,
-            138,
+            ix,
+            538,
+            162,
             48,
             "实际路线" if self.alternate else "备选路线",
             "compare",
@@ -3190,9 +3408,9 @@ class Game:
             tooltip="切换对比实战与备选方案 [C]",
         )
         self.btn(
-            908,
-            546,
-            112,
+            ix + 174,
+            538,
+            140,
             48,
             "回放",
             "replay",
@@ -3201,9 +3419,9 @@ class Game:
             tooltip="重新播放本波战斗 [R]",
         )
         self.btn(
-            1028,
-            546,
-            128,
+            ix + 326,
+            538,
+            158,
             48,
             "复盘",
             "advisor",
@@ -3220,13 +3438,22 @@ class Game:
             summary = f"守住 {len(self.history) - (not win)} 波  ·  " + (
                 "战报写入失败" if self.failed else "已保存战报"
             )
-        txt(s, summary, 960, 646, 16, TEAL if not last or win else GOLD, True, "center")
+        txt(
+            s,
+            summary,
+            PANEL_X + PANEL_W // 2,
+            636,
+            16,
+            TEAL if not last or win else GOLD,
+            True,
+            "center",
+        )
         if self.index == len(self.history) - 1:
             self.btn(
-                744,
-                716,
-                158,
-                68,
+                PANEL_X,
+                704,
+                178,
+                66,
                 "重试",
                 "retry",
                 n=17,
@@ -3234,10 +3461,10 @@ class Game:
                 tooltip="还原至本波开战前重新布防 [T]",
             )
             self.btn(
-                914,
-                716,
-                262,
-                68,
+                PANEL_X + 190,
+                704,
+                PANEL_W - 190,
+                66,
                 "再来一局" if last else f"第 {len(self.history) + 1} 波",
                 "reset" if last else "return",
                 "main",
@@ -3247,10 +3474,10 @@ class Game:
             )
         else:
             self.btn(
-                744,
-                716,
-                432,
-                68,
+                PANEL_X,
+                704,
+                PANEL_W,
+                66,
                 "返回终局" if self.end else f"返回第 {len(self.history) + 1} 波",
                 "return",
                 "main",
@@ -3260,20 +3487,20 @@ class Game:
             )
 
     def stats_modal(self):
-        """绘制基于 stats.py 的复盘统计弹窗：左侧本波单塔排行，右侧整局逐波趋势。"""
+        """绘制基于 stats.py 的复盘统计弹窗（1280×800 居中加宽，单塔排行 + 整局趋势）。"""
         s = self.s
         analytics = build_wave_analytics(self.history, self.index)
         ws = analytics.wave_summary
         ms = analytics.match_summary
 
-        draw_panel(s, (132, 54, 936, 700), style="modal", accent=CYAN)
-        emblem(s, 174, 98, 22)
-        txt(s, f"复盘统计  ·  第 {ws.wave} 波", 210, 98, 23, INK, True)
-        self.btn(734, 79, 92, 38, "上波", "prev", n=14, icon="arrow_left", enabled=self.index > 0)
+        draw_panel(s, (112, 48, 1056, 704), style="modal", accent=_FORGE_GOLD)
+        emblem(s, 156, 92, 22)
+        txt(s, f"复盘统计  ·  第 {ws.wave} 波", 192, 92, 23, INK, True)
+        self.btn(818, 73, 96, 38, "上波", "prev", n=14, icon="arrow_left", enabled=self.index > 0)
         self.btn(
-            834,
-            79,
-            92,
+            924,
+            73,
+            96,
             38,
             "下波",
             "next",
@@ -3281,8 +3508,8 @@ class Game:
             icon="arrow_right",
             enabled=self.index < len(self.history) - 1,
         )
-        self.btn(934, 79, 104, 38, "关闭", "quitmodal", n=14, icon="close")
-        ln(s, EDGE, (160, 134), (1040, 134))
+        self.btn(1030, 73, 110, 38, "关闭", "quitmodal", n=14, icon="close")
+        draw_divider(s, 140, 128, 1000, ornate=True)
 
         status = "六波通关" if ms.won else ("炉心失守" if ms.complete else "对局进行中")
         status_color = TEAL if ms.won else (RED if ms.complete else GOLD)
@@ -3293,40 +3520,39 @@ class Game:
             ("智能体耗时", f"均值 {ms.mean_ms:.1f} ms  ·  峰值 {ms.max_ms} ms", CYAN),
         ]
         for idx, (head, val, col) in enumerate(cards):
-            cx = 160 + idx * 224
-            rect(s, "#192636", (cx, 150, 210, 72), 11)
-            rect(s, EDGE, (cx, 150, 210, 72), 11, 1)
-            txt(s, head, cx + 14, 171, 13, MUTED, True)
-            txt(s, val, cx + 14, 200, 16, col, True, maxw=184)
+            cx = 140 + idx * 254
+            draw_card(s, (cx, 144, 238, 72), accent=col)
+            txt(s, head, cx + 14, 165, 13, MUTED, True)
+            txt(s, val, cx + 14, 194, 15, col, True, maxw=212)
 
         # 左栏：本波单塔输出排行（按标称伤害降序）。
-        rect(s, "#111b27", (160, 240, 448, 492), 13)
-        rect(s, EDGE, (160, 240, 448, 492), 13, 1)
-        txt(s, f"第 {ws.wave} 波单塔输出排行", 180, 268, 17, INK, True)
+        draw_panel(s, (140, 234, 504, 492), style="panel", accent=_BRASS_EDGE)
+        txt(s, f"第 {ws.wave} 波单塔输出排行", 160, 262, 17, INK, True)
         txt(
             s,
             f"总开火 {analytics.total_shots}  ·  标称伤害 {analytics.total_tower_damage}",
-            588,
-            268,
+            624,
+            262,
             13,
             MUTED,
             False,
             "right",
         )
-        ln(s, EDGE, (178, 290), (590, 290))
+        draw_divider(s, 158, 284, 468, ornate=False)
         if not analytics.ranked_towers:
-            txt(s, "本波无已建造防塔", 384, 460, 16, MUTED, False, "center")
+            txt(s, "本波无已建造防塔", 392, 456, 16, MUTED, False, "center")
         else:
             shown = analytics.ranked_towers[:7]
             for row_i, row in enumerate(shown):
-                ry = 304 + row_i * 54
+                ry = 298 + row_i * 54
                 st = row.stat
-                rect(s, "#182636", (176, ry, 416, 46), 9)
-                tower(s, 200, ry + 23, st.tower_id, 14)
+                rect(s, _SLATE_CARD, (156, ry, 472, 46), 4)
+                rect(s, EDGE, (156, ry, 472, 46), 4, 1)
+                tower(s, 180, ry + 23, st.tower_id, 14, tier=self._tower_tier(st.cell))
                 txt(
                     s,
                     f"{st.name} {st.cell}",
-                    224,
+                    204,
                     ry + 15,
                     14,
                     COLORS[st.tower_id],
@@ -3335,24 +3561,24 @@ class Game:
                 txt(
                     s,
                     f"开火 {st.shots}   伤害 {st.damage}   击杀 {st.kills}",
-                    578,
+                    614,
                     ry + 15,
                     13,
                     INK if st.shots else MUTED,
                     False,
                     "right",
                 )
-                rect(s, "#0e1722", (224, ry + 31, 354, 7), 3)
+                rect(s, _SLATE_TROUGH, (204, ry + 31, 410, 7), 3)
                 if row.bar_ratio > 0:
-                    bw = max(6, round(354 * row.bar_ratio))
-                    rect(s, COLORS[st.tower_id], (224, ry + 31, bw, 7), 3)
+                    bw = max(6, round(410 * row.bar_ratio))
+                    rect(s, COLORS[st.tower_id], (204, ry + 31, bw, 7), 3)
             if len(analytics.ranked_towers) > len(shown):
                 extra = len(analytics.ranked_towers) - len(shown)
                 txt(
                     s,
                     f"另有 {extra} 座较低输出/路障建筑未展开",
-                    384,
-                    690,
+                    392,
+                    684,
                     12,
                     MUTED,
                     False,
@@ -3361,8 +3587,8 @@ class Game:
         txt(
             s,
             "注：标称伤害按命中累加（含过杀）；路障与未开火塔计 0",
-            384,
-            715,
+            392,
+            709,
             12,
             MUTED,
             False,
@@ -3370,43 +3596,40 @@ class Game:
         )
 
         # 右栏：整局逐波炉心生命与损血趋势。
-        rect(s, "#111b27", (624, 240, 416, 492), 13)
-        rect(s, EDGE, (624, 240, 416, 492), 13, 1)
-        txt(s, "整局逐波趋势（炉心 / 损血）", 644, 268, 17, INK, True)
-        txt(s, f"当前剩余 {ms.final_hp} / {HP}", 1020, 268, 13, TEAL, True, "right")
-        ln(s, EDGE, (642, 290), (1022, 290))
+        draw_panel(s, (664, 234, 476, 492), style="panel", accent=_BRASS_EDGE)
+        txt(s, "整局逐波趋势（炉心 / 损血）", 684, 262, 17, INK, True)
+        txt(s, f"当前剩余 {ms.final_hp} / {HP}", 1120, 262, 13, TEAL, True, "right")
+        draw_divider(s, 682, 284, 440, ornate=False)
         for w_i in range(len(self.spec.budget)):
-            wy = 304 + w_i * 68
+            wy = 298 + w_i * 68
             played = w_i < len(ms.waves)
             selected = w_i == self.index
-            rect(s, "#1b2e3d" if selected else "#162230", (640, wy, 384, 58), 9)
-            if selected:
-                rect(s, TEAL, (640, wy, 384, 58), 9, 2)
+            draw_card(s, (680, wy, 444, 58), selected=selected, accent=_FORGE_GOLD)
             if not played:
-                txt(s, f"第 {w_i + 1} 波   ·   尚未开战", 656, wy + 29, 14, MUTED)
+                txt(s, f"第 {w_i + 1} 波   ·   尚未开战", 696, wy + 29, 14, MUTED)
                 continue
             wv = ms.waves[w_i]
             gate_text = "、".join(wv.gates)
-            txt(s, f"第 {wv.wave} 波", 656, wy + 18, 15, TEAL if selected else INK, True)
-            txt(s, f"{gate_text}   ·   {wv.ticks} 拍", 726, wy + 18, 13, MUTED, maxw=138)
+            txt(s, f"第 {wv.wave} 波", 696, wy + 18, 15, GOLD if selected else INK, True)
+            txt(s, f"{gate_text}   ·   {wv.ticks} 拍", 768, wy + 18, 13, MUTED, maxw=172)
             txt(
                 s,
                 f"损血 {wv.damage}（备选 {wv.alternative}）",
-                1008,
+                1108,
                 wy + 18,
                 13,
                 ORANGE if wv.damage else TEAL,
                 True,
                 "right",
             )
-            rect(s, "#0e1722", (656, wy + 38, 250, 9), 4)
-            hp_col = RED if wv.hp_after * 3 <= HP else TEAL
+            rect(s, _SLATE_TROUGH, (696, wy + 38, 306, 9), 4)
+            hp_col = RED if wv.hp_after * 3 <= HP else _FORGE_GOLD
             if wv.hp_after > 0:
-                rect(s, hp_col, (656, wy + 38, max(5, round(250 * wv.hp_after / HP)), 9), 4)
+                rect(s, hp_col, (696, wy + 38, max(5, round(306 * wv.hp_after / HP)), 9), 4)
             txt(
                 s,
                 f"{wv.hp_before} → {wv.hp_after}",
-                1008,
+                1108,
                 wy + 42,
                 13,
                 hp_col,
@@ -3435,9 +3658,7 @@ class Game:
                 self._saves_modal.draw(s, self.mouse)
                 self.buttons = list(self._saves_modal.buttons)
             return
-        shade = pg.Surface((W, H), pg.SRCALPHA)
-        shade.fill((4, 10, 17, 200))
-        s.blit(shade, (0, 0))
+        s.blit(self._modal_shade, (0, 0))
         if self.modal == "pause":
             is_play = self.mode == "play"
             items: list[tuple[str, str, str, str, str | None]] = [
@@ -3466,9 +3687,9 @@ class Game:
                 items.append(("返回主界面", "pause_title", "danger", "home", None))
             card_h = 98 + len(items) * 56
             card_y = (H - card_h) // 2
-            card_rect = pg.Rect(408, card_y, 384, card_h)
+            card_rect = pg.Rect((W - 396) // 2, card_y, 396, card_h)
             self._modal_card_rect = card_rect
-            draw_panel(s, card_rect, style="modal", accent=GOLD if is_play else TEAL)
+            draw_panel(s, card_rect, style="modal", accent=_FORGE_GOLD if is_play else _BRASS_EDGE)
             txt(
                 s,
                 "暂停菜单" if is_play else "系统菜单",
@@ -3479,12 +3700,7 @@ class Game:
                 True,
                 "center",
             )
-            ln(
-                s,
-                EDGE,
-                (card_rect.x + 24, card_rect.y + 66),
-                (card_rect.right - 24, card_rect.y + 66),
-            )
+            draw_divider(s, card_rect.x + 24, card_rect.y + 66, card_rect.width - 48, ornate=True)
             for idx, (label_t, act_k, sty, ico, bdg) in enumerate(items):
                 by = card_rect.y + 82 + idx * 56
                 self.btn(
@@ -3500,47 +3716,53 @@ class Game:
                     badge=bdg,
                 )
         elif self.modal == "new":
-            self._modal_card_rect = pg.Rect(278, 128, 644, 540)
-            draw_panel(s, self._modal_card_rect, style="modal", accent=TEAL)
-            txt(s, "新局设置", 600, 162, 23, INK, True, "center")
+            self._modal_card_rect = pg.Rect(304, 124, 672, 548)
+            draw_panel(s, self._modal_card_rect, style="modal", accent=_FORGE_GOLD)
+            txt(s, "新局设置", W // 2, 158, 23, INK, True, "center")
             for idx, m_spec in enumerate(ALL_MAP_SPECS):
-                mx = 308 + idx * 298
-                box = pg.Rect(mx, 194, 286, 98)
+                mx = 334 + idx * 314
+                box = pg.Rect(mx, 190, 298, 98)
                 selected = self._modal_map_key == m_spec.key
                 hover = box.collidepoint(self.mouse)
                 self.buttons.append((box, f"choose_map:{m_spec.key}"))
-                draw_panel(
+                draw_card(
                     s,
                     box,
-                    style="card",
-                    border_color=TEAL if selected else ("#4c6c84" if hover else EDGE),
-                    radius=12,
+                    selected=selected,
+                    hover=hover,
+                    accent=_FORGE_GOLD,
                 )
-                if selected:
-                    rect(s, TEAL, box, 12, 2)
-                draw_icon(s, "map", mx + 26, 224, 20, TEAL if selected else MUTED)
-                txt(s, m_spec.name, mx + 44, 224, 19, TEAL if selected else INK, True)
+                from .atlas import draw_map_emblem
+
+                draw_map_emblem(s, (mx + 11, 202, 74, 74), m_spec.key, self._modal_difficulty)
+                if not self.deck.reduced:
+                    for gate in m_spec.gates:
+                        px, py = (round(3 + (v + 0.5) * 68 / m_spec.size) for v in gate)
+                        pg.draw.circle(
+                            s, GOLD, (mx + 11 + px, 202 + py), 3 + int(self._anim_phase * 4) % 4, 1
+                        )
+                txt(s, m_spec.name, mx + 96, 220, 19, GOLD if selected else INK, True)
                 txt(
                     s,
                     f"{m_spec.size}×{m_spec.size}",
-                    mx + 270,
-                    224,
+                    mx + 282,
+                    220,
                     14,
                     GOLD if selected else MUTED,
                     True,
                     "right",
                 )
                 layout_desc = (
-                    "西3门 · 东炉心" if m_spec.key == CLASSIC_SPEC.key else "四面4门 · 中心炉心"
+                    "西三门 · 东炉心" if m_spec.key == CLASSIC_SPEC.key else "四门 · 中置炉心"
                 )
                 txt(
                     s,
-                    f"{layout_desc}  ·  初始 {m_spec.start_cash}金",
-                    mx + 18,
-                    264,
+                    f"{layout_desc} · {m_spec.start_cash} 金",
+                    mx + 96,
+                    257,
                     13,
                     MUTED,
-                    maxw=252,
+                    maxw=192,
                 )
                 if hover:
                     self._set_tooltip(
@@ -3553,12 +3775,12 @@ class Game:
             active_idx = DIFFICULTIES.index(self._modal_difficulty)
 
             # 难度条标题行：左侧“难度”，右侧实时展示当前档位及绑定 AI
-            txt(s, "难度", 308, 316, 14, MUTED, True)
+            txt(s, "难度", 334, 312, 14, MUTED, True)
             txt(
                 s,
                 f"{chosen_profile.label} · {AI_MODE_LABELS[chosen_profile.ai_mode]}",
-                892,
-                316,
+                946,
+                312,
                 14,
                 chosen_accent,
                 True,
@@ -3567,11 +3789,11 @@ class Game:
                 ellipsis=True,
             )
 
-            # 4 档分段难度条（y=334..382）：上部 4 个紧邻分段按钮 + 底部连通渐变进度轨道
-            bar_x, bar_w = 308, 584
+            # 4 档分段难度条（y=330..378）：上部 4 个紧邻分段按钮 + 底部连通渐变进度轨道
+            bar_x, bar_w = 334, 612
             seg_gap = 4
             seg_w = (bar_w - seg_gap * (len(DIFFICULTIES) - 1)) // len(DIFFICULTIES)
-            seg_y, seg_h = 334, 36
+            seg_y, seg_h = 330, 36
             for idx, diff_key in enumerate(DIFFICULTIES):
                 profile = DIFFICULTY_PROFILES[diff_key]
                 accent = _DIFF_ACCENT_COLORS[profile.accent]
@@ -3581,15 +3803,15 @@ class Game:
                 hover = seg_rect.collidepoint(self.mouse)
                 self.buttons.append((seg_rect, f"choose_difficulty:{diff_key}"))
 
-                r_left = 9 if idx == 0 else 4
-                r_right = 9 if idx == len(DIFFICULTIES) - 1 else 4
+                r_left = 4
+                r_right = 4
                 fill_col = (
-                    _mix_hex("#0f1924", accent, 0.28 if not hover else 0.36)
+                    _mix_hex(_SLATE_BAR, accent, 0.28 if not hover else 0.36)
                     if selected
-                    else ("#213447" if hover else "#162434")
+                    else (_SLATE_CARD_HOVER if hover else _SLATE_CARD)
                 )
                 border_col = (
-                    accent if selected else (_mix_hex("#2a3d4d", accent, 0.55) if hover else EDGE)
+                    accent if selected else (_mix_hex(_SLATE_CHIP, accent, 0.55) if hover else EDGE)
                 )
                 pg.draw.rect(
                     s,
@@ -3613,10 +3835,20 @@ class Game:
                     border_top_right_radius=r_right,
                     border_bottom_right_radius=r_right,
                 )
+                enemy(
+                    s,
+                    bx + 128,
+                    seg_rect.centery + 3,
+                    (0, 1, 2, 1)[idx],
+                    11,
+                    elite=idx == 3,
+                    phase=self._anim_phase,
+                )
+                draw_icon(s, "flag", bx + 18, seg_rect.centery, 14, accent)
                 dot_x = seg_rect.centerx - 24
                 dot(
                     s,
-                    accent if (selected or hover) else _mix_hex("#2a3d4d", accent, 0.65),
+                    accent if (selected or hover) else _mix_hex(_SLATE_CHIP, accent, 0.65),
                     (dot_x, seg_rect.centery),
                     4 if selected else 3,
                 )
@@ -3626,7 +3858,7 @@ class Game:
                     seg_rect.centerx + 7,
                     seg_rect.centery,
                     15,
-                    INK if selected else ("#dce7ee" if hover else MUTED),
+                    INK if selected else ("#e4ded3" if hover else MUTED),
                     True,
                     "center",
                 )
@@ -3635,10 +3867,10 @@ class Game:
                         DIFFICULTY_DESCRIPTIONS[diff_key], (seg_rect.centerx, seg_rect.top)
                     )
 
-            # 底部连通进度轨道（y=376..382）：暗槽 + 从左至当前档位右端的分段强调色渐变条
-            track_rect = pg.Rect(bar_x, 376, bar_w, 6)
-            rect(s, "#0d1621", track_rect, 3)
-            rect(s, "#223447", track_rect, 3, 1)
+            # 底部连通进度轨道（y=372..378）：暗槽 + 渐变条
+            track_rect = pg.Rect(bar_x, 372, bar_w, 6)
+            rect(s, _SLATE_TROUGH, track_rect, 3)
+            rect(s, EDGE, track_rect, 3, 1)
             fill_w = min(bar_w, (active_idx + 1) * seg_w + active_idx * seg_gap)
             stops = [_DIFF_ACCENT_COLORS[DIFFICULTY_PROFILES[k].accent] for k in DIFFICULTIES]
             grad_surf = pg.Surface((fill_w, 6), pg.SRCALPHA)
@@ -3653,79 +3885,73 @@ class Game:
             grad_surf.blit(mask_surf, (0, 0), special_flags=pg.BLEND_RGBA_MULT)
             s.blit(grad_surf, track_rect.topleft)
 
-            # 实时档位详情卡（y=396..478）
-            detail_rect = pg.Rect(308, 396, 584, 82)
-            draw_panel(s, detail_rect, style="card", border_color=EDGE, radius=11)
-            rect(
-                s,
-                chosen_accent,
-                (detail_rect.x + 2, detail_rect.y + 9, 4, detail_rect.height - 18),
-                2,
-            )
+            # 实时档位详情卡（y=392..474）
+            detail_rect = pg.Rect(334, 392, 612, 82)
+            draw_card(s, detail_rect, accent=chosen_accent, stripe=True)
             budget_text = (
                 f"6波预算 {chosen_spec.budget[0]}→{chosen_spec.budget[-1]}"
                 f"（共 {sum(chosen_spec.budget)}）"
             )
             b_surf = label(budget_text, 12, GOLD, True)
             chip_w = b_surf.get_width() + 18
-            chip_rect = pg.Rect(detail_rect.right - 14 - chip_w, 405, chip_w, 22)
-            rect(s, "#111d2a", chip_rect, 11)
-            rect(s, chosen_accent, chip_rect, 11, 1)
+            chip_rect = pg.Rect(detail_rect.right - 14 - chip_w, 401, chip_w, 22)
+            rect(s, _SLATE_DARK, chip_rect, 4)
+            rect(s, chosen_accent, chip_rect, 4, 1)
             txt(s, budget_text, *chip_rect.center, 12, GOLD, True, "center")
             txt(
                 s,
                 chosen_profile.tagline,
-                326,
-                416,
+                352,
+                412,
                 14,
                 chosen_accent,
                 True,
                 "left",
-                max(100, chip_rect.left - 336),
+                max(100, chip_rect.left - 362),
                 ellipsis=True,
             )
-            ln(s, "#243648", (326, 434), (878, 434))
-            desc_lines = wrap_text(chosen_profile.description, 12, False, 552, max_lines=2)
+            draw_divider(s, 352, 430, 578, ornate=False)
+            desc_lines = wrap_text(chosen_profile.description, 12, False, 578, max_lines=2)
             if len(desc_lines) == 1:
                 txt(
                     s,
                     chosen_profile.description,
-                    326,
-                    448,
+                    352,
+                    444,
                     12,
                     INK,
                     False,
                     "left",
-                    552,
+                    578,
                     ellipsis=True,
                 )
                 txt(
                     s,
                     "注：标准 / 困难 / 极难共享同一完整协同 AI，仅兵力预算递进",
-                    326,
-                    466,
+                    352,
+                    462,
                     11,
                     MUTED,
                     False,
                     "left",
-                    552,
+                    578,
                     ellipsis=True,
                 )
             else:
-                txt(s, desc_lines[0], 326, 447, 12, INK, False, "left", 552, ellipsis=True)
-                txt(s, desc_lines[1], 326, 464, 12, MUTED, False, "left", 552, ellipsis=True)
+                txt(s, desc_lines[0], 352, 443, 12, INK, False, "left", 578, ellipsis=True)
+                txt(s, desc_lines[1], 352, 460, 12, MUTED, False, "left", 578, ellipsis=True)
 
-            ln(s, EDGE, (308, 494), (892, 494))
+            draw_divider(s, 334, 492, 612, ornate=False)
             summary_line = (
                 f"{chosen_spec.name} · {chosen_profile.label}"
                 f"（{AI_MODE_LABELS[chosen_profile.ai_mode]}）"
             )
-            txt(s, summary_line, 600, 524, 15, GOLD, True, "center", 560)
-            self.btn(308, 560, 174, 54, "取消", "quitmodal", n=15, icon="close")
+            txt(s, summary_line, W // 2, 522, 15, GOLD, True, "center", 580)
+            self.btn(334, 558, 184, 54, "取消", "quitmodal", n=15, icon="close")
             self.btn(
-                498,
-                560,
-                200,
+                534,
+                558,
+                212,
                 54,
                 "随机新图",
                 "reset_random",
@@ -3735,9 +3961,9 @@ class Game:
                 tooltip="含随机岩石与第 2–6 波词条",
             )
             self.btn(
-                714,
-                560,
-                178,
+                762,
+                558,
+                184,
                 54,
                 "经典图",
                 "reset_classic",
@@ -3747,17 +3973,17 @@ class Game:
                 tooltip="经典固定地形（无波次词条）",
             )
         elif self.modal == "stats":
-            self._modal_card_rect = pg.Rect(132, 54, 936, 700)
+            self._modal_card_rect = pg.Rect(112, 48, 1056, 704)
             self.stats_modal()
         else:
             spec = self.spec
-            self._modal_card_rect = pg.Rect(218, 86, 764, 626)
-            draw_panel(s, self._modal_card_rect, style="modal", accent=GOLD)
-            emblem(s, 264, 130, 22)
-            txt(s, f"玩法速查  ·  {spec.name}", 302, 130, 22, INK, True)
+            self._modal_card_rect = pg.Rect(244, 82, 792, 634)
+            draw_panel(s, self._modal_card_rect, style="modal", accent=_FORGE_GOLD)
+            emblem(s, 290, 126, 22)
+            txt(s, f"玩法速查  ·  {spec.name}", 328, 126, 22, INK, True)
             self.btn(
-                674,
-                111,
+                728,
+                107,
                 148,
                 38,
                 "动态图鉴",
@@ -3768,7 +3994,8 @@ class Game:
                 badge="G",
                 tooltip="动画演示全防塔与敌军特性 [G]",
             )
-            self.btn(832, 111, 118, 38, "关闭", "quitmodal", n=14, icon="close", badge="Esc")
+            self.btn(886, 107, 118, 38, "关闭", "quitmodal", n=14, icon="close", badge="Esc")
+            draw_divider(s, 276, 160, 728, ornate=True)
             lines = [
                 ("目标", f"守住 {len(spec.budget)} 波且炉心不归零（每波 +{spec.income} 金）。"),
                 (
@@ -3781,16 +4008,17 @@ class Game:
             ]
             for j, (key, val) in enumerate(lines):
                 y_row = 186 + j * 44
-                rect(s, "#182838", (250, y_row - 14, 84, 28), 7)
-                txt(s, key, 292, y_row, 14, TEAL, True, "center")
-                txt(s, val, 352, y_row, 15, INK, maxw=594)
-            ln(s, EDGE, (250, 424), (950, 424))
+                rect(s, _SLATE_CHIP, (276, y_row - 14, 84, 28), 4)
+                rect(s, EDGE, (276, y_row - 14, 84, 28), 4, 1)
+                txt(s, key, 318, y_row, 14, GOLD, True, "center")
+                txt(s, val, 378, y_row, 15, INK, maxw=624)
+            draw_divider(s, 276, 422, 728, ornate=False)
             for j, (name, cost, hp, dmg) in enumerate(UNITS):
-                y = 466 + j * 56
-                rect(s, "#162434", (250, y - 22, 700, 44), 9)
-                enemy(s, 276, y, j, 16)
-                txt(s, name, 306, y, 16, INK, True)
-                txt(s, f"{cost}金 · {hp}血 · 伤{dmg}", 396, y, 15, GOLD)
+                y = 464 + j * 56
+                draw_card(s, (276, y - 22, 728, 44))
+                enemy(s, 302, y, j, 16)
+                txt(s, name, 332, y, 16, INK, True)
+                txt(s, f"{cost}金 · {hp}血 · 伤{dmg}", 422, y, 15, GOLD)
                 txt(
                     s,
                     [
@@ -3798,19 +4026,19 @@ class Game:
                         f"偶数拍 1 格 · {HEAVY_ARMOR} 护甲",
                         f"每拍 2 格 · W3 · 穿障 · 闪炮{round((1 - SHADOW_MORTAR_RESIST) * 100)}%",
                     ][j],
-                    934,
+                    986,
                     y,
                     14,
                     MUTED,
                     False,
                     "right",
-                    340,
+                    360,
                 )
             txt(
                 s,
                 "提示：悬停任意按钮或格子可查看详细属性与快捷键",
-                600,
-                676,
+                W // 2,
+                674,
                 14,
                 MUTED,
                 False,
@@ -3818,7 +4046,7 @@ class Game:
             )
 
     def _draw_inspect_popover(self) -> None:
-        """Kingdom Rush 风格就地建塔检视浮卡：核心属性 + 一键出售 + 图鉴入口。"""
+        """Kingdom Rush 风格就地建塔检视浮卡：核心属性 + 战勋外观标签 + 一键出售 + 图鉴入口。"""
         self._inspect_card_rect = None
         if not (self.prep and not self.modal and not self.advisor):
             return
@@ -3835,22 +4063,33 @@ class Game:
         refund = cost * 3 // 5
         cx, cy = center(p, m)
 
-        pw, ph = 250, 116
-        # 优先放在塔右侧，空间不足放左侧，且严格限制在棋盘区域内绝不遮挡侧栏。
+        pw, ph = 262, 148
+        # 优先放在塔右侧，空间不足放左侧，且严格限制在地图面板内绝不遮挡侧栏。
         px = cx + m.half + 12
-        if px + pw > 728:
+        if px + pw > _MAP_RIGHT - 6:
             px = cx - m.half - 12 - pw
-        px = max(22, min(728 - pw, px))
-        py = max(84, min(736 - ph, cy - ph // 2))
+        px = max(MAP_PANEL[0] + 8, min(_MAP_RIGHT - 6 - pw, px))
+        py = max(MAP_PANEL[1] + 8, min(_MAP_BOTTOM - 8 - ph, cy - ph // 2))
         box = pg.Rect(px, py, pw, ph)
         self._inspect_card_rect = box
 
         accent = COLORS[kind]
-        draw_panel(
-            s, box, style="callout", accent=accent, alpha=248, border_color=accent, radius=11
-        )
-        tower(s, box.x + 24, box.y + 24, kind, 14)
-        txt(s, name, box.x + 44, box.y + 24, 15, accent, True, maxw=154)
+        draw_panel(s, box, style="callout", accent=accent, alpha=248, border_color=accent, radius=4)
+        tower(s, box.x + 24, box.y + 24, kind, 14, tier=self._tower_tier(p))
+        txt(s, name, box.x + 44, box.y + 24, 15, accent, True, maxw=112)
+        if kind != 3:
+            draw_badge(
+                s,
+                box.x + 122,
+                box.y + 14,
+                f"战勋{self._tower_tier(p)}阶",
+                color=GOLD,
+                font_size=11,
+                height=20,
+            )
+            badge_hit = pg.Rect(box.x + 122, box.y + 14, 72, 20)
+            if badge_hit.collidepoint(self.mouse):
+                self._set_tooltip("战勋外观（纯视觉）", (badge_hit.centerx, badge_hit.top))
         self.icon_btn(
             box.right - 34,
             box.y + 8,
@@ -3862,6 +4101,8 @@ class Game:
             icon_size=13,
             tooltip="关闭 [Esc]",
         )
+        if p in self.defense_map().jammed_towers:
+            delay += 1
         stat_line = (
             "可贴塔导流 · 幽影可穿行"
             if kind == 3
@@ -3876,11 +4117,23 @@ class Game:
                 )
             )
         )
-        txt(s, stat_line, box.x + 12, box.y + 54, 12, INK, False, "left", pw - 24)
+        txt(s, stat_line, box.x + 12, box.y + 56, 12, INK, False, "left", pw - 24)
+        hits = []
+        for b in reversed(self.history):
+            if b.board.get(p) != kind:
+                break
+            hits.extend(h for f in b.result.frames for h in f.shots if h[0] == p)
+        record = (
+            f"命中 {len(hits)}   击杀 {sum(h[-1] for h in hits)}   标称伤害 {sum(h[2] for h in hits)}"
+            if kind != 3
+            else "天然岩石不可穿越，拒马可被幽影穿越"
+        )
+        txt(s, record, box.x + 12, box.y + 81, 12, MUTED)
+
         self.btn(
             box.x + 10,
-            box.y + 72,
-            140,
+            box.y + 102,
+            148,
             34,
             f"出售 +{refund}金",
             "inspect_sell",
@@ -3890,9 +4143,9 @@ class Game:
             tooltip="出售此塔返还 60% 金币（Z 可撤销）",
         )
         self.btn(
-            box.x + 156,
-            box.y + 72,
-            84,
+            box.x + 166,
+            box.y + 102,
+            86,
             34,
             "图鉴",
             "inspect_almanac",
@@ -3903,26 +4156,29 @@ class Game:
         )
 
     def _draw_micro_vfx(self) -> None:
-        """绘制克制的波次横幅、世界浮字与语义化 Toast 胶囊。"""
+        """绘制克制的底缘波次提示、世界浮字与语义化 Toast 胶囊（绝不遮挡战斗前两排）。"""
         s = self.s
-        # 1. 上升淡出世界浮字（-50金 / +30金 / +44金）
-        for fx, fy, ftxt, fcol, fage, fdur in self._floaters:
+        # 1. 上升淡出世界浮字（未转交 self.vfx 的独立提示）
+        for item in self._floaters:
+            if len(item) >= 7 and item[6]:
+                continue
+            fx, fy, ftxt, fcol, fage, fdur = item[:6]
             prog = ease_out_cubic(fage / max(1e-6, fdur))
             ry = round(fy - 26 * prog)
-            txt(s, ftxt, round(fx) + 1, ry + 1, 14, "#081019", True, "center")
+            txt(s, ftxt, round(fx) + 1, ry + 1, 14, _SLATE_OUTLINE, True, "center")
             txt(s, ftxt, round(fx), ry, 14, fcol, True, "center")
 
-        # 2. 非阻塞 1.2s 波次横幅（仅棋盘顶部中央轻滑入）
+        # 2. 非阻塞 1.2s 波次横幅（精简底缘 Margin Pill，彻底移出第 0–1 战斗行）
         if self._banner is not None and not self.modal and not self.advisor:
             b_title, b_sub, b_acc, b_age, b_dur = self._banner
             in_t = ease_out_cubic(min(1.0, b_age / 0.22))
             out_t = max(0.0, min(1.0, (b_dur - b_age) / 0.28))
-            alpha = int(242 * min(in_t, out_t))
+            alpha = int(244 * min(in_t, out_t))
             if alpha > 8:
-                bw = 300 if b_sub else 210
-                bh = 42
-                bx = 384 - bw // 2
-                by = round(102 + 12 * in_t)
+                bw = 320 if b_sub else 220
+                bh = 24
+                bx = PANEL_X + (PANEL_W - bw) // 2 + round(12 * (1 - in_t))
+                by = BOTTOM_LEGEND_Y
                 b_rect = pg.Rect(bx, by, bw, bh)
                 draw_panel(
                     s,
@@ -3931,21 +4187,19 @@ class Game:
                     accent=b_acc,
                     alpha=alpha,
                     border_color=b_acc,
-                    radius=12,
+                    radius=4,
                 )
-                if b_sub:
-                    txt(
-                        s,
-                        f"{b_title}  ·  {b_sub}",
-                        *b_rect.center,
-                        15,
-                        b_acc,
-                        True,
-                        "center",
-                        bw - 20,
-                    )
-                else:
-                    txt(s, b_title, *b_rect.center, 16, b_acc, True, "center", bw - 20)
+                banner_text = f"{b_title}  ·  {b_sub}" if b_sub else b_title
+                txt(
+                    s,
+                    banner_text,
+                    *b_rect.center,
+                    14,
+                    b_acc,
+                    True,
+                    "center",
+                    bw - 20,
+                )
 
         # 3. 语义化 Toast 胶囊（浮于棋盘底缘上方，不遮挡底部坐标/图例或教程条）
         if self.message and time.monotonic() < self.until and not self.modal and not self.advisor:
@@ -3955,19 +4209,25 @@ class Game:
                 draw_toast(
                     s,
                     self.message,
-                    (384, 722),
+                    (_MAP_CENTER_X, _MAP_BOTTOM - 46),
                     kind=self._toast_kind,
                     alpha=t_alpha,
                     max_width=600,
                 )
 
     def draw(self):
-        """重建本帧的按钮热区，按底图、面板、就地浮卡、微动效、弹窗/教程、悬停提示的顺序合成画面。"""
+        """按底图、战损覆层、战痕、网格、氛围、面板、浮卡、弹窗、悬停提示的顺序合成 1280×800 画面。"""
         self.buttons = []
         self._hover_tooltip = None
         self._rich_tooltip = None
-        self._rich_tooltip = None
+        self._refresh_tower_appearance()
         self.s.blit(self.bg, (0, 0))
+        hp_ratio = max(0.0, min(1.0, self._live_hp() / max(1, HP)))
+        self.s.blit(background_damage_overlay(hp_ratio, self.terrain), (0, 0))
+        from .scenery import draw_scene
+
+        draw_scene(self)
+        self.scars.draw(self.s, (MAP_SLOT_X, MAP_SLOT_Y))
         self.header()
         self.grid()
         if self.advisor:
@@ -3975,28 +4235,58 @@ class Game:
             self._rich_tooltip = None
             self.advisor.draw(self)
             return self.s
+        m = self.metrics
+        board_rect = pg.Rect(m.x, m.y, m.cell * self.spec.size, m.cell * self.spec.size)
+        draw_wave_atmosphere(self.s, self.w, len(self.spec.budget), board_rect)
+        draw_modifier_atmosphere(self.s, self.current_modifier, self._anim_phase, board_rect)
+        if not self.modal and not self.deck.reduced:
+            self.embers.draw(self.s)
         if self.prep:
+            self.vfx.draw_over_units(self.s)
             self.prep_panel()
-            self._draw_inspect_popover()
+            if not self.deck.focus:
+                self._draw_inspect_popover()
         else:
             self.action_panel()
-        self._draw_micro_vfx()
+        if not self.deck.focus:
+            self._draw_micro_vfx()
+        if not self.modal and not self.deck.focus:
+            self.deck.draw(self)
+            if self.deck.brief and self.mode == "play":
+                from .stage import brief
+
+                brief(self)
         if self.modal:
             self.overlay()
         else:
             self._modal_card_rect = None
             if self.tutorial is not None and self.tutorial.active:
                 self.tutorial.draw(self)
-        if self.mode == "play" and not self.modal and not self.advisor:
+        if self.mode == "play" and not self.modal and not self.advisor and not self.deck.reduced:
             self.vfx.draw_screen_overlay(self.s)
+        if not self.modal and self.deck.focus:
+            return self.deck.cinema(self)
         if self._rich_tooltip is not None:
             rt_title, rt_lines, rt_anchor, rt_accent = self._rich_tooltip
-            draw_rich_tooltip(self.s, rt_title, rt_lines, rt_anchor, accent=rt_accent)
+            if rt_anchor[0] >= PANEL_X - 8:
+                draw_rich_tooltip(
+                    self.s,
+                    rt_title,
+                    rt_lines,
+                    (PANEL_X, max(160, min(H - 90, rt_anchor[1]))),
+                    accent=rt_accent,
+                    bounds=(PANEL_X - 4, H),
+                    max_width=280,
+                )
+            else:
+                draw_rich_tooltip(
+                    self.s, rt_title, rt_lines, rt_anchor, accent=rt_accent, max_width=280
+                )
         elif self._hover_tooltip is not None:
             tip_text, tip_anchor = self._hover_tooltip
             draw_tooltip(self.s, tip_text, tip_anchor)
         # 战场冲击阻尼震屏（迫击炮群炸微震 / 炉心突破重震，纯画面偏移，零逻辑影响）
-        if self.mode == "play" and not self.paused and not self.modal:
+        if self.mode == "play" and not self.paused and not self.modal and not self.deck.reduced:
             dx, dy = self.vfx.shake_offset()
             if not (dx or dy) and self._shake_t > 0.0:
                 amp = max(1, round(3 * (self._shake_t / 0.22)))
@@ -4004,6 +4294,6 @@ class Game:
                 dy = round(math.cos(self._shake_t * 70.0) * amp * 0.6)
             if dx or dy:
                 shifted = self.s.copy()
-                self.s.fill("#0c141e")
+                self.s.fill(_SLATE_BAR)
                 self.s.blit(shifted, (dx, dy))
         return self.s

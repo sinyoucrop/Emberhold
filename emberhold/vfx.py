@@ -1,4 +1,4 @@
-"""战场视觉冲击特效与智能体战术可视化引擎（Kenney CC0 精灵 + 粒子/冲击波/气泡）。
+"""战场视觉冲击特效与智能体战术可视化引擎（Bundle C palette-locked spritefx + 战痕 + 氛围）。
 
 完全独立于 simulation.py，仅依据回放 Frame、公开编队与渲染帧间隔 dt 驱动瞬态特效；
 不修改任何战斗数值、规则或模拟结果，在 SDL_VIDEODRIVER=dummy 无头环境下安全运行。
@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import random
 import sys
@@ -18,6 +19,7 @@ import pygame as pg
 
 from .art import CYAN, ENEMY, GOLD, ORANGE, RED, TEAL, VIOLET, H, W, center
 from .config import MORTAR_SPLASH_RADIUS, normalize_order
+from .layout import MAP_PANEL, MAP_SLOT_Y
 from .ui_skin import clamp01, ease_out_cubic
 
 if TYPE_CHECKING:
@@ -32,7 +34,7 @@ MAX_BEAMS = 64
 MAX_RINGS = 48
 MAX_SHELLS = 16
 MAX_SCORCHES = 20
-MAX_POPUPS = 16
+MAX_POPUPS = 18
 MAX_SPRITE_BURSTS = 80
 MAX_SHIELD_ARCS = 20
 MAX_AFTERIMAGES = 36
@@ -41,6 +43,28 @@ MAX_RALLY_LINKS = 22
 MAX_CASINGS = 64
 MAX_DUST = 80
 MAX_TACTICAL_FEED = 6
+
+# Bundle C 昼灰余烬 × 熔金炉火 调色常量（与 assets/forge/manifest.json 对齐）
+OUTLINE_DARK = "#15121d"
+BONE_WHITE = "#f2ede4"
+FORGE_GOLD = "#ffb347"
+FORGE_AMBER = "#ff923c"
+FORGE_EMBER = "#ff6b4a"
+ELECTRIC_BLUE = "#6ed6ff"
+ARCANE_VIOLET = "#b49bff"
+IRON_CRIMSON = "#e8545f"
+SLATE_DARK = "#1c202a"
+SLATE_MID = "#2b3140"
+SLATE_EDGE = "#464f62"
+BRASS_EDGE = "#8c724b"
+ASH_LIGHT = "#c6bba8"
+ASH_MID = "#8e96a6"
+ASH_DARK = "#576178"
+
+_OUTLINE_RGB = (21, 18, 29)
+_SLATE_DARK_RGB = (28, 32, 42)
+_SLATE_EDGE_RGB = (70, 79, 98)
+_BRASS_RGB = (140, 114, 75)
 
 
 def tactical_tier(difficulty: str = "standard", ai_mode: str = "tactical") -> int:
@@ -52,8 +76,39 @@ def tactical_tier(difficulty: str = "standard", ai_mode: str = "tactical") -> in
 
 
 def _rgb(color: str | tuple[int, int, int]) -> tuple[int, int, int]:
+    if isinstance(color, tuple):
+        return (int(color[0]), int(color[1]), int(color[2]))
     c = pg.Color(color)
     return (c.r, c.g, c.b)
+
+
+def _hex(color: str | tuple[int, int, int]) -> str:
+    if isinstance(color, str):
+        return color.lower()
+    r, g, b = _rgb(color)
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _lerp_rgb(
+    c0: tuple[int, int, int],
+    c1: tuple[int, int, int],
+    t: float,
+) -> tuple[int, int, int]:
+    k = clamp01(t)
+    return (
+        int(c0[0] + (c1[0] - c0[0]) * k),
+        int(c0[1] + (c1[1] - c0[1]) * k),
+        int(c0[2] + (c1[2] - c0[2]) * k),
+    )
+
+
+def _convert_alpha(surf: pg.Surface) -> pg.Surface:
+    if pg.display.get_surface() is not None:
+        try:
+            return surf.convert_alpha()
+        except pg.error:
+            return surf
+    return surf
 
 
 def _vfx_asset_root() -> Path:
@@ -64,6 +119,14 @@ def _vfx_asset_root() -> Path:
     return Path(__file__).resolve().parent.parent / "assets" / "ui"
 
 
+def _forge_asset_root() -> Path:
+    """定位 Bundle C 锻炉像素素材根目录（自包含，无 sprites.py 导入依赖）。"""
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        return Path(base) / "assets" / "forge"
+    return Path(__file__).resolve().parent.parent / "assets" / "forge"
+
+
 @lru_cache(maxsize=64)
 def _load_raw_sprite(subdir: str, filename: str) -> pg.Surface | None:
     """按子目录与文件名加载并缓存原始 RGBA 精灵；缺失或失败时返回 None。"""
@@ -72,9 +135,7 @@ def _load_raw_sprite(subdir: str, filename: str) -> pg.Surface | None:
         return None
     try:
         surf = pg.image.load(str(path))
-        if pg.display.get_surface() is not None:
-            return surf.convert_alpha()
-        return surf
+        return _convert_alpha(surf)
     except (pg.error, OSError):
         return None
 
@@ -95,11 +156,12 @@ def _tinted_sprite(
         return None
     target_w = max(4, round(size))
     target_h = max(4, round(size * (h / w))) if subdir == "emotes" else target_w
-    scaled = (
-        raw
-        if (w == target_w and h == target_h)
-        else pg.transform.smoothscale(raw, (target_w, target_h))
-    )
+    if w == target_w and h == target_h:
+        scaled = raw
+    elif subdir == "emotes" or filename == "crosshair_lock.png":
+        scaled = pg.transform.scale(raw, (target_w, target_h))
+    else:
+        scaled = pg.transform.smoothscale(raw, (target_w, target_h))
     if not color_hex:
         return scaled
     tinted = scaled.copy()
@@ -107,10 +169,590 @@ def _tinted_sprite(
     return tinted
 
 
+@lru_cache(maxsize=1)
+def _load_forge_manifest() -> dict:
+    """读取 assets/forge/manifest.json；缺失或解析失败时返回空字典。"""
+    path = _forge_asset_root() / "manifest.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+@lru_cache(maxsize=16)
+def forge_vfx_frames(name: str) -> tuple[tuple[pg.Surface, ...], dict]:
+    """加载并切分 assets/forge/vfx/ 横向像素序列帧；缺失时返回 ((), {})。"""
+    meta = _load_forge_manifest().get("vfx", {}).get(name)
+    if not isinstance(meta, dict):
+        return ((), {})
+    rel_path = meta.get("path")
+    frame_size = meta.get("frame_size")
+    frame_count = meta.get("frames", 0)
+    if not rel_path or not isinstance(frame_size, list) or len(frame_size) != 2:
+        return ((), {})
+    fw, fh = int(frame_size[0]), int(frame_size[1])
+    if fw <= 0 or fh <= 0 or int(frame_count) <= 0:
+        return ((), {})
+    sheet_path = _forge_asset_root() / str(rel_path)
+    if not sheet_path.is_file():
+        return ((), {})
+    try:
+        sheet = _convert_alpha(pg.image.load(str(sheet_path)))
+    except (pg.error, OSError):
+        return ((), {})
+    sw, sh = sheet.get_size()
+    frames: list[pg.Surface] = []
+    for idx in range(int(frame_count)):
+        rx = idx * fw
+        if rx + fw > sw or fh > sh:
+            break
+        tile = pg.Surface((fw, fh), pg.SRCALPHA)
+        tile.blit(sheet, (0, 0), (rx, 0, fw, fh))
+        frames.append(_convert_alpha(tile))
+    return (tuple(frames), dict(meta))
+
+
+@lru_cache(maxsize=512)
+def _scaled_forge_frame(
+    name: str,
+    frame_idx: int,
+    size_bucket: int,
+    color_hex: str | None = None,
+    flip_x: bool = False,
+) -> pg.Surface | None:
+    """严格最近邻缩放（NEAREST）并按需染色的 spritefx 帧缓存。"""
+    frames, _ = forge_vfx_frames(name)
+    if not frames:
+        return None
+    raw = frames[max(0, min(len(frames) - 1, frame_idx))]
+    fw, fh = raw.get_size()
+    if fw <= 0 or fh <= 0:
+        return None
+    max_dim = max(fw, fh)
+    scale = max(8, size_bucket) / max_dim
+    tw = max(4, round(fw * scale))
+    th = max(4, round(fh * scale))
+    surf = raw if (tw == fw and th == fh) else pg.transform.scale(raw, (tw, th))
+    if flip_x:
+        surf = pg.transform.flip(surf, True, False)
+    if color_hex:
+        tinted = surf.copy()
+        tinted.fill((*_rgb(color_hex), 255), special_flags=pg.BLEND_RGBA_MULT)
+        surf = tinted
+    return _convert_alpha(surf)
+
+
+@lru_cache(maxsize=1024)
+def _modulated_forge_frame(
+    name: str,
+    frame_idx: int,
+    size_bucket: int,
+    color_hex: str | None,
+    alpha_bucket: int,
+    additive: bool,
+    rotate_bucket: int,
+    flip_x: bool = False,
+) -> pg.Surface | None:
+    """预烘焙量化透明度/旋转/加色混合的 spritefx 帧，杜绝热路径每帧 copy()。"""
+    base = _scaled_forge_frame(name, frame_idx, size_bucket, color_hex, flip_x)
+    if base is None:
+        return None
+    surf = base
+    if abs(rotate_bucket) >= 10:
+        surf = pg.transform.rotate(surf, float(rotate_bucket))
+    alpha = max(0, min(255, alpha_bucket))
+    if additive:
+        out = surf.copy()
+        out.fill((alpha, alpha, alpha, 255), special_flags=pg.BLEND_RGBA_MULT)
+        return _convert_alpha(out)
+    if alpha < 250 or surf is base:
+        out = surf.copy()
+        out.set_alpha(alpha)
+        return _convert_alpha(out)
+    return _convert_alpha(surf)
+
+
+@lru_cache(maxsize=256)
+def _pixel_legacy_frame(
+    filename: str,
+    size_bucket: int,
+    color_hex: str | None,
+    alpha_bucket: int,
+    additive: bool,
+    rotate_bucket: int,
+) -> pg.Surface | None:
+    """缓存旧版辅助贴图（如 crosshair_lock.png），避免每帧 copy/rotate。"""
+    base = _tinted_sprite("vfx", filename, size_bucket, color_hex)
+    if base is None:
+        return None
+    surf = base
+    if abs(rotate_bucket) >= 10:
+        surf = pg.transform.rotate(surf, float(rotate_bucket))
+    alpha = max(0, min(255, alpha_bucket))
+    out = surf.copy()
+    if additive:
+        out.fill((alpha, alpha, alpha, 255), special_flags=pg.BLEND_RGBA_MULT)
+    else:
+        out.set_alpha(alpha)
+    return _convert_alpha(out)
+
+
+@lru_cache(maxsize=256)
+def _pixel_smoke_frame(
+    size_bucket: int,
+    color_hex: str,
+    alpha_bucket: int,
+    frame_idx: int,
+) -> pg.Surface:
+    """缓存像素烟尘帧：优先使用 Nearest spritefx smoke_puff，缺失时回退像素方块簇。"""
+    alpha = max(0, min(255, alpha_bucket))
+    base = _scaled_forge_frame("smoke_puff", frame_idx, max(8, size_bucket), color_hex)
+    if base is not None:
+        out = base.copy()
+        out.set_alpha(alpha)
+        return _convert_alpha(out)
+    sz = max(6, size_bucket)
+    surf = pg.Surface((sz, sz), pg.SRCALPHA)
+    rgb = _rgb(color_hex)
+    unit = max(2, sz // 4)
+    surf.fill((*rgb, alpha), (unit, unit, unit * 2, unit * 2))
+    surf.fill((*rgb, max(12, alpha * 2 // 3)), (0, unit * 2, unit * 2, unit))
+    surf.fill((*rgb, max(12, alpha * 2 // 3)), (unit * 2, max(0, unit // 2), unit * 2, unit * 2))
+    return _convert_alpha(surf)
+
+
+@lru_cache(maxsize=128)
+def _pixel_scorch_surface(
+    radius_bucket: int,
+    glow_stage: int,
+    alpha_bucket: int,
+) -> pg.Surface:
+    """缓存低对比像素焦痕与余烬微光贴图（零每帧分配）。"""
+    rad = max(8, radius_bucket)
+    dim = rad * 2 + 4
+    c = dim // 2
+    surf = pg.Surface((dim, dim), pg.SRCALPHA)
+    pix = 2 if rad < 20 else 3
+    crater_a = min(145, int(alpha_bucket * 0.78))
+    ash_a = min(120, int(alpha_bucket * 0.52))
+    for gy in range(-rad, rad + 1, pix):
+        for gx in range(-rad, rad + 1, pix):
+            d2 = gx * gx + gy * gy
+            # 确定性像素哈希，生成参差焦坑边缘
+            hsh = ((gx * 73856093) ^ (gy * 19349663)) & 0xFF
+            edge_mod = 0.72 + (hsh / 255.0) * 0.36
+            if d2 <= (rad * 0.58 * edge_mod) ** 2:
+                surf.fill((21, 18, 29, crater_a), (c + gx, c + gy, pix, pix))
+            elif d2 <= (rad * edge_mod) ** 2 and hsh > 85:
+                surf.fill((59, 52, 47, ash_a), (c + gx, c + gy, pix, pix))
+    if glow_stage > 0:
+        g_factor = glow_stage / 4.0
+        g_rad = max(3, round(rad * 0.48))
+        for gy in range(-g_rad, g_rad + 1, 2):
+            for gx in range(-g_rad, g_rad + 1, 2):
+                d = math.hypot(gx, gy)
+                if d <= g_rad * 0.52:
+                    surf.fill(
+                        (255, 179, 71, int(115 * g_factor)),
+                        (c + gx, c + gy, 2, 2),
+                    )
+                elif d <= g_rad:
+                    hsh = ((gx * 83492791) ^ (gy * 2971215073)) & 0xFF
+                    if hsh > 110:
+                        surf.fill(
+                            (255, 146, 60, int(85 * g_factor)),
+                            (c + gx, c + gy, 2, 2),
+                        )
+    return _convert_alpha(surf)
+
+
+@lru_cache(maxsize=256)
+def _pixel_ring_surface(
+    radius_bucket: int,
+    color_hex: str,
+    width: int,
+    ring_alpha_bucket: int,
+    fill_alpha_bucket: int,
+) -> pg.Surface:
+    """缓存量化尺寸的冲击波环表面。"""
+    rad = max(4, radius_bucket)
+    w = max(1, width)
+    pad = w + 3
+    dim = (rad + pad) * 2
+    c = dim // 2
+    surf = pg.Surface((dim, dim), pg.SRCALPHA)
+    rgb = _rgb(color_hex)
+    if fill_alpha_bucket > 3:
+        pg.draw.circle(surf, (*rgb, fill_alpha_bucket), (c, c), rad)
+    pg.draw.circle(surf, (*rgb, ring_alpha_bucket), (c, c), rad, w)
+    return _convert_alpha(surf)
+
+
+@lru_cache(maxsize=128)
+def _pixel_shield_arc_surface(
+    radius_bucket: int,
+    angle_bucket_deg: int,
+    color_hex: str,
+    alpha_bucket: int,
+) -> pg.Surface:
+    """缓存重甲能量护盾弧光表面。"""
+    rad = max(10, radius_bucket)
+    pad = 5
+    dim = (rad + pad) * 2
+    c = dim // 2
+    surf = pg.Surface((dim, dim), pg.SRCALPHA)
+    rect = pg.Rect(c - rad, c - rad, rad * 2, rad * 2)
+    center_math = -math.radians(angle_bucket_deg)
+    span = 1.65
+    rgb = _rgb(color_hex)
+    pg.draw.arc(
+        surf,
+        (*rgb, alpha_bucket),
+        rect,
+        center_math - span * 0.5,
+        center_math + span * 0.5,
+        3,
+    )
+    pg.draw.arc(
+        surf,
+        (242, 237, 228, min(255, alpha_bucket)),
+        rect.inflate(-3, -3),
+        center_math - span * 0.38,
+        center_math + span * 0.38,
+        2,
+    )
+    return _convert_alpha(surf)
+
+
+@lru_cache(maxsize=128)
+def _pixel_afterimage_surface(
+    radius_bucket: int,
+    color_hex: str,
+    alpha_bucket: int,
+) -> pg.Surface:
+    """缓存幽影相位菱形像素残影。"""
+    rad = max(6, radius_bucket)
+    dim = rad * 2 + 6
+    c = dim // 2
+    surf = pg.Surface((dim, dim), pg.SRCALPHA)
+    rgb = _rgb(color_hex)
+    pts = [(c, c - rad), (c + rad, c), (c, c + rad), (c - rad, c)]
+    pg.draw.polygon(surf, (*rgb, alpha_bucket // 2), pts)
+    pg.draw.polygon(surf, (*rgb, alpha_bucket), pts, 2)
+    surf.fill((242, 237, 228, min(255, alpha_bucket)), (c - 1, c - 2, 2, 2))
+    return _convert_alpha(surf)
+
+
+@lru_cache(maxsize=96)
+def _emote_plaque_surface(size_bucket: int, accent_hex: str) -> pg.Surface:
+    """缓存锻铁黄铜边框战术气泡底牌（取代明亮光滑白底气泡）。"""
+    inner = max(18, size_bucket)
+    pw = inner + 8
+    ph = inner + 6
+    tail_h = 4
+    surf = pg.Surface((pw, ph + tail_h), pg.SRCALPHA)
+    accent = _rgb(accent_hex)
+    # 1px 外部深紫黑描边 + 切角锻铁牌体 + 内圈暗铁/黄铜倒角
+    surf.fill((*_OUTLINE_RGB, 240), (1, 0, pw - 2, ph))
+    surf.fill((*_OUTLINE_RGB, 240), (0, 1, pw, ph - 2))
+    surf.fill((*_SLATE_DARK_RGB, 236), (1, 1, pw - 2, ph - 2))
+    # 顶部冷铁高光 + 底边暗槽
+    surf.fill((70, 79, 98, 225), (2, 1, pw - 4, 1))
+    surf.fill((16, 14, 24, 220), (2, ph - 2, pw - 4, 1))
+    # 四角铆钉黄铜点
+    for rx, ry in ((2, 2), (pw - 4, 2), (2, ph - 4), (pw - 4, ph - 4)):
+        surf.fill((*accent, 230), (rx, ry, 2, 2))
+    # 底部小尖角指针
+    cx = pw // 2
+    surf.fill((*_OUTLINE_RGB, 240), (cx - 3, ph - 1, 6, 2))
+    surf.fill((*_OUTLINE_RGB, 240), (cx - 2, ph + 1, 4, 2))
+    surf.fill((*_OUTLINE_RGB, 240), (cx - 1, ph + 3, 2, 1))
+    surf.fill((*_SLATE_DARK_RGB, 236), (cx - 2, ph - 1, 4, 2))
+    surf.fill((*accent, 215), (cx - 1, ph + 1, 2, 2))
+    return _convert_alpha(surf)
+
+
+@lru_cache(maxsize=128)
+def _bark_plaque_surface(w: int, h: int, accent_hex: str, alpha_bucket: int) -> pg.Surface:
+    """缓存锻铁切角战术微喊话铭牌底板（无 SaaS 大圆角胶囊）。"""
+    surf = pg.Surface((w, h), pg.SRCALPHA)
+    a_fill = min(230, int(alpha_bucket * 0.90))
+    a_edge = min(235, alpha_bucket)
+    accent = _rgb(accent_hex)
+    surf.fill((*_OUTLINE_RGB, a_fill), (1, 0, w - 2, h))
+    surf.fill((*_OUTLINE_RGB, a_fill), (0, 1, w, h - 2))
+    surf.fill((*_SLATE_DARK_RGB, a_fill), (1, 1, w - 2, h - 2))
+    # 语义色细边 + 顶边微光
+    surf.fill((*accent, a_edge), (2, 1, w - 4, 1))
+    surf.fill((*accent, int(a_edge * 0.72)), (2, h - 2, w - 4, 1))
+    surf.fill((*accent, int(a_edge * 0.72)), (1, 2, 1, h - 4))
+    surf.fill((*accent, int(a_edge * 0.72)), (w - 2, 2, 1, h - 4))
+    # 左右黄铜角钉
+    surf.fill((*_BRASS_RGB, a_edge), (2, 2, 1, 1))
+    surf.fill((*_BRASS_RGB, a_edge), (w - 3, 2, 1, 1))
+    return _convert_alpha(surf)
+
+
+@lru_cache(maxsize=256)
+def _outlined_label(text: str, size: int, color_hex: str) -> pg.Surface:
+    """渲染带 1px #15121d 四向描边的高对比投影仪浮字并缓存。"""
+    from .art import label
+
+    fg = label(text, size, color_hex, True)
+    bg = label(text, size, OUTLINE_DARK, True)
+    w, h = fg.get_width() + 2, fg.get_height() + 2
+    surf = pg.Surface((w, h), pg.SRCALPHA)
+    for ox, oy in ((0, 1), (2, 1), (1, 0), (1, 2), (2, 2)):
+        surf.blit(bg, (ox, oy))
+    surf.blit(fg, (1, 1))
+    return _convert_alpha(surf)
+
+
+@lru_cache(maxsize=16)
+def _vignette_surface(w: int, h: int, color_hex: str) -> pg.Surface:
+    """按 1/4 分辨率预烘焙柔和四周暗角遮罩并缓存（零厚重矩形框线）。"""
+    sw = max(32, w // 4)
+    sh = max(24, h // 4)
+    tiny = pg.Surface((sw, sh), pg.SRCALPHA)
+    rgb = _rgb(color_hex)
+    for y in range(sh):
+        ny = (y + 0.5) / sh * 2.0 - 1.0
+        for x in range(sw):
+            nx = (x + 0.5) / sw * 2.0 - 1.0
+            edge_d = max(abs(nx), abs(ny))
+            radial = math.hypot(nx * 0.88, ny * 0.88)
+            val = max(edge_d - 0.54, radial - 0.72)
+            if val <= 0.0:
+                continue
+            k = clamp01(val / 0.56)
+            alpha = int(235 * (k * k * (0.65 + 0.35 * k)))
+            if alpha > 0:
+                tiny.set_at((x, y), (*rgb, alpha))
+    return _convert_alpha(pg.transform.smoothscale(tiny, (w, h)))
+
+
+@lru_cache(maxsize=32)
+def _wave_tint_surface(w: int, h: int, color_hex: str, max_alpha: int) -> pg.Surface:
+    """预烘焙波次色温微染叠加层（严格 <= 10% alpha，中心更清透）。"""
+    sw = max(16, w // 8)
+    sh = max(16, h // 8)
+    tiny = pg.Surface((sw, sh), pg.SRCALPHA)
+    rgb = _rgb(color_hex)
+    cap = min(25, max(0, max_alpha))  # <= 9.8% alpha 铁律
+    for y in range(sh):
+        vy = y / max(1, sh - 1)
+        # 顶/底边稍浓，战斗正中央减半
+        band = 0.55 + 0.45 * abs(vy * 2.0 - 1.0)
+        a = int(cap * band)
+        if a > 0:
+            tiny.fill((*rgb, a), (0, y, sw, 1))
+    return _convert_alpha(pg.transform.smoothscale(tiny, (w, h)))
+
+
+@lru_cache(maxsize=32)
+def _modifier_edge_surface(w: int, h: int, mod_key: str) -> pg.Surface | None:
+    """预烘焙词条边缘氛围贴图（仅贴边/四角，中央战斗格 100% 清晰无遮挡）。"""
+    sw = max(24, w // 4)
+    sh = max(24, h // 4)
+    tiny = pg.Surface((sw, sh), pg.SRCALPHA)
+    if mod_key == "fog":
+        rgb = (158, 176, 196)
+        for y in range(sh):
+            ny = abs((y + 0.5) / sh * 2.0 - 1.0)
+            if ny < 0.70:
+                continue
+            k = clamp01((ny - 0.70) / 0.30)
+            for x in range(sw):
+                wave = 0.72 + 0.28 * math.sin(x * 0.42 + y * 0.15)
+                a = int(42 * k * k * wave)
+                if a > 0:
+                    tiny.set_at((x, y), (*rgb, a))
+        return _convert_alpha(pg.transform.smoothscale(tiny, (w, h)))
+    if mod_key == "surge":
+        rgb = (255, 133, 92)
+        for y in range(sh):
+            ny = abs((y + 0.5) / sh * 2.0 - 1.0)
+            for x in range(sw):
+                nx = abs((x + 0.5) / sw * 2.0 - 1.0)
+                edge = max(nx, ny)
+                if edge < 0.76:
+                    continue
+                k = clamp01((edge - 0.76) / 0.24)
+                a = int(42 * (k * k))
+                if a > 0:
+                    tiny.set_at((x, y), (*rgb, a))
+        return _convert_alpha(pg.transform.smoothscale(tiny, (w, h)))
+    if mod_key == "shadow_raid":
+        rgb = (124, 82, 217)
+        for y in range(sh):
+            ny = abs((y + 0.5) / sh * 2.0 - 1.0)
+            for x in range(sw):
+                nx = abs((x + 0.5) / sw * 2.0 - 1.0)
+                corner = math.hypot(max(0.0, nx - 0.46), max(0.0, ny - 0.46))
+                if corner <= 0.0:
+                    continue
+                k = clamp01(corner / 0.62)
+                a = int(54 * (k * k))
+                if a > 0:
+                    tiny.set_at((x, y), (*rgb, a))
+        return _convert_alpha(pg.transform.smoothscale(tiny, (w, h)))
+    if mod_key == "emp":
+        rgb = (110, 214, 255)
+        for y in range(sh):
+            ny = abs((y + 0.5) / sh * 2.0 - 1.0)
+            for x in range(sw):
+                nx = abs((x + 0.5) / sw * 2.0 - 1.0)
+                corner = math.hypot(max(0.0, nx - 0.58), max(0.0, ny - 0.58))
+                if corner <= 0.0:
+                    continue
+                k = clamp01(corner / 0.48)
+                a = int(38 * (k * k))
+                if a > 0:
+                    tiny.set_at((x, y), (*rgb, a))
+        return _convert_alpha(pg.transform.smoothscale(tiny, (w, h)))
+    return None
+
+
+@lru_cache(maxsize=64)
+def _mortar_reticle_surface(radius_bucket: int, alpha_bucket: int) -> pg.Surface:
+    """缓存迫击炮落点预瞄靶心圈。"""
+    rad = max(10, radius_bucket)
+    pad = 8
+    dim = (rad + pad) * 2
+    c = dim // 2
+    surf = pg.Surface((dim, dim), pg.SRCALPHA)
+    fill_a = min(78, int(alpha_bucket * 0.30))
+    ring_a = min(240, alpha_bucket)
+    pg.draw.circle(surf, (232, 84, 95, fill_a), (c, c), rad)
+    pg.draw.circle(surf, (255, 107, 74, ring_a), (c, c), rad, 2)
+    tick_len = max(4, rad // 5)
+    surf.fill((255, 212, 121, ring_a), (c - rad - 2, c - 1, tick_len + 2, 2))
+    surf.fill((255, 212, 121, ring_a), (c + rad - tick_len, c - 1, tick_len + 2, 2))
+    surf.fill((255, 212, 121, ring_a), (c - 1, c - rad - 2, 2, tick_len + 2))
+    surf.fill((255, 212, 121, ring_a), (c - 1, c + rad - tick_len, 2, tick_len + 2))
+    surf.fill((242, 237, 228, ring_a), (c - 2, c - 2, 4, 4))
+    return _convert_alpha(surf)
+
+
+@lru_cache(maxsize=16)
+def _soft_shadow_surface(radius_bucket: int) -> pg.Surface:
+    """缓存高抛炮弹地面阴影椭圆。"""
+    rad = max(3, radius_bucket)
+    surf = pg.Surface((rad * 2 + 2, rad * 2 + 2), pg.SRCALPHA)
+    pg.draw.circle(surf, (21, 18, 29, 108), (rad + 1, rad + 1), rad)
+    return _convert_alpha(surf)
+
+
+def _infer_forge_sheet(burst: SpriteBurst) -> str | None:
+    """根据显式 sheet 或旧版帧名映射到 palette-locked spritefx 序列。"""
+    if burst.sheet:
+        return burst.sheet
+    if not burst.frames:
+        return None
+    head = burst.frames[0]
+    if head.startswith("explosion_"):
+        return "explosion"
+    if head.startswith("smoke_"):
+        return "smoke_puff"
+    if head.startswith(("flash_", "spark_04")):
+        return "hit_spark"
+    if head == "spark_06.png":
+        return "lightning_arc"
+    if head in ("twirl_02.png", "magic_05.png"):
+        return "portal_shadow"
+    return None
+
+
+@lru_cache(maxsize=128)
+def _forged_emote_sprite(filename: str, size: int, accent_hex: str) -> pg.Surface | None:
+    """将 Kenney 白底气泡重铸为暗铁底色 + 高对比语义色符号（不改变 _tinted_sprite 原契约）。"""
+    raw = _load_raw_sprite("emotes", filename)
+    if raw is None:
+        return None
+    w, h = raw.get_size()
+    if w <= 0 or h <= 0:
+        return None
+    # 按原始小尺寸逐像素重着色（仅缓存构建时执行一次，零运行时开销）
+    recolored = pg.Surface((w, h), pg.SRCALPHA)
+    accent = _rgb(accent_hex)
+    bone = (242, 237, 228)
+    slate_bg = (30, 36, 48)
+    rim_dark = (21, 18, 29)
+    # 识别是否包含彩色语义图标（如蓝 ?、金星、红 !、黄灯泡）
+    has_colored_glyph = False
+    for py in range(h):
+        for px in range(w):
+            c = raw.get_at((px, py))
+            if c.a > 128 and max(c.r, c.g, c.b) - min(c.r, c.g, c.b) > 28:
+                has_colored_glyph = True
+                break
+        if has_colored_glyph:
+            break
+    for py in range(h):
+        for px in range(w):
+            c = raw.get_at((px, py))
+            if c.a <= 24:
+                continue
+            hi = max(c.r, c.g, c.b)
+            lo = min(c.r, c.g, c.b)
+            sat = hi - lo
+            # 1) 保留彩色语义图标像素
+            if sat > 24:
+                recolored.set_at((px, py), (c.r, c.g, c.b, c.a))
+            # 2) 中性白/浅灰底气泡 -> 暗铁板面
+            elif hi >= 216:
+                recolored.set_at((px, py), (*slate_bg, c.a))
+            elif hi >= 186:
+                recolored.set_at((px, py), (*rim_dark, c.a))
+            # 3) 中性深色符号 -> 亮骨白/语义色（或彩色图标旁的描边）
+            elif hi <= 120:
+                if has_colored_glyph:
+                    recolored.set_at((px, py), (*bone, c.a))
+                else:
+                    recolored.set_at((px, py), (*accent, c.a))
+            else:
+                # 抗锯齿过渡灰 -> 温和混向暗铁或亮骨白
+                k = (216 - hi) / 96.0
+                if has_colored_glyph:
+                    recolored.set_at((px, py), (*_lerp_rgb(slate_bg, bone, k * 0.7), c.a))
+                else:
+                    recolored.set_at((px, py), (*_lerp_rgb(slate_bg, accent, k), c.a))
+    target_w = max(4, round(size))
+    target_h = max(4, round(size * (h / w)))
+    out = (
+        recolored
+        if (w == target_w and h == target_h)
+        else pg.transform.scale(recolored, (target_w, target_h))
+    )
+    return _convert_alpha(out)
+
+
 def clear_vfx_cache() -> None:
-    """清空精灵缓存（供单元测试在 display/font 重建后调用）。"""
+    """清空全部精灵、帧、贴纸与遮罩缓存（供单元测试在 display/font 重建后调用）。"""
     _load_raw_sprite.cache_clear()
     _tinted_sprite.cache_clear()
+    _load_forge_manifest.cache_clear()
+    forge_vfx_frames.cache_clear()
+    _scaled_forge_frame.cache_clear()
+    _modulated_forge_frame.cache_clear()
+    _pixel_legacy_frame.cache_clear()
+    _pixel_smoke_frame.cache_clear()
+    _pixel_scorch_surface.cache_clear()
+    _pixel_ring_surface.cache_clear()
+    _pixel_shield_arc_surface.cache_clear()
+    _pixel_afterimage_surface.cache_clear()
+    _emote_plaque_surface.cache_clear()
+    _bark_plaque_surface.cache_clear()
+    _outlined_label.cache_clear()
+    _vignette_surface.cache_clear()
+    _wave_tint_surface.cache_clear()
+    _modifier_edge_surface.cache_clear()
+    _mortar_reticle_surface.cache_clear()
+    _soft_shadow_surface.cache_clear()
+    _forged_emote_sprite.cache_clear()
 
 
 def compute_detour_steps(
@@ -159,6 +801,22 @@ def compute_detour_steps(
     return detours
 
 
+def _coerce_rect(rect: tuple[int, int, int, int] | pg.Rect | None, surface: pg.Surface) -> pg.Rect:
+    if rect is None:
+        return surface.get_rect()
+    if isinstance(rect, pg.Rect):
+        return rect
+    return pg.Rect(rect)
+
+
+def _mod_key(modifier: WaveModifier | str | None) -> str:
+    if modifier is None:
+        return "none"
+    if isinstance(modifier, str):
+        return modifier
+    return str(getattr(modifier, "key", "none"))
+
+
 @dataclass(slots=True)
 class TracerBeam:
     x0: float
@@ -170,7 +828,7 @@ class TracerBeam:
     width: float
     age: float
     duration: float
-    style: str  # "mg" | "sniper"
+    style: str  # "mg" | "sniper" | "laser"
 
 
 @dataclass(slots=True)
@@ -269,6 +927,7 @@ class ImpactPopup:
     duration: float
     rise: float = 28.0
     is_bark: bool = False
+    slot_kind: str = "auto"  # "auto" | "num" | "tag" | "banner"
 
 
 @dataclass(slots=True)
@@ -289,6 +948,9 @@ class SpriteBurst:
     triggered: bool = True
     on_trigger_sparks: str | None = None
     on_trigger_scale: float = 1.0
+    sheet: str | None = None
+    anchor_bottom: bool = False
+    flip_x: bool = False
 
 
 @dataclass(slots=True)
@@ -337,8 +999,385 @@ class RallyLink:
     duration: float
 
 
+class BattleScarLayer:
+    """轻量级持久战痕图层（≤35% 低 alpha 像素焦坑、灰痕、碎甲与微弱紫斑，零每帧分配）。"""
+
+    def __init__(self, width: int = 672, height: int = 672, *, seed: int = 2026) -> None:
+        self.width = max(16, int(width))
+        self.height = max(16, int(height))
+        self._rng = random.Random(seed)
+        self._surface: pg.Surface | None = None
+        self._dirty: bool = False
+
+    def _ensure_surface(self) -> pg.Surface:
+        if self._surface is None:
+            self._surface = pg.Surface((self.width, self.height), pg.SRCALPHA)
+        return self._surface
+
+    def reset(self) -> None:
+        """清空整层战痕。"""
+        if self._surface is not None:
+            self._surface.fill((0, 0, 0, 0))
+        self._dirty = False
+
+    def stamp_scorch(
+        self,
+        x: float,
+        y: float,
+        radius: float = 16.0,
+        kind: str = "mortar",
+    ) -> None:
+        """在棋盘局部坐标 (x, y) 盖印低透明度像素焦坑/残留印记（alpha <= 89 ≈ 35%）。"""
+        surf = self._ensure_surface()
+        cx, cy = round(x), round(y)
+        rad = max(5, min(42, round(radius)))
+        if cx + rad < 0 or cy + rad < 0 or cx - rad >= self.width or cy - rad >= self.height:
+            return
+        self._dirty = True
+        if kind == "shadow":
+            # 淡紫幽影裂痕残渍
+            for _ in range(12):
+                ox = self._rng.randint(-rad, rad)
+                oy = self._rng.randint(-rad, rad)
+                if ox * ox + oy * oy > rad * rad:
+                    continue
+                sz = 2 if self._rng.random() < 0.72 else 3
+                col = (
+                    (124, 82, 217, self._rng.randint(36, 68))
+                    if self._rng.random() < 0.65
+                    else (
+                        180,
+                        155,
+                        255,
+                        self._rng.randint(28, 52),
+                    )
+                )
+                surf.fill(col, (cx + ox, cy + oy, sz, sz))
+            surf.fill((21, 18, 29, 60), (cx - 2, cy - 2, 4, 4))
+            return
+        if kind in ("sniper", "emp"):
+            # 极小焦孔 + 淡电青臭氧屑
+            surf.fill((21, 18, 29, 76), (cx - 2, cy - 2, 4, 4))
+            surf.fill((59, 52, 47, 56), (cx - 4, cy - 1, 8, 2))
+            for _ in range(5):
+                ox = self._rng.randint(-max(4, rad // 2), max(4, rad // 2))
+                oy = self._rng.randint(-max(4, rad // 2), max(4, rad // 2))
+                surf.fill((110, 214, 255, self._rng.randint(26, 48)), (cx + ox, cy + oy, 2, 2))
+            return
+        if kind == "breach":
+            # 炉心突破石板裂纹
+            surf.fill((21, 18, 29, 86), (cx - 4, cy - 4, 8, 8))
+            for ang_deg in (20, 118, 214, 302):
+                ang = math.radians(ang_deg + self._rng.randint(-12, 12))
+                steps = max(4, rad // 3)
+                for st in range(1, steps):
+                    px = cx + round(math.cos(ang) * st * 3)
+                    py = cy + round(math.sin(ang) * st * 3)
+                    surf.fill((21, 18, 29, 76), (px, py, 2, 2))
+                    if st % 2 == 0:
+                        surf.fill((120, 42, 48, 48), (px + 1, py + 1, 2, 2))
+            return
+        # 默认 mortar 焦坑 + 灰痕 + 微弱暗余烬屑
+        pix = 2 if rad < 18 else 3
+        for gy in range(-rad, rad + 1, pix):
+            for gx in range(-rad, rad + 1, pix):
+                d2 = gx * gx + gy * gy
+                edge = 0.68 + self._rng.random() * 0.40
+                if d2 <= (rad * 0.56 * edge) ** 2:
+                    surf.fill((21, 18, 29, self._rng.randint(52, 82)), (cx + gx, cy + gy, pix, pix))
+                elif d2 <= (rad * edge) ** 2 and self._rng.random() < 0.62:
+                    surf.fill((59, 52, 47, self._rng.randint(32, 60)), (cx + gx, cy + gy, pix, pix))
+        for _ in range(4):
+            ox = self._rng.randint(-rad // 2, rad // 2)
+            oy = self._rng.randint(-rad // 2, rad // 2)
+            surf.fill((140, 74, 40, self._rng.randint(30, 56)), (cx + ox, cy + oy, 2, 2))
+
+    def stamp_shatter(
+        self,
+        x: float,
+        y: float,
+        color: str | tuple[int, int, int] = "#e04856",
+    ) -> None:
+        """在 (x, y) 撒落几枚低透明度碎甲片/弹屑（alpha <= 82 ≈ 32%）。"""
+        surf = self._ensure_surface()
+        cx, cy = round(x), round(y)
+        rgb = _rgb(color)
+        self._dirty = True
+        for _ in range(6):
+            ox = self._rng.randint(-12, 12)
+            oy = self._rng.randint(-10, 10)
+            px, py = cx + ox, cy + oy
+            if px < 0 or py < 0 or px >= self.width or py >= self.height:
+                continue
+            w = 2 if self._rng.random() < 0.65 else 3
+            h = 2
+            surf.fill((*rgb, self._rng.randint(44, 78)), (px, py, w, h))
+        # 一两枚深色石屑增加层次
+        for _ in range(2):
+            ox = self._rng.randint(-8, 8)
+            oy = self._rng.randint(-8, 8)
+            surf.fill((21, 18, 29, 68), (cx + ox, cy + oy, 2, 2))
+
+    def fade_between_waves(self, factor: float = 0.65) -> None:
+        """波次切换时原地衰减旧战痕透明度，避免战局后期画面变脏。"""
+        if not self._dirty or self._surface is None:
+            return
+        k = max(0, min(255, round(255 * clamp01(factor))))
+        if k <= 4:
+            self.reset()
+            return
+        self._surface.fill((255, 255, 255, k), special_flags=pg.BLEND_RGBA_MULT)
+
+    def draw(self, surface: pg.Surface, origin: tuple[int, int] = (0, 0)) -> None:
+        """将持久战痕层单次 blit 至目标表面（无痕迹时零开销返回）。"""
+        if not self._dirty or self._surface is None:
+            return
+        ox, oy = int(origin[0]), int(origin[1])
+        surface.blit(self._surface, (ox, oy))
+
+
+class AmbientEmbers:
+    """轻量级整数像素余烬与浮灰（30..48 颗 fill_rect，< 0.05 ms/frame）。"""
+
+    def __init__(
+        self,
+        rect: tuple[int, int, int, int] | pg.Rect | None = None,
+        *,
+        count: int = 40,
+        seed: int = 2026,
+    ) -> None:
+        self._rng = random.Random(seed)
+        self._rect = pg.Rect(0, 0, W, H) if rect is None else pg.Rect(rect)
+        self._count = max(16, min(64, int(count)))
+        self._intensity: float = 1.0
+        # [x, y, vx, vy, w, h, rgb, phase, speed_flicker]
+        self._motes: list[list] = []
+        self._populate()
+
+    def _populate(self) -> None:
+        self._motes.clear()
+        rx, ry, rw, rh = self._rect.x, self._rect.y, max(16, self._rect.w), max(16, self._rect.h)
+        ember_colors = (
+            (255, 179, 71),
+            (255, 146, 60),
+            (255, 107, 74),
+            (255, 212, 121),
+        )
+        ash_colors = ((142, 150, 166), (109, 119, 142), (167, 177, 194))
+        for _ in range(self._count):
+            is_ember = self._rng.random() < 0.62
+            if is_ember:
+                col = self._rng.choice(ember_colors)
+                vy = self._rng.uniform(-24.0, -9.0)
+                vx = self._rng.uniform(-8.0, 14.0)
+                w, h = (2, 2) if self._rng.random() < 0.6 else (1, 2)
+            else:
+                col = self._rng.choice(ash_colors)
+                vy = self._rng.uniform(-10.0, 8.0)
+                vx = self._rng.uniform(-14.0, -4.0)
+                w, h = (2, 2) if self._rng.random() < 0.4 else (1, 2)
+            self._motes.append(
+                [
+                    self._rng.uniform(rx, rx + rw),
+                    self._rng.uniform(ry, ry + rh),
+                    vx,
+                    vy,
+                    w,
+                    h,
+                    col,
+                    self._rng.uniform(0.0, math.tau),
+                    self._rng.uniform(2.0, 5.2),
+                ]
+            )
+
+    def set_bounds(self, rect: tuple[int, int, int, int] | pg.Rect) -> None:
+        new_rect = pg.Rect(rect)
+        if new_rect != self._rect:
+            self._rect = new_rect
+            self._populate()
+
+    def set_intensity(self, level: float = 1.0) -> None:
+        self._intensity = max(0.0, min(1.5, float(level)))
+
+    def update(self, dt: float) -> None:
+        step = max(0.0, float(dt))
+        if step <= 0.0:
+            return
+        rx, ry = self._rect.x, self._rect.y
+        rw, rh = max(16, self._rect.w), max(16, self._rect.h)
+        for m in self._motes:
+            m[7] += m[8] * step
+            sway = math.sin(m[7]) * 7.0
+            m[0] += (m[2] + sway) * step
+            m[1] += m[3] * step
+            if m[1] < ry - 2:
+                m[1] = ry + rh - 1
+                m[0] = rx + (m[0] - rx + 37.0) % rw
+            elif m[1] > ry + rh + 2:
+                m[1] = ry + 1
+            if m[0] < rx - 2:
+                m[0] += rw
+            elif m[0] > rx + rw + 2:
+                m[0] -= rw
+
+    def draw(self, surface: pg.Surface) -> None:
+        if self._intensity <= 0.01:
+            return
+        active_n = min(
+            len(self._motes), max(1, round(len(self._motes) * min(1.0, self._intensity)))
+        )
+        fill = surface.fill
+        for idx in range(active_n):
+            m = self._motes[idx]
+            # 轻柔呼吸闪烁：低谷跳过部分余烬呈现真实星火感
+            if math.sin(m[7] * 0.9) < -0.78:
+                continue
+            fill(m[6], (int(m[0]), int(m[1]), m[4], m[5]))
+
+
+def draw_wave_atmosphere(
+    surface: pg.Surface,
+    wave: int,
+    total_waves: int = 6,
+    rect: tuple[int, int, int, int] | pg.Rect | None = None,
+) -> None:
+    """绘制波次色温微染叠加层（早期冷灰晨光 -> 中期暖琥珀暮色 -> 末波克制余烬日落，<= 10% α）。"""
+    r = _coerce_rect(rect, surface)
+    if r.w < 16 or r.h < 16:
+        return
+    denom = max(1, int(total_waves) - 1)
+    prog = clamp01(float(wave) / denom)
+    if prog < 0.34:
+        # 早期波次：冷灰蓝晨雾（最大 ~5.5%）
+        col_hex = "#5a7496"
+        alpha = 14
+    elif prog < 0.78:
+        # 中期波次：克制暖琥珀暮光（最大 ~7.0%）
+        col_hex = "#c98b49"
+        alpha = 18
+    else:
+        # 终局波次：柔和余烬日落（最大 ~9.4%，绝不泛红遮盖红甲敌军）
+        col_hex = "#c76e45"
+        alpha = 24
+    overlay = _wave_tint_surface(r.w, r.h, col_hex, alpha)
+    surface.blit(overlay, r.topleft)
+
+
+def draw_modifier_atmosphere(
+    surface: pg.Surface,
+    modifier: WaveModifier | str | None,
+    time_s: float = 0.0,
+    rect: tuple[int, int, int, int] | pg.Rect | None = None,
+) -> None:
+    """绘制 6 种 WaveModifier 的低透明边缘氛围提示，严格保持中央战斗格晶莹清晰。"""
+    key = _mod_key(modifier)
+    if key == "none":
+        return
+    r = _coerce_rect(rect, surface)
+    if r.w < 48 or r.h < 48:
+        return
+    edge = _modifier_edge_surface(r.w, r.h, key)
+    if key == "fog" and edge is not None:
+        drift = round(math.sin(time_s * 0.45) * 10.0)
+        old_clip = surface.get_clip()
+        surface.set_clip(r)
+        edge.set_alpha(205)
+        surface.blit(edge, (r.x + drift, r.y))
+        edge.set_alpha(255)
+        surface.set_clip(old_clip)
+    elif key == "emp":
+        if edge is not None:
+            pulse = 140 + int(65 * (0.5 + 0.5 * math.sin(time_s * 3.1)))
+            edge.set_alpha(pulse)
+            surface.blit(edge, r.topleft)
+            edge.set_alpha(255)
+        # 边角偶发清脆电青像素电火花
+        slot = int(time_s * 3.5)
+        if slot % 3 == 0:
+            side = slot % 4
+            off = (slot * 53) % max(40, r.w - 40) + 20
+            if side == 0:
+                sx, sy = r.x + off, r.y + 4
+            elif side == 1:
+                sx, sy = r.x + off, r.bottom - 8
+            elif side == 2:
+                sx, sy = r.x + 4, r.y + (slot * 37) % max(40, r.h - 40) + 20
+            else:
+                sx, sy = r.right - 8, r.y + (slot * 37) % max(40, r.h - 40) + 20
+            surface.fill((110, 214, 255), (sx, sy, 4, 2))
+            surface.fill((242, 237, 228), (sx + 2, sy + 2, 2, 2))
+            surface.fill((110, 214, 255), (sx - 2, sy + 3, 3, 2))
+    elif key == "surge" and edge is not None:
+        pulse = 135 + int(95 * (0.5 + 0.5 * math.sin(time_s * 2.4)))
+        edge.set_alpha(pulse)
+        surface.blit(edge, r.topleft)
+        edge.set_alpha(255)
+    elif key == "shadow_raid" and edge is not None:
+        pulse = 165 + int(55 * (0.5 + 0.5 * math.sin(time_s * 1.6)))
+        edge.set_alpha(pulse)
+        surface.blit(edge, r.topleft)
+        edge.set_alpha(255)
+    elif key == "armored":
+        # 仅在 28px 外框边带飘落淡铁灰尘屑
+        fill = surface.fill
+        for idx in range(14):
+            phase = time_s * 0.55 + idx * 1.37
+            edge_i = idx % 4
+            if edge_i in (0, 1):
+                px = r.x + 12 + int(((idx * 97 + time_s * 12) % max(20, r.w - 24)))
+                py = (
+                    (r.y + 8 + int(math.sin(phase) * 6))
+                    if edge_i == 0
+                    else (r.bottom - 10 + int(math.cos(phase) * 6))
+                )
+            else:
+                py = r.y + 12 + int(((idx * 83 + time_s * 10) % max(20, r.h - 24)))
+                px = (
+                    (r.x + 8 + int(math.sin(phase) * 6))
+                    if edge_i == 2
+                    else (r.right - 10 + int(math.cos(phase) * 6))
+                )
+            col = (142, 150, 166) if idx % 2 == 0 else (167, 177, 194)
+            fill(col, (px, py, 2, 2))
+    elif key == "bounty":
+        # 仅在外框边带漂浮金色悬赏微尘
+        fill = surface.fill
+        for idx in range(14):
+            phase = time_s * 1.05 + idx * 1.13
+            if math.sin(phase) < -0.55:
+                continue
+            edge_i = idx % 4
+            if edge_i in (0, 1):
+                px = r.x + 14 + int(((idx * 103 + time_s * 15) % max(20, r.w - 28)))
+                py = (
+                    (r.y + 10 + int(math.sin(phase) * 7))
+                    if edge_i == 0
+                    else (r.bottom - 12 + int(math.cos(phase) * 7))
+                )
+            else:
+                py = r.y + 14 + int(((idx * 89 - time_s * 12) % max(20, r.h - 28)))
+                px = (
+                    (r.x + 10 + int(math.sin(phase) * 6))
+                    if edge_i == 2
+                    else (r.right - 12 + int(math.cos(phase) * 6))
+                )
+            col = (255, 179, 71) if idx % 3 else (255, 212, 121)
+            fill(col, (px, py, 2, 2))
+
+
+def _infer_popup_slot_kind(pop: ImpactPopup) -> str:
+    if pop.slot_kind != "auto":
+        return pop.slot_kind
+    txt_s = pop.text.strip()
+    if txt_s.startswith(("-", "+")) and any(ch.isdigit() for ch in txt_s) and "核心" not in txt_s:
+        return "num"
+    if any(tag in txt_s for tag in ("影破", "双杀", "三杀", "连破", "轰杀", "核心")):
+        return "banner"
+    return "tag"
+
+
 class CombatVFX:
-    """管理一轮战斗播放内的所有瞬态战场特效、智能体战术气泡与屏幕震动/红边警报。"""
+    """管理一轮战斗播放内的所有瞬态战场特效、智能体战术气泡与屏幕震动/暗角警报。"""
 
     def __init__(self, *, seed: int = 2026):
         self._rng = random.Random(seed)
@@ -357,6 +1396,10 @@ class CombatVFX:
         self.dust: list[DustPuff] = []
         # 实时 AI 战术实况流：(tick, 中文短播报, 主题色 hex)，供右侧 HUD 实时展示
         self.tactical_feed: list[tuple[int, str, str]] = []
+        # 可选绑定的持久战痕层与棋盘原点
+        self._scars: BattleScarLayer | None = None
+        self._scar_origin: tuple[int, int] = (0, 0)
+        self._board_bounds: tuple[float, float, float, float] = (52.0, 694.0, 34.0, 760.0)
         # 智能体状态追踪（仅用于视觉气泡、残影、连线与播报触发）
         self._tick_counter: int = 0
         self._seen_units: set[int] = set()
@@ -402,6 +1445,27 @@ class CombatVFX:
         self._vignette_peak: float = 0.0
         self._streak_count: int = 0
         self._streak_timer: float = 0.0
+
+    def bind_scars(
+        self,
+        layer: BattleScarLayer | None,
+        origin: tuple[int, int] = (0, 0),
+    ) -> None:
+        """可选绑定持久战痕层，自动在炮击/狙击/击杀/突破时盖印轻度像素战痕。"""
+        self._scars = layer
+        self._scar_origin = (int(origin[0]), int(origin[1]))
+
+    def _stamp_scar(self, x: float, y: float, radius: float, kind: str = "mortar") -> None:
+        if self._scars is None:
+            return
+        ox, oy = self._scar_origin
+        self._scars.stamp_scorch(x - ox, y - oy, radius, kind)
+
+    def _stamp_shatter(self, x: float, y: float, color: str | tuple[int, int, int]) -> None:
+        if self._scars is None:
+            return
+        ox, oy = self._scar_origin
+        self._scars.stamp_shatter(x - ox, y - oy, color)
 
     def reset(self) -> None:
         """清空全部瞬态粒子、气泡与震动，供开始播放、重置或拖动时间轴时调用。"""
@@ -480,10 +1544,39 @@ class CombatVFX:
             self._shake_dur = max(0.01, duration)
 
     def trigger_vignette(self, peak_alpha: float = 115.0, duration: float = 0.44) -> None:
-        """触发屏幕边缘猩红警报暗角闪烁。"""
+        """触发屏幕边缘猩红警报柔和暗角闪烁。"""
         self._vignette_peak = max(self._vignette_peak, peak_alpha)
         self._vignette_t = duration
         self._vignette_dur = max(0.01, duration)
+
+    def emit_popup(
+        self,
+        x: float,
+        y: float,
+        text: str,
+        color: str = BONE_WHITE,
+        *,
+        size: int = 14,
+        duration: float = 0.68,
+        rise: float = 24.0,
+        is_bark: bool = False,
+        slot_kind: str = "auto",
+    ) -> None:
+        """对外开放的分槽防重叠浮字入口（如建塔扣费 -30G、售塔退款、赏金）。"""
+        self._add_popup(
+            ImpactPopup(
+                x=float(x),
+                y=float(y),
+                text=text,
+                color=color,
+                size=int(size),
+                age=0.0,
+                duration=float(duration),
+                rise=float(rise),
+                is_bark=is_bark,
+                slot_kind=slot_kind,
+            )
+        )
 
     def _add_beam(self, beam: TracerBeam) -> None:
         if len(self.beams) >= MAX_BEAMS:
@@ -537,16 +1630,16 @@ class CombatVFX:
         orig_x, orig_y = emote.x, emote.y
         offsets = (
             (0.0, 0.0),
-            (28.0, 0.0),
-            (-28.0, 0.0),
-            (28.0, -28.0),
-            (-28.0, -28.0),
-            (0.0, -30.0),
+            (30.0, 0.0),
+            (-30.0, 0.0),
+            (30.0, -30.0),
+            (-30.0, -30.0),
+            (0.0, -32.0),
         )
         for ox, oy in offsets:
             cx, cy = orig_x + ox, max(36.0, orig_y + oy)
             if not any(
-                abs(existing.x - cx) < 26.0 and abs(existing.y - cy) < 26.0
+                abs(existing.x - cx) < 28.0 and abs(existing.y - cy) < 28.0
                 for existing in self.emotes
             ):
                 emote.x, emote.y = cx, cy
@@ -577,7 +1670,7 @@ class CombatVFX:
         scale: float = 1.0,
         density: int = 1,
     ) -> None:
-        """在冲锋士兵脚下扬起轻量行军尘土粒子（纯视觉表现，绘制于敌军下方）。"""
+        """在冲锋士兵脚下扬起轻量像素尘烟粒子（纯视觉表现，绘制于敌军下方）。"""
         count = max(1, min(3, int(density)))
         sc = max(0.5, float(scale))
         for _ in range(count):
@@ -589,10 +1682,10 @@ class CombatVFX:
                     y=y + oy,
                     vx=self._rng.uniform(-18.0, 18.0) * sc,
                     vy=self._rng.uniform(-22.0, -8.0) * sc,
-                    r0=2.6 * sc,
-                    r1=self._rng.uniform(7.5, 11.5) * sc,
-                    color="#c6bba8" if self._rng.random() < 0.6 else "#9e9689",
-                    alpha_peak=self._rng.randint(68, 96),
+                    r0=4.0 * sc,
+                    r1=self._rng.uniform(9.0, 14.0) * sc,
+                    color=ASH_LIGHT if self._rng.random() < 0.6 else ASH_MID,
+                    alpha_peak=self._rng.randint(72, 108),
                     age=0.0,
                     duration=self._rng.uniform(0.26, 0.38),
                     layer="under",
@@ -624,43 +1717,113 @@ class CombatVFX:
                 duration=0.72,
                 rise=20.0,
                 is_bark=True,
+                slot_kind="tag",
             )
         )
         return True
 
     def _add_popup(self, popup: ImpactPopup) -> None:
-        """添加战斗浮字并自动避开活跃气泡与相邻浮字，杜绝文字压气泡或重叠。"""
+        """分槽防重叠添加战斗浮字：数值槽、战术标签槽与大字横幅分离，杜绝文字糊成一团。"""
         if len(self.popups) >= MAX_POPUPS:
             self.popups.pop(0)
+        kind = _infer_popup_slot_kind(popup)
+        popup.slot_kind = kind
         # 先避开同列活跃 EmoteBubble（气泡绘制范围约 [em.y - 38*scale .. em.y]）
         for em in self.emotes:
             if abs(em.x - popup.x) < 42.0:
                 em_top = em.y - 38.0 * em.scale - 10.0
                 if em_top < popup.y < em.y + 12.0:
                     popup.y = em_top
-        shift_step = max(20.0, popup.size * 1.55)
-        for attempt in range(5):
-            collide = False
+
+        # 槽位偏好：数字微向右偏移、横幅上移、战术标签错峰左右分列（含向右下备选避免边界钳制撞车）
+        if kind == "num":
+            slot_offsets = (
+                (18.0, -8.0),
+                (38.0, -22.0),
+                (-24.0, -14.0),
+                (28.0, -36.0),
+                (-28.0, -34.0),
+                (0.0, -44.0),
+                (56.0, 4.0),
+                (0.0, 22.0),
+            )
+        elif kind == "banner":
+            slot_offsets = (
+                (0.0, 0.0),
+                (0.0, -24.0),
+                (48.0, -18.0),
+                (-48.0, -18.0),
+                (0.0, -48.0),
+                (52.0, -40.0),
+                (-52.0, -40.0),
+                (56.0, 6.0),
+            )
+        else:
+            slot_offsets = (
+                (0.0, 0.0),
+                (46.0, -16.0),
+                (-46.0, -16.0),
+                (0.0, -24.0),
+                (58.0, 4.0),
+                (0.0, -46.0),
+                (58.0, -36.0),
+                (-58.0, -36.0),
+                (58.0, 26.0),
+                (0.0, 28.0),
+                (112.0, 0.0),
+                (112.0, -24.0),
+            )
+
+        min_x, max_x, min_y, max_y = self._board_bounds
+        base_x, base_y = popup.x, popup.y
+        half_w = max(24.0, len(popup.text) * popup.size * 0.45 + 10.0)
+        line_h = max(20.0, popup.size * 1.55)
+        placed = False
+
+        def _collides(cx: float, cy: float) -> bool:
             for existing in self.popups:
+                ex_w = max(24.0, len(existing.text) * existing.size * 0.45 + 10.0)
                 cur_y = existing.y - existing.rise * ease_out_cubic(
                     clamp01(existing.age / max(1e-6, existing.duration))
                 )
-                if abs(existing.x - popup.x) < 50.0 and abs(cur_y - popup.y) < 22.0:
-                    collide = True
-                    break
-            if not collide:
-                for em in self.emotes:
-                    em_top = em.y - 38.0 * em.scale - 8.0
-                    if abs(em.x - popup.x) < 40.0 and em_top < popup.y < em.y + 10.0:
-                        collide = True
-                        break
-            if not collide:
+                if (
+                    abs(existing.x - cx) < max(46.0, half_w + ex_w * 0.55)
+                    and abs(cur_y - cy) < line_h
+                ):
+                    return True
+            for em in self.emotes:
+                em_top = em.y - 38.0 * em.scale - 8.0
+                if abs(em.x - cx) < 40.0 and em_top < cy < em.y + 10.0:
+                    return True
+            return False
+
+        for ox, oy in slot_offsets:
+            cx = max(min_x, min(max_x, base_x + ox))
+            cy = max(min_y, min(max_y, base_y + oy))
+            if not _collides(cx, cy):
+                popup.x, popup.y = cx, cy
+                placed = True
                 break
-            popup.y -= shift_step
-            if attempt in (1, 3):
-                popup.x += 22.0 if attempt == 1 else -22.0
-        popup.x = max(52.0, min(690.0, popup.x))
-        popup.y = max(34.0, popup.y)
+        if not placed:
+            # 极端密集角落兜底：沿棋盘内垂直+水平步进寻空位，杜绝任意两点重合
+            for row in range(1, 8):
+                for col_off in (0.0, 62.0, 124.0, -62.0):
+                    cx = max(min_x, min(max_x, base_x + col_off))
+                    cy_up = max(min_y, min(max_y, base_y - line_h * row))
+                    if not _collides(cx, cy_up):
+                        popup.x, popup.y = cx, cy_up
+                        placed = True
+                        break
+                    cy_dn = max(min_y, min(max_y, base_y + line_h * row))
+                    if not _collides(cx, cy_dn):
+                        popup.x, popup.y = cx, cy_dn
+                        placed = True
+                        break
+                if placed:
+                    break
+        if not placed:
+            popup.x = max(min_x, min(max_x, base_x + 28.0 * (1 + (len(self.popups) % 4))))
+            popup.y = max(min_y, min(max_y, base_y - line_h * (1 + (len(self.popups) % 5))))
         self.popups.append(popup)
 
     def _spawn_burst(
@@ -709,40 +1872,27 @@ class CombatVFX:
             )
 
     def _explode_mortar(self, shell: MortarShell) -> None:
-        """迫击炮落地爆发：CC0 序列帧火球、高热闪光、浓烟、余烬焦坑、重力飞石与连锁二段溅射。"""
+        """迫击炮落地爆发：spritefx 像素火球、高能余烬震波、像素浓烟、持久焦坑与连锁二段溅射。"""
         tx, ty, sc = shell.x1, shell.y1, shell.scale
         blast_r = max(48.0, (22.0 + 27.0 * MORTAR_SPLASH_RADIUS) * sc)
         scorch_r = max(24.0, (17.0 + 13.0 * MORTAR_SPLASH_RADIUS) * sc)
-        self._add_scorch(ScorchMark(tx, ty, scorch_r, 0.0, 0.85, glow=True))
+        self._add_scorch(ScorchMark(tx, ty, scorch_r, 0.0, 0.88, glow=True))
+        self._stamp_scar(tx, ty, scorch_r * 0.82, kind="mortar")
 
-        # CC0 Kenney 爆破层：高光辉光 -> 白热闪光 -> 6 帧火焰翻滚爆球 -> 3 股翻滚上升浓烟
+        # Bundle C palette-locked spritefx 爆破层：闪击火花 -> 10 帧像素火焰爆球 -> 恶魔震波环 -> 3 股像素烟羽
         self._add_sprite_burst(
             SpriteBurst(
                 tx,
                 ty,
                 ("light_02.png",),
-                "#ffcf78",
-                blast_r * 1.12,
-                blast_r * 1.95,
+                FORGE_GOLD,
+                blast_r * 0.90,
+                blast_r * 1.45,
                 0.0,
-                0.25,
+                0.20,
                 additive=True,
-                alpha_peak=205,
-            )
-        )
-        self._add_sprite_burst(
-            SpriteBurst(
-                tx,
-                ty,
-                ("flash_00.png",),
-                "#fff1c2",
-                blast_r * 1.02,
-                blast_r * 1.52,
-                0.0,
-                0.15,
-                additive=True,
-                rotate_deg=self._rng.uniform(0.0, 360.0),
-                alpha_peak=250,
+                alpha_peak=215,
+                sheet="hit_spark",
             )
         )
         self._add_sprite_burst(
@@ -758,14 +1908,29 @@ class CombatVFX:
                     "explosion_05.png",
                 ),
                 None,
-                blast_r * 0.92,
-                blast_r * 1.78,
+                blast_r * 1.15,
+                blast_r * 1.85,
                 0.0,
-                0.46,
-                rotate_deg=self._rng.uniform(-25.0, 25.0),
-                alpha_peak=250,
+                0.54,
+                alpha_peak=252,
+                sheet="explosion",
             )
         )
+        if shell.splash_count >= 2 or shell.any_kill:
+            self._add_sprite_burst(
+                SpriteBurst(
+                    tx,
+                    ty,
+                    ("flash_00.png",),
+                    None,
+                    blast_r * 1.10,
+                    blast_r * 1.72,
+                    -0.02,
+                    0.46,
+                    alpha_peak=235,
+                    sheet="demon_burst",
+                )
+            )
         for idx in range(3):
             off_x = self._rng.uniform(-14.0, 14.0) * sc
             off_y = self._rng.uniform(-10.0, 8.0) * sc
@@ -774,36 +1939,35 @@ class CombatVFX:
                     tx + off_x,
                     ty + off_y,
                     ("smoke_04.png" if idx % 2 == 0 else "smoke_07.png",),
-                    "#cfc4ba" if idx < 2 else "#8f8680",
-                    blast_r * 0.56,
-                    blast_r * 1.25,
+                    "#c6bba8" if idx < 2 else "#7f8696",
+                    blast_r * 0.54,
+                    blast_r * 1.10,
                     -0.05 * idx,
                     0.62,
-                    rotate_deg=self._rng.uniform(0.0, 360.0),
-                    spin_deg=self._rng.uniform(-55.0, 55.0),
-                    vy=-30.0 * sc,
-                    alpha_peak=155 if idx < 2 else 125,
+                    vy=-28.0 * sc,
+                    alpha_peak=180 if idx < 2 else 145,
                     triggered=True,
+                    sheet="smoke_puff",
                 )
             )
 
-        # 内层炽热火球 + 外层冲击波环 + 锥形飞溅火星 + 重力弧线抛飞炽热碎石/弹片
+        # 内层炽热火环 + 外层冲击波环 + 锥形飞溅火星 + 重力弧线抛飞炽热碎石/弹片
         self._add_ring(
-            ShockRing(tx, ty, 6.0 * sc, blast_r * 0.66, GOLD, 4, 0.0, 0.25, fill_alpha=145)
+            ShockRing(tx, ty, 6.0 * sc, blast_r * 0.66, FORGE_GOLD, 3, 0.0, 0.25, fill_alpha=120)
         )
         self._add_ring(
-            ShockRing(tx, ty, 10.0 * sc, blast_r * 1.15, ORANGE, 3, 0.0, 0.38, fill_alpha=54)
+            ShockRing(tx, ty, 10.0 * sc, blast_r * 1.14, FORGE_AMBER, 2, 0.0, 0.36, fill_alpha=46)
         )
         self._spawn_burst(
             tx,
             ty,
-            20,
-            ORANGE,
+            18,
+            FORGE_AMBER,
             speed_min=95.0 * sc,
-            speed_max=275.0 * sc,
-            size_min=3.0 * sc,
-            size_max=6.0 * sc,
-            duration=0.40,
+            speed_max=265.0 * sc,
+            size_min=2.8 * sc,
+            size_max=5.6 * sc,
+            duration=0.38,
             shape="taper",
             drag=2.8,
         )
@@ -811,16 +1975,15 @@ class CombatVFX:
             tx,
             ty,
             10,
-            GOLD,
+            FORGE_GOLD,
             speed_min=55.0 * sc,
             speed_max=180.0 * sc,
-            size_min=2.4 * sc,
-            size_max=4.6 * sc,
+            size_min=2.2 * sc,
+            size_max=4.2 * sc,
             duration=0.32,
             shape="dot",
             drag=2.2,
         )
-        # 重力飞石/灼热弹片（向上抛飞并在地面轻微弹跳）
         for _ in range(10):
             ang_c = self._rng.uniform(-math.pi * 0.92, -math.pi * 0.08)
             spd_c = self._rng.uniform(95.0, 220.0) * sc
@@ -830,7 +1993,7 @@ class CombatVFX:
                     y=ty + self._rng.uniform(-4.0, 4.0) * sc,
                     vx=math.cos(ang_c) * spd_c,
                     vy=math.sin(ang_c) * spd_c - 35.0 * sc,
-                    color=self._rng.choice((ORANGE, GOLD, "#ff5b36", "#d8c4b0")),
+                    color=self._rng.choice((FORGE_AMBER, FORGE_GOLD, FORGE_EMBER, ASH_LIGHT)),
                     size=self._rng.uniform(2.6, 4.8) * sc,
                     age=0.0,
                     duration=self._rng.uniform(0.46, 0.66),
@@ -841,7 +2004,7 @@ class CombatVFX:
                 )
             )
 
-        # 连锁二段爆：溅射波及的次要目标各自延迟 0.04~0.13s 再炸出一朵小爆球 + 飞石环
+        # 连锁二段爆：溅射波及的次要目标各自延迟 0.04~0.13s 再炸出一朵像素爆球
         for idx, (sx, sy, is_dead) in enumerate(shell.splash_points[:4]):
             delay = 0.04 + 0.03 * idx
             mini_r = (36.0 if is_dead else 26.0) * sc
@@ -858,15 +2021,15 @@ class CombatVFX:
                         "explosion_05.png",
                     ),
                     None,
-                    mini_r * 0.80,
-                    mini_r * 1.55,
+                    mini_r * 0.95,
+                    mini_r * 1.58,
                     -delay,
-                    0.36,
-                    rotate_deg=self._rng.uniform(-40.0, 40.0),
+                    0.40,
                     alpha_peak=245,
                     triggered=False,
-                    on_trigger_sparks=GOLD if is_dead else ORANGE,
+                    on_trigger_sparks=FORGE_GOLD if is_dead else FORGE_AMBER,
                     on_trigger_scale=sc * (1.15 if is_dead else 0.85),
+                    sheet="explosion",
                 )
             )
             self._add_sprite_burst(
@@ -874,15 +2037,15 @@ class CombatVFX:
                     sx,
                     sy,
                     ("flash_01.png",),
-                    "#fff2c2",
-                    mini_r * 0.75,
-                    mini_r * 1.18,
+                    FORGE_GOLD,
+                    mini_r * 0.72,
+                    mini_r * 1.15,
                     -delay,
-                    0.13,
+                    0.16,
                     additive=True,
-                    rotate_deg=self._rng.uniform(0.0, 360.0),
-                    alpha_peak=220,
+                    alpha_peak=225,
                     triggered=True,
+                    sheet="hit_spark",
                 )
             )
             self._add_ring(
@@ -891,11 +2054,11 @@ class CombatVFX:
                     sy,
                     4.0 * sc,
                     mini_r * 0.95,
-                    GOLD if is_dead else ORANGE,
+                    FORGE_GOLD if is_dead else FORGE_AMBER,
                     2,
                     -delay,
                     0.26,
-                    fill_alpha=55,
+                    fill_alpha=50,
                 )
             )
 
@@ -944,7 +2107,6 @@ class CombatVFX:
                     if g not in lead_by_gate:
                         lead_by_gate[g] = uid
 
-            # 0a. 避重就轻：AI 挑了暴露值显著更低的弱防城门（每波仅算一次 A* 暴露）
             if not self._weak_gate_evaluated and field is not None:
                 self._weak_gate_evaluated = True
                 all_gates = gates or field.terrain.spec.gates
@@ -982,42 +2144,21 @@ class CombatVFX:
                             ("emote_alert.png",),
                             0.0,
                             0.64,
-                            sc * 1.06,
-                            bob_amp=3.8,
+                            sc * 1.04,
+                            bob_amp=3.4,
                             unit_id=w_uid,
                         )
                     )
                     self._add_ring(
-                        ShockRing(
-                            wx,
-                            wy,
-                            5.0 * sc,
-                            28.0 * sc,
-                            GOLD,
-                            2,
-                            0.0,
-                            0.32,
-                            fill_alpha=55,
-                        )
+                        ShockRing(wx, wy, 5.0 * sc, 28.0 * sc, GOLD, 2, 0.0, 0.32, fill_alpha=48)
                     )
                     self._add_ring(
-                        ShockRing(
-                            wx,
-                            wy,
-                            4.0 * sc,
-                            20.0 * sc,
-                            CYAN,
-                            1,
-                            0.0,
-                            0.24,
-                            fill_alpha=0,
-                        )
+                        ShockRing(wx, wy, 4.0 * sc, 20.0 * sc, CYAN, 1, 0.0, 0.24, fill_alpha=0)
                     )
                     self._add_bark(wx, wy - 28.0 * sc, "绕弱口!", GOLD, sc)
                     msg = f"避开重防，直插{g_label}弱口" if g_label else "避开重防，直插薄弱城门"
                     self.push_tactical_call(cur_tick, msg, GOLD)
 
-            # 0b. 多门分兵夹击：至少 2 扇城门均有在场先头部队时触发协同脉冲与跨门连线
             if not self._multi_gate_announced and len(used_gates) >= 2 and len(lead_by_gate) >= 2:
                 self._multi_gate_announced = True
                 entry_cue_fired = True
@@ -1031,23 +2172,13 @@ class CombatVFX:
                             ("emote_bars.png",),
                             0.0,
                             0.62,
-                            sc * 1.02,
-                            bob_amp=3.2,
+                            sc * 1.00,
+                            bob_amp=3.0,
                             unit_id=l_uid,
                         )
                     )
                     self._add_ring(
-                        ShockRing(
-                            lx,
-                            ly,
-                            5.0 * sc,
-                            24.0 * sc,
-                            CYAN,
-                            2,
-                            0.0,
-                            0.28,
-                            fill_alpha=45,
-                        )
+                        ShockRing(lx, ly, 5.0 * sc, 24.0 * sc, CYAN, 2, 0.0, 0.28, fill_alpha=42)
                     )
                     if idx_l == 0:
                         self._add_bark(lx, ly - 28.0 * sc, "多门夹击!", CYAN, sc)
@@ -1057,7 +2188,6 @@ class CombatVFX:
                         self._add_rally_link(RallyLink(p0[0], p0[1], p1[0], p1[1], GOLD, 0.0, 0.56))
                 self.push_tactical_call(cur_tick, f"{len(used_gates)}路多门分兵夹击防线", CYAN)
 
-            # 0c. 错峰延迟入场爆发（order.delay > 0 的单位首次现身时）
             for uid in sorted(newly_arrived):
                 if uid < len(orders) and orders[uid].delay > 0 and orders[uid].path:
                     batch_key = (orders[uid].path[0], orders[uid].delay)
@@ -1073,28 +2203,19 @@ class CombatVFX:
                             ("emote_exclamation.png",),
                             0.0,
                             0.58,
-                            sc * 1.04,
-                            bob_amp=4.0,
+                            sc * 1.02,
+                            bob_amp=3.6,
                             unit_id=uid,
                         )
                     )
                     self._add_ring(
                         ShockRing(
-                            dx_s,
-                            dy_s,
-                            5.0 * sc,
-                            26.0 * sc,
-                            ORANGE,
-                            2,
-                            0.0,
-                            0.30,
-                            fill_alpha=60,
+                            dx_s, dy_s, 5.0 * sc, 26.0 * sc, ORANGE, 2, 0.0, 0.30, fill_alpha=54
                         )
                     )
                     self._add_bark(dx_s, dy_s - 28.0 * sc, "错峰!", ORANGE, sc)
                     self.push_tactical_call(cur_tick, "错峰延迟入场，规避炮火溅射", ORANGE)
 
-        # 0d. 首拍兜底先锋突击号令（确保单门直冲波次如新手第 1 波也有鲜明开场表现）
         if not self._wave_entry_announced:
             self._wave_entry_announced = True
             if not entry_cue_fired:
@@ -1110,18 +2231,17 @@ class CombatVFX:
                             ("emote_exclamation.png",),
                             0.0,
                             0.54,
-                            sc * 1.02,
-                            bob_amp=3.8,
+                            sc * 1.00,
+                            bob_amp=3.4,
                             unit_id=lead_uid,
                         )
                     )
                     self._add_ring(
-                        ShockRing(lx, ly, 4.0 * sc, 24.0 * sc, ORANGE, 2, 0.0, 0.28, fill_alpha=50)
+                        ShockRing(lx, ly, 4.0 * sc, 24.0 * sc, ORANGE, 2, 0.0, 0.28, fill_alpha=46)
                     )
                     self._add_bark(lx, ly - 26.0 * sc, bark, ORANGE, sc)
                     self.push_tactical_call(cur_tick, "先头部队集结完毕，发起突击", ORANGE)
 
-        # 收集每个集结组的全部在场队友（含同样在等待的跨门/同组队友，修复 rally_links 饥饿）
         rally_by_uid: dict[int, int] = {}
         group_all: dict[int, list[tuple[int, int, bool]]] = {}
         if orders:
@@ -1134,7 +2254,6 @@ class CombatVFX:
                             (uid, kinds.get(uid, 0), uid in waiting_now)
                         )
 
-        # 1. 射程外集结等待：首拍冒 ? ，后续冒动态 ... ，连向同组重甲或跨门等待队友
         shown_wait_cells: set[Cell] = set()
         link_count = 0
         linked_pairs: set[tuple[int, int]] = set()
@@ -1155,7 +2274,7 @@ class CombatVFX:
                             0.0,
                             0.50,
                             sc,
-                            bob_amp=3.0,
+                            bob_amp=2.8,
                             unit_id=uid,
                         )
                     )
@@ -1168,7 +2287,7 @@ class CombatVFX:
                             0.0,
                             0.48,
                             sc,
-                            bob_amp=2.4,
+                            bob_amp=2.2,
                             fps=6.5,
                             unit_id=uid,
                         )
@@ -1192,7 +2311,6 @@ class CombatVFX:
                         CYAN,
                     )
                 if link_count < 8 and mates:
-                    # 优先连向：非等待重甲 -> 非等待队友 -> 异位/跨门等待队友
                     candidates = [
                         (m_uid, m_kind, m_wait)
                         for m_uid, m_kind, m_wait in mates
@@ -1216,19 +2334,16 @@ class CombatVFX:
                             self._add_rally_link(RallyLink(wx, wy, mx, my, CYAN, 0.0, 0.46))
                             link_count += 1
                     elif ticks % 2 == 1:
-                        # 同格叠站集结时脉冲集结光环，避免视觉空白
                         self._add_ring(
                             ShockRing(
-                                wx, wy, 7.0 * sc, 23.0 * sc, CYAN, 2, 0.0, 0.34, fill_alpha=36
+                                wx, wy, 7.0 * sc, 23.0 * sc, CYAN, 2, 0.0, 0.34, fill_alpha=32
                             )
                         )
 
-        # 清理已不再等待或离场的计数
         for uid in list(self._wait_ticks):
             if uid not in waiting_now:
                 del self._wait_ticks[uid]
 
-        # 2. 集结释放“总攻号令”：弹出动态 ! -> !! 气泡 + 冲锋光环 + 同步冲!
         released_cells: set[Cell] = set()
         release_barked = False
         for uid in sorted(released_ids - conditional):
@@ -1244,14 +2359,14 @@ class CombatVFX:
                     ("emote_exclamation.png", "emote_exclamations.png"),
                     0.0,
                     0.58,
-                    sc * 1.10,
-                    bob_amp=4.5,
+                    sc * 1.06,
+                    bob_amp=4.0,
                     fps=7.5,
                     unit_id=uid,
                 )
             )
             self._add_ring(
-                ShockRing(rx, ry, 5.0 * sc, 30.0 * sc, GOLD, 2, 0.0, 0.30, fill_alpha=65)
+                ShockRing(rx, ry, 5.0 * sc, 30.0 * sc, GOLD, 2, 0.0, 0.30, fill_alpha=56)
             )
             if not release_barked:
                 release_barked = True
@@ -1260,7 +2375,6 @@ class CombatVFX:
 
         self._prev_waiting = waiting_now
 
-        # 3. 重甲护航编队连线（无须 rally，移动中只要重甲与快兵间距 <= 4 格即显护航协同）
         if cur_tick - self._last_escort_tick >= 2:
             heavies = [u for u in sorted(active_ids) if kinds.get(u) == 1 and u not in waiting_now]
             fasts = [u for u in sorted(active_ids) if kinds.get(u) != 1 and u not in waiting_now]
@@ -1306,7 +2420,6 @@ class CombatVFX:
             if escort_links > 0:
                 self._last_escort_tick = cur_tick
 
-        # 4. 识破埋伏主动绕路：兼容幽影 2 格步长跨步 + 同格后续士兵顺延触发不丢失
         if detour_steps:
             detour_emitted = 0
             for uid in sorted(active_ids):
@@ -1343,13 +2456,13 @@ class CombatVFX:
                         ("emote_idea.png",),
                         0.0,
                         0.66,
-                        sc * 1.06,
-                        bob_amp=4.0,
+                        sc * 1.04,
+                        bob_amp=3.6,
                         unit_id=uid,
                     )
                 )
                 self._add_ring(
-                    ShockRing(dx_p, dy_p, 4.0 * sc, 25.0 * sc, CYAN, 2, 0.0, 0.28, fill_alpha=48)
+                    ShockRing(dx_p, dy_p, 4.0 * sc, 25.0 * sc, CYAN, 2, 0.0, 0.28, fill_alpha=44)
                 )
                 cell = cells[uid]
                 if cell not in self._detour_bark_cells:
@@ -1358,7 +2471,6 @@ class CombatVFX:
                 self.push_tactical_call(cur_tick, "识破火力网，主动绕火规避", CYAN)
                 detour_emitted += 1
 
-        # 5. 幽影穿路障奇袭（修复步长 2 跨过奇数步路障漏检）+ 2 格疾驰持续残影
         for uid in sorted(active_ids):
             if kinds.get(uid) != 2:
                 continue
@@ -1373,7 +2485,6 @@ class CombatVFX:
             if order is not None and uid in frame.after:
                 s1 = len(order.path) - 1 - frame.after[uid][2]
 
-            # 5a. 检查本拍起止路径上的每一格是否穿越路障
             if order is not None and s0 is not None and s1 is not None and s1 >= s0:
                 traversed = order.path[s0 : min(len(order.path), s1 + 1)]
             else:
@@ -1393,15 +2504,13 @@ class CombatVFX:
                         px,
                         py,
                         ("twirl_02.png",),
-                        VIOLET,
-                        20.0 * sc,
-                        50.0 * sc,
+                        None,
+                        34.0 * sc,
+                        56.0 * sc,
                         0.0,
-                        0.34,
-                        additive=True,
-                        rotate_deg=self._rng.uniform(0.0, 360.0),
-                        spin_deg=240.0,
-                        alpha_peak=225,
+                        0.40,
+                        alpha_peak=235,
+                        sheet="portal_shadow",
                     )
                 )
                 self._add_sprite_burst(
@@ -1409,15 +2518,14 @@ class CombatVFX:
                         px,
                         py,
                         ("magic_05.png",),
-                        "#d6a8ff",
-                        22.0 * sc,
-                        46.0 * sc,
+                        ARCANE_VIOLET,
+                        20.0 * sc,
+                        42.0 * sc,
                         0.0,
-                        0.32,
+                        0.28,
                         additive=True,
-                        rotate_deg=self._rng.uniform(0.0, 360.0),
-                        spin_deg=-180.0,
-                        alpha_peak=200,
+                        alpha_peak=205,
+                        sheet="hit_spark",
                     )
                 )
                 ux_p, uy_p = positions[uid]
@@ -1434,10 +2542,9 @@ class CombatVFX:
                             unit_id=uid,
                         )
                     )
-                self._add_bark(px, py - 24.0 * sc, "穿障!", "#e5c7ff", sc)
-                self.push_tactical_call(cur_tick, "幽影相位穿障奇袭防线", "#d4a6ff")
+                self._add_bark(px, py - 24.0 * sc, "穿障!", ARCANE_VIOLET, sc)
+                self.push_tactical_call(cur_tick, "幽影相位穿障奇袭防线", ARCANE_VIOLET)
 
-            # 5b. 幽影 2 格疾驰持续速度残影（在中间过渡格留下一抹紫影）
             if (
                 order is not None
                 and s0 is not None
@@ -1448,10 +2555,9 @@ class CombatVFX:
             ):
                 mid_x, mid_y = center(order.path[s0 + 1], metrics)
                 self._add_afterimage(
-                    Afterimage(float(mid_x), float(mid_y), 2, 13.0 * sc, "#b88cff", 0.0, 0.28)
+                    Afterimage(float(mid_x), float(mid_y), 2, 13.0 * sc, ARCANE_VIOLET, 0.0, 0.28)
                 )
 
-        # 6. 逼近炉心全速压核警报（剩余步数 <= 4，首次逼近触发 !! / 怒颜 + 红环 + 压核!）
         converge_by_gate: dict[Cell, int] = {}
         for uid in sorted(active_ids):
             if uid in waiting_now:
@@ -1484,20 +2590,19 @@ class CombatVFX:
                         (em_icon,),
                         0.0,
                         0.60,
-                        sc * 1.06,
-                        bob_amp=4.2,
+                        sc * 1.04,
+                        bob_amp=3.8,
                         unit_id=uid,
                     )
                 )
                 self._add_ring(
-                    ShockRing(nx, ny, 5.0 * sc, 28.0 * sc, RED, 2, 0.0, 0.32, fill_alpha=60)
+                    ShockRing(nx, ny, 5.0 * sc, 28.0 * sc, RED, 2, 0.0, 0.32, fill_alpha=54)
                 )
                 if cur_tick - self._last_near_core_bark_tick >= 3:
                     self._last_near_core_bark_tick = cur_tick
                     self._add_bark(nx, ny - 28.0 * sc, "压核!", RED, sc)
                     self.push_tactical_call(cur_tick, "敌军逼近炉心，全速压核!", RED)
 
-        # 6b. 多路部队中后盘同时逼近炉心（<= 7 步）时触发“合围!”战术协同连线
         if not self._pincer_converge_shown and len(converge_by_gate) >= 2:
             self._pincer_converge_shown = True
             c_uids = list(converge_by_gate.values())
@@ -1512,15 +2617,15 @@ class CombatVFX:
         self._seen_units |= active_ids
 
     def _trigger_wave_clear_fx(self, core_cell: Cell, metrics: GridMetrics) -> None:
-        """守波成功全歼敌军时，在炉心与周边释放青金胜利脉冲、星标气泡与礼花。"""
+        """守波成功全歼敌军时，在炉心与周边释放青金胜利脉冲、星标气泡与熔金传送火环。"""
         sc = metrics.scale
         cx, cy = center(core_cell, metrics)
         self._add_ring(
-            ShockRing(float(cx), float(cy), 8.0 * sc, 96.0 * sc, TEAL, 4, 0.0, 0.48, fill_alpha=80)
+            ShockRing(float(cx), float(cy), 8.0 * sc, 94.0 * sc, TEAL, 3, 0.0, 0.48, fill_alpha=68)
         )
         self._add_ring(
             ShockRing(
-                float(cx), float(cy), 6.0 * sc, 68.0 * sc, GOLD, 3, -0.06, 0.42, fill_alpha=45
+                float(cx), float(cy), 6.0 * sc, 66.0 * sc, FORGE_GOLD, 3, -0.06, 0.42, fill_alpha=40
             )
         )
         self._add_emote(
@@ -1530,32 +2635,32 @@ class CombatVFX:
                 ("emote_star.png",),
                 0.0,
                 0.68,
-                sc * 1.15,
-                bob_amp=4.0,
+                sc * 1.10,
+                bob_amp=3.8,
             )
         )
-        offsets = ((-58.0, -34.0, GOLD), (42.0, -48.0, CYAN), (-18.0, 38.0, TEAL))
+        min_x, max_x, min_y, max_y = self._board_bounds
+        offsets = ((-58.0, -34.0, FORGE_GOLD), (42.0, -48.0, ELECTRIC_BLUE), (-18.0, 38.0, TEAL))
         for idx, (ox, oy, col) in enumerate(offsets):
             delay = 0.05 + 0.09 * idx
-            fx_x = max(metrics.x + 28.0, min(690.0, float(cx) + ox * sc))
-            fx_y = max(metrics.y + 28.0, float(cy) + oy * sc)
+            fx_x = max(min_x + 12.0, min(max_x, float(cx) + ox * sc))
+            fx_y = max(min_y + 12.0, min(max_y, float(cy) + oy * sc))
             self._add_sprite_burst(
                 SpriteBurst(
                     fx_x,
                     fx_y,
                     ("star_08.png",),
                     col,
-                    18.0 * sc,
-                    62.0 * sc,
+                    22.0 * sc,
+                    58.0 * sc,
                     -delay,
-                    0.38,
+                    0.42,
                     additive=True,
-                    rotate_deg=self._rng.uniform(0.0, 90.0),
-                    spin_deg=120.0,
                     alpha_peak=245,
                     triggered=False,
                     on_trigger_sparks=col,
                     on_trigger_scale=sc * 0.95,
+                    sheet="hit_spark" if idx != 0 else "portal_ember",
                 )
             )
 
@@ -1578,12 +2683,25 @@ class CombatVFX:
         ai_mode: str = "tactical",
     ) -> None:
         """在进入新逻辑拍时解析所有智能体战术状态、开火、受击、击杀与突破事件。"""
-        _ = (difficulty, ai_mode)  # 全难度保持满强度战术特效，不因难度隐藏或削弱任何提示
+        _ = (difficulty, ai_mode)
         cur_tick = self._tick_counter if tick is None else tick
         self._tick_counter = cur_tick + 1
         self._tick_bark_count = 0
 
         sc = metrics.scale
+        grid_span = (
+            float(metrics.size * metrics.cell)
+            if hasattr(metrics, "size") and hasattr(metrics, "cell")
+            else float(getattr(metrics, "span", 512))
+        )
+        # 为 pass 16×16 北门上方的城垛留出舒适浮字空域，同时严禁溢出右侧 HUD 面板
+        self._board_bounds = (
+            max(58.0, float(metrics.x) - 24.0),
+            min(700.0, float(metrics.x) + grid_span + 16.0),
+            max(94.0, float(metrics.y) - 48.0),
+            min(754.0, float(metrics.y) + grid_span + 12.0),
+        )
+
         positions: dict[int, tuple[float, float]] = {}
         cells: dict[int, Cell] = {}
         kinds: dict[int, int] = {}
@@ -1593,7 +2711,6 @@ class CombatVFX:
             cells[uid] = cell
             kinds[uid] = ukind
 
-        # 优先触发智能体战术可视化（弱口/多门/错峰/集结/护航/绕火/穿障/压核）
         self._process_smart_cues(
             frame,
             board,
@@ -1611,7 +2728,6 @@ class CombatVFX:
             gate_names=gate_names,
         )
 
-        # 按迫击炮塔位归并本拍主命中与溅射数，每座迫击炮只飞出一枚高抛炮弹。
         mortar_groups: dict[Cell, list[tuple[int, int, bool]]] = {}
         shadow_kills: list[tuple[float, float]] = []
         firing_towers: set[Cell] = set()
@@ -1633,12 +2749,10 @@ class CombatVFX:
             ang = math.atan2(dy, dx) if (dx or dy) else 0.0
             dist_px = max(1.0, math.hypot(dx, dy))
             ux, uy = dx / dist_px, dy / dist_px
-            # 命中击退顿挫（供 art.enemy 呈现中弹抖动）
             kick = (3.8 if tkind == 0 else 7.0) * sc * (0.55 if ukind == 1 else 1.0)
             self._hit_knockbacks[uid] = [ux * kick, uy * kick, 0.0, 0.13]
 
             if tkind == 0:
-                # B1 机枪压制连射：单拍 5 发高频错峰曳光弹幕（覆盖 0..0.30s）+ 跳动枪口焰 + 侧抛黄铜弹壳
                 muzzle_x = sx + ux * 12.0 * sc
                 muzzle_y = sy + uy * 12.0 * sc
                 perp_x, perp_y = -uy, ux
@@ -1653,7 +2767,7 @@ class CombatVFX:
                     by0 = muzzle_y + perp_y * lat_m
                     bx1 = tx + perp_x * lat_t
                     by1 = ty + perp_y * lat_t
-                    col_tr = GOLD if r_idx % 2 == 0 else ORANGE
+                    col_tr = FORGE_GOLD if r_idx % 2 == 0 else FORGE_AMBER
                     self._add_beam(
                         TracerBeam(
                             bx0,
@@ -1661,7 +2775,7 @@ class CombatVFX:
                             bx1,
                             by1,
                             col_tr,
-                            "#fff8d6",
+                            BONE_WHITE,
                             (3.2 if r_idx % 2 == 0 else 2.7) * sc,
                             -delay,
                             0.11,
@@ -1675,19 +2789,16 @@ class CombatVFX:
                                 muzzle_y + uy * 6.0 * sc,
                                 ("muzzle_02.png",),
                                 col_tr,
-                                17.0 * sc,
+                                18.0 * sc,
                                 28.0 * sc,
                                 -delay,
-                                0.08,
+                                0.11,
                                 additive=True,
-                                rotate_deg=-math.degrees(ang)
-                                - 90.0
-                                + self._rng.uniform(-10.0, 10.0),
-                                alpha_peak=235,
+                                alpha_peak=240,
+                                sheet="hit_spark",
                             )
                         )
                     if r_idx < 4:
-                        # 侧向抛出旋转黄铜弹壳（带重力抛物线与落地微弹跳）
                         eject_side = 1.0 if (pos[0] + pos[1]) % 2 == 0 else -1.0
                         ex_vx = (
                             perp_x * eject_side * self._rng.uniform(42.0, 78.0)
@@ -1711,7 +2822,6 @@ class CombatVFX:
                                 scale=sc,
                             )
                         )
-                    # 每发连射在受击点蹦出小簇溅射火花
                     self._spawn_burst(
                         bx1,
                         by1,
@@ -1729,47 +2839,51 @@ class CombatVFX:
                     )
                 self._add_ring(
                     ShockRing(
-                        muzzle_x, muzzle_y, 2.0 * sc, 12.0 * sc, GOLD, 2, 0.0, 0.10, fill_alpha=145
+                        muzzle_x,
+                        muzzle_y,
+                        2.0 * sc,
+                        12.0 * sc,
+                        FORGE_GOLD,
+                        2,
+                        0.0,
+                        0.10,
+                        fill_alpha=125,
                     )
                 )
             elif tkind == 1:
-                # B3 狙击塔：极短激光瞄准锁线 -> 超载白芯电青轨炮 -> 残留电离烟带 + 超长贯穿火星锥
                 muzzle_x = sx + ux * 13.0 * sc
                 muzzle_y = sy + uy * 13.0 * sc
                 self._aim_angles[pos] = ang
                 self._muzzle_flashes[pos] = [0.0, 0.18]
                 self._recoils[pos] = [-ux * 6.0 * sc, -uy * 6.0 * sc, 0.0, 0.16]
-                # 0.00..0.06s 激光瞄准锁敌线
                 self._add_beam(
                     TracerBeam(
                         muzzle_x,
                         muzzle_y,
                         tx,
                         ty,
-                        "#ff4d6d" if ukind == 1 else "#8ef7ff",
-                        "#ffffff",
+                        IRON_CRIMSON if ukind == 1 else ELECTRIC_BLUE,
+                        BONE_WHITE,
                         1.6 * sc,
                         0.0,
                         0.06,
                         "laser",
                     )
                 )
-                # 0.04s 后爆发粗壮高能电磁轨炮光束
                 self._add_beam(
                     TracerBeam(
                         muzzle_x,
                         muzzle_y,
                         tx + ux * 14.0 * sc,
                         ty + uy * 14.0 * sc,
-                        CYAN,
-                        "#ffffff",
+                        ELECTRIC_BLUE,
+                        BONE_WHITE,
                         6.4 * sc,
                         -0.04,
                         0.30,
                         "sniper",
                     )
                 )
-                # 沿弹道残留电离等离子烟雾点阵
                 plasma_steps = max(4, min(7, int(dist_px / max(18.0, 32.0 * sc))))
                 for p_i in range(1, plasma_steps):
                     frac = p_i / plasma_steps
@@ -1793,14 +2907,14 @@ class CombatVFX:
                         tx,
                         ty,
                         ("crosshair_lock.png",),
-                        CYAN if ukind != 1 else GOLD,
-                        48.0 * sc,
+                        ELECTRIC_BLUE if ukind != 1 else FORGE_GOLD,
+                        44.0 * sc,
                         22.0 * sc,
                         0.0,
                         0.24,
                         additive=True,
                         rotate_deg=0.0,
-                        spin_deg=95.0,
+                        spin_deg=90.0,
                         alpha_peak=225,
                     )
                 )
@@ -1810,14 +2924,14 @@ class CombatVFX:
                             tx,
                             ty,
                             ("star_07.png",),
-                            "#d6fbff" if ukind != 1 else GOLD,
-                            18.0 * sc,
-                            52.0 * sc,
+                            FORGE_GOLD if ukind == 1 else ELECTRIC_BLUE,
+                            24.0 * sc,
+                            46.0 * sc,
                             -0.03,
-                            0.25,
+                            0.24,
                             additive=True,
-                            rotate_deg=self._rng.uniform(0.0, 90.0),
-                            alpha_peak=250,
+                            alpha_peak=245,
+                            sheet="hit_spark",
                         )
                     )
                     self._add_sprite_burst(
@@ -1825,48 +2939,57 @@ class CombatVFX:
                             tx,
                             ty,
                             ("spark_06.png",),
-                            CYAN,
-                            18.0 * sc,
-                            46.0 * sc,
+                            ELECTRIC_BLUE,
+                            38.0 * sc,
+                            62.0 * sc,
                             -0.03,
-                            0.21,
-                            additive=True,
-                            rotate_deg=math.degrees(ang),
-                            alpha_peak=225,
+                            0.30,
+                            alpha_peak=240,
+                            sheet="lightning_arc",
+                            anchor_bottom=True,
+                            flip_x=bool(uid % 2),
                         )
                     )
+                    self._stamp_scar(tx, ty, 12.0 * sc, kind="sniper")
                     self.trigger_shake(2.4, 0.12)
                 self._add_sprite_burst(
                     SpriteBurst(
                         muzzle_x + ux * 8.0 * sc,
                         muzzle_y + uy * 8.0 * sc,
                         ("muzzle_02.png",),
-                        CYAN,
+                        ELECTRIC_BLUE,
                         24.0 * sc,
-                        38.0 * sc,
+                        36.0 * sc,
                         -0.03,
-                        0.13,
+                        0.15,
                         additive=True,
-                        rotate_deg=-math.degrees(ang) - 90.0,
-                        alpha_peak=250,
+                        alpha_peak=245,
+                        sheet="hit_spark",
                     )
                 )
                 self._add_ring(
                     ShockRing(
-                        muzzle_x, muzzle_y, 3.0 * sc, 18.0 * sc, CYAN, 2, -0.03, 0.15, fill_alpha=95
+                        muzzle_x,
+                        muzzle_y,
+                        3.0 * sc,
+                        18.0 * sc,
+                        ELECTRIC_BLUE,
+                        2,
+                        -0.03,
+                        0.15,
+                        fill_alpha=85,
                     )
                 )
                 self._add_ring(
                     ShockRing(
-                        tx, ty, 3.0 * sc, 24.0 * sc, "#d6f6ff", 2, -0.03, 0.20, fill_alpha=115
+                        tx, ty, 3.0 * sc, 24.0 * sc, BONE_WHITE, 2, -0.03, 0.20, fill_alpha=95
                     )
                 )
-                # 目标背后喷射超长贯穿火星锥
                 self._spawn_burst(
                     tx,
                     ty,
                     14,
-                    CYAN,
+                    ELECTRIC_BLUE,
                     speed_min=150.0 * sc,
                     speed_max=320.0 * sc,
                     size_min=2.6 * sc,
@@ -1878,7 +3001,6 @@ class CombatVFX:
                     delay=0.04,
                 )
                 if ukind == 1:
-                    # 狙击撕裂重甲：金属装甲碎片带重力四散弹飞
                     self._spawn_burst(
                         tx,
                         ty,
@@ -1903,7 +3025,6 @@ class CombatVFX:
             ):
                 shadow_kills.append((tx, ty))
 
-        # 处理迫击炮高抛炮弹与连锁二段溅射反馈
         for pos, hits in mortar_groups.items():
             sx, sy = center(pos, metrics)
             primary_uid = hits[0][0]
@@ -1920,18 +3041,33 @@ class CombatVFX:
                     sx + ux * 10.0 * sc,
                     sy + uy * 10.0 * sc,
                     ("muzzle_02.png",),
-                    ORANGE,
+                    FORGE_AMBER,
                     22.0 * sc,
-                    38.0 * sc,
+                    36.0 * sc,
                     0.0,
-                    0.13,
+                    0.15,
                     additive=True,
-                    rotate_deg=-math.degrees(ang) - 90.0,
                     alpha_peak=235,
+                    sheet="hit_spark",
+                )
+            )
+            self._add_sprite_burst(
+                SpriteBurst(
+                    sx + ux * 4.0 * sc,
+                    sy + uy * 4.0 * sc,
+                    ("smoke_04.png",),
+                    ASH_LIGHT,
+                    16.0 * sc,
+                    32.0 * sc,
+                    0.0,
+                    0.34,
+                    vy=-20.0 * sc,
+                    alpha_peak=145,
+                    sheet="smoke_puff",
                 )
             )
             self._add_ring(
-                ShockRing(sx, sy, 3.0 * sc, 15.0 * sc, ORANGE, 2, 0.0, 0.13, fill_alpha=125)
+                ShockRing(sx, sy, 3.0 * sc, 15.0 * sc, FORGE_AMBER, 2, 0.0, 0.13, fill_alpha=110)
             )
             kill_cnt = sum(1 for _, _, dead in hits if dead)
             any_kill = kill_cnt > 0
@@ -1967,11 +3103,12 @@ class CombatVFX:
                         tx,
                         ty - 50.0 * sc,
                         tag,
-                        GOLD,
+                        FORGE_GOLD,
                         max(14, round(16 * sc)),
                         0.0,
                         0.68,
                         rise=28.0,
+                        slot_kind="banner",
                     )
                 )
             for uid, _, dead in hits:
@@ -1985,7 +3122,6 @@ class CombatVFX:
                     ):
                         shadow_kills.append((ux_t, uy_t))
 
-        # B4 战地硝烟氛围与多塔齐射微震感（有上限不晃眼）
         if len(frame.shots) >= 2 and fire_points:
             for fx, fy in fire_points[:2]:
                 self._add_dust(
@@ -1996,8 +3132,8 @@ class CombatVFX:
                         vy=self._rng.uniform(-24.0, -10.0) * sc,
                         r0=11.0 * sc,
                         r1=28.0 * sc,
-                        color="#a4adb8" if self._rng.random() < 0.5 else "#c8b6a4",
-                        alpha_peak=54,
+                        color=ASH_MID if self._rng.random() < 0.5 else ASH_LIGHT,
+                        alpha_peak=58,
                         age=0.0,
                         duration=self._rng.uniform(0.52, 0.68),
                         layer="over",
@@ -2011,7 +3147,7 @@ class CombatVFX:
                         y=hy + self._rng.uniform(-14.0, 14.0) * sc,
                         vx=self._rng.uniform(-18.0, 24.0) * sc,
                         vy=self._rng.uniform(-62.0, -30.0) * sc,
-                        color=GOLD if self._rng.random() < 0.5 else ORANGE,
+                        color=FORGE_GOLD if self._rng.random() < 0.5 else FORGE_AMBER,
                         size=self._rng.uniform(1.8, 3.0) * sc,
                         age=0.0,
                         duration=self._rng.uniform(0.42, 0.58),
@@ -2022,7 +3158,6 @@ class CombatVFX:
         if len(firing_towers) >= 2:
             self.trigger_shake(min(2.5, 0.8 + 0.45 * len(firing_towers)), 0.11)
 
-        # 合并本拍幽影击杀弹字，避免同格多杀重叠 N 份“影破!”并高出扣血数字
         if shadow_kills:
             avg_x = sum(p[0] for p in shadow_kills) / len(shadow_kills)
             avg_y = sum(p[1] for p in shadow_kills) / len(shadow_kills)
@@ -2032,15 +3167,15 @@ class CombatVFX:
                     avg_x,
                     avg_y - 46.0 * sc,
                     tag,
-                    "#e5c7ff",
+                    ARCANE_VIOLET,
                     max(13, round(15 * sc)),
                     0.0,
                     0.62,
                     rise=24.0,
+                    slot_kind="banner",
                 )
             )
 
-        # 统计本拍总击杀以触发潮水清屏连杀爽感（若迫击炮或幽影已弹出多杀字样则不重复双弹）
         total_kills_tick = sum(1 for _, _, _, dead in frame.shots if dead)
         mortar_multikill = any(
             sum(1 for _, _, dead in hits if dead) >= 2 for hits in mortar_groups.values()
@@ -2070,29 +3205,46 @@ class CombatVFX:
                         else f"连破×{max(total_kills_tick, self._streak_count)}!"
                     )
                     self._add_ring(
-                        ShockRing(kx, ky, 6.0 * sc, 34.0 * sc, GOLD, 2, 0.0, 0.28, fill_alpha=70)
+                        ShockRing(
+                            kx, ky, 6.0 * sc, 34.0 * sc, FORGE_GOLD, 2, 0.0, 0.28, fill_alpha=60
+                        )
                     )
                     self._add_popup(
                         ImpactPopup(
                             kx,
                             ky - 48.0 * sc,
                             tag,
-                            GOLD,
+                            FORGE_GOLD,
                             max(14, round(15 * sc)),
                             0.0,
                             0.62,
                             rise=26.0,
+                            slot_kind="banner",
                         )
                     )
                     self.trigger_shake(2.4, 0.13)
 
-        # 炉心突破警报：双层猩红冲击波 + 屏幕边缘红闪 + 重度震屏 + 扣血警示
         if frame.events:
             cx, cy = center(core_cell, metrics)
             total_dmg = sum(val for _, val in frame.events)
+            self._stamp_scar(float(cx), float(cy), 24.0 * sc, kind="breach")
+            self._add_sprite_burst(
+                SpriteBurst(
+                    float(cx),
+                    float(cy),
+                    ("flash_00.png",),
+                    None,
+                    48.0 * sc,
+                    84.0 * sc,
+                    0.0,
+                    0.48,
+                    alpha_peak=240,
+                    sheet="demon_burst",
+                )
+            )
             self._add_ring(
                 ShockRing(
-                    float(cx), float(cy), 8.0 * sc, 72.0 * sc, RED, 4, 0.0, 0.42, fill_alpha=110
+                    float(cx), float(cy), 8.0 * sc, 72.0 * sc, RED, 3, 0.0, 0.42, fill_alpha=95
                 )
             )
             self._add_ring(
@@ -2101,7 +3253,7 @@ class CombatVFX:
                     float(cy),
                     14.0 * sc,
                     108.0 * sc,
-                    "#ff9da5",
+                    FORGE_EMBER,
                     2,
                     0.0,
                     0.50,
@@ -2131,12 +3283,12 @@ class CombatVFX:
                     0.0,
                     0.78,
                     rise=30.0,
+                    slot_kind="banner",
                 )
             )
             self.trigger_shake(6.2, 0.34)
-            self.trigger_vignette(120.0, 0.44)
+            self.trigger_vignette(112.0, 0.44)
 
-        # 守波全歼胜利礼花与青金冲击波（本拍若发生炉心突破则不叠放庆祝星标）
         if is_final_wave_tick and wave_survived and not frame.events:
             self._trigger_wave_clear_fx(core_cell, metrics)
 
@@ -2154,18 +3306,25 @@ class CombatVFX:
         cur_tick: int = 0,
     ) -> bool:
         """按受击单位特性与击杀状态生成清晰反馈；返回本击是否击杀幽影。"""
+        # 狙击破甲：短促白热闪光后，细金属环沿冲击点扩散。
+        if ukind == 1 and tkind == 1:
+            self._add_ring(
+                ShockRing(tx, ty, 2.0 * sc, 11.0 * sc, "#effaff", 2, 0.0, 0.09, fill_alpha=98)
+            )
+            self._add_ring(
+                ShockRing(tx, ty, 8.0 * sc, 26.0 * sc, FORGE_GOLD, 1, 0.0, 0.22, fill_alpha=0)
+            )
         if ukind == 2:
-            # 紫色幽影：机枪高频锁影触发炽金+品紫强爆；迫击炮触发侧向残影闪避
             self._flashes[uid] = ["#fff2c4" if tkind == 0 else "#f0d8ff", 0.0, 0.12]
             if tkind == 0:
                 self._add_ring(
-                    ShockRing(tx, ty, 4.0 * sc, 22.0 * sc, GOLD, 2, 0.0, 0.18, fill_alpha=95)
+                    ShockRing(tx, ty, 4.0 * sc, 22.0 * sc, FORGE_GOLD, 2, 0.0, 0.18, fill_alpha=85)
                 )
                 self._spawn_burst(
                     tx,
                     ty,
                     7,
-                    GOLD,
+                    FORGE_GOLD,
                     speed_min=85.0 * sc,
                     speed_max=195.0 * sc,
                     size_min=2.4 * sc,
@@ -2174,7 +3333,6 @@ class CombatVFX:
                     shape="taper",
                 )
             elif tkind == 2 and not dead:
-                # 闪避迫击炮：垂直于炮弹方向的紫色残影虚晃 + 旋涡闪避特效 + 闪炮! 微喊话
                 perp_ang = ang + (math.pi * 0.5 if uid % 2 == 0 else -math.pi * 0.5)
                 sidestep = 13.0 * sc
                 self._add_afterimage(
@@ -2193,14 +3351,13 @@ class CombatVFX:
                         tx,
                         ty,
                         ("twirl_02.png",),
-                        VIOLET,
-                        20.0 * sc,
-                        46.0 * sc,
+                        None,
+                        30.0 * sc,
+                        50.0 * sc,
                         0.0,
-                        0.28,
-                        additive=True,
-                        spin_deg=230.0,
-                        alpha_peak=220,
+                        0.34,
+                        alpha_peak=225,
+                        sheet="portal_shadow",
                     )
                 )
                 self._add_sprite_burst(
@@ -2208,18 +3365,18 @@ class CombatVFX:
                         tx,
                         ty,
                         ("magic_05.png",),
-                        VIOLET,
+                        ARCANE_VIOLET,
                         18.0 * sc,
-                        40.0 * sc,
+                        36.0 * sc,
                         0.0,
-                        0.26,
+                        0.24,
                         additive=True,
-                        spin_deg=-160.0,
                         alpha_peak=195,
+                        sheet="hit_spark",
                     )
                 )
                 self._add_ring(
-                    ShockRing(tx, ty, 6.0 * sc, 20.0 * sc, VIOLET, 1, 0.0, 0.20, fill_alpha=35)
+                    ShockRing(tx, ty, 6.0 * sc, 20.0 * sc, VIOLET, 1, 0.0, 0.20, fill_alpha=32)
                 )
                 if (
                     uid not in self._shadow_dodge_bark_units
@@ -2227,8 +3384,8 @@ class CombatVFX:
                 ):
                     self._shadow_dodge_bark_units.add(uid)
                     self._last_dodge_bark_tick = cur_tick
-                    self._add_bark(tx, ty - 24.0 * sc, "闪炮!", "#e5c7ff", sc)
-                    self.push_tactical_call(cur_tick, "幽影相位闪避迫击炮轰炸", "#d4a6ff")
+                    self._add_bark(tx, ty - 24.0 * sc, "抗炮", ARCANE_VIOLET, sc)
+                    self.push_tactical_call(cur_tick, "幽影相位减伤 · 抵抗炮火", ARCANE_VIOLET)
             self._spawn_burst(
                 tx,
                 ty,
@@ -2242,21 +3399,23 @@ class CombatVFX:
                 shape="shard",
             )
         elif ukind == 1 and tkind != 1:
-            # 重甲被非破甲命中：正面能量护盾弧光格挡 + 护盾高光 + 金属跳弹 + 硬扛!
             self._flashes[uid] = ["#cfe8ff", 0.0, 0.09]
-            self._add_shield_arc(ShieldArc(tx, ty, ang + math.pi, 18.0 * sc, "#8bd6ff", 0.0, 0.26))
+            self._add_shield_arc(
+                ShieldArc(tx, ty, ang + math.pi, 18.0 * sc, ELECTRIC_BLUE, 0.0, 0.26)
+            )
             self._add_sprite_burst(
                 SpriteBurst(
                     tx - math.cos(ang) * 8.0 * sc,
                     ty - math.sin(ang) * 8.0 * sc,
                     ("light_02.png",),
-                    "#8bd6ff",
+                    ELECTRIC_BLUE,
                     18.0 * sc,
-                    38.0 * sc,
+                    34.0 * sc,
                     0.0,
                     0.18,
                     additive=True,
-                    alpha_peak=185,
+                    alpha_peak=195,
+                    sheet="hit_spark",
                 )
             )
             self._spawn_burst(
@@ -2285,40 +3444,42 @@ class CombatVFX:
                             0.0,
                             0.52,
                             sc * 0.96,
-                            bob_amp=2.6,
+                            bob_amp=2.4,
                             unit_id=uid,
                         )
                     )
                 if cur_tick - self._last_armor_bark_tick >= 3:
                     self._last_armor_bark_tick = cur_tick
-                    self._add_bark(tx, ty - 26.0 * sc, "硬扛!", "#8bd6ff", sc)
-                    self.push_tactical_call(cur_tick, "重甲正面硬扛，吸收防线火力", "#8bd6ff")
+                    self._add_bark(tx, ty - 26.0 * sc, "硬扛!", ELECTRIC_BLUE, sc)
+                    self.push_tactical_call(cur_tick, "重甲正面硬扛，吸收防线火力", ELECTRIC_BLUE)
         elif ukind == 1 and tkind == 1:
-            # 狙击破甲重创重甲：电青+金色双重破甲爆环、高光辉光与破甲! 提示
-            self._flashes[uid] = ["#ffffff", 0.0, 0.13]
+            self._flashes[uid] = [BONE_WHITE, 0.0, 0.13]
             self._add_sprite_burst(
                 SpriteBurst(
                     tx,
                     ty,
                     ("light_02.png",),
-                    GOLD,
-                    22.0 * sc,
-                    56.0 * sc,
+                    FORGE_GOLD,
+                    24.0 * sc,
+                    48.0 * sc,
                     0.0,
                     0.22,
                     additive=True,
-                    alpha_peak=210,
+                    alpha_peak=225,
+                    sheet="hit_spark",
                 )
             )
             self._add_ring(
-                ShockRing(tx, ty, 4.0 * sc, 28.0 * sc, GOLD, 3, 0.0, 0.22, fill_alpha=120)
+                ShockRing(tx, ty, 4.0 * sc, 28.0 * sc, FORGE_GOLD, 3, 0.0, 0.22, fill_alpha=100)
             )
-            self._add_ring(ShockRing(tx, ty, 3.0 * sc, 22.0 * sc, CYAN, 2, 0.0, 0.18, fill_alpha=0))
+            self._add_ring(
+                ShockRing(tx, ty, 3.0 * sc, 22.0 * sc, ELECTRIC_BLUE, 2, 0.0, 0.18, fill_alpha=0)
+            )
             self._spawn_burst(
                 tx,
                 ty,
                 12,
-                GOLD,
+                FORGE_GOLD,
                 speed_min=95.0 * sc,
                 speed_max=235.0 * sc,
                 size_min=2.6 * sc,
@@ -2328,15 +3489,18 @@ class CombatVFX:
             )
             if cur_tick - self._last_pierce_bark_tick >= 3:
                 self._last_pierce_bark_tick = cur_tick
-                self._add_bark(tx, ty - 26.0 * sc, "破甲!", GOLD, sc)
+                self._add_bark(tx, ty - 26.0 * sc, "破甲!", FORGE_GOLD, sc)
         else:
-            self._flashes[uid] = ["#ffffff", 0.0, 0.09]
+            self._flashes[uid] = [BONE_WHITE, 0.0, 0.09]
 
         if not dead:
             return False
 
-        col = ENEMY[ukind] if 0 <= ukind < len(ENEMY) else ORANGE
-        # A3/B4 阵亡定向击飞残片（沿来弹方向抛出带重力微弹跳）+ 阵亡微烟云
+        col = ENEMY[ukind] if 0 <= ukind < len(ENEMY) else FORGE_AMBER
+        self._stamp_shatter(tx, ty, col)
+        if ukind == 2:
+            self._stamp_scar(tx, ty, 15.0 * sc, kind="shadow")
+
         debris_cnt = 8 if ukind == 1 else (6 if ukind == 2 else 5)
         self._spawn_burst(
             tx,
@@ -2361,30 +3525,28 @@ class CombatVFX:
                 y=ty,
                 vx=math.cos(ang) * 24.0 * sc,
                 vy=-16.0 * sc,
-                r0=6.0 * sc,
-                r1=18.0 * sc,
-                color="#beb6ae" if ukind != 2 else "#a784cf",
-                alpha_peak=108,
+                r0=8.0 * sc,
+                r1=22.0 * sc,
+                color="#b8b0a8" if ukind != 2 else "#9d80c7",
+                alpha_peak=116,
                 age=0.0,
-                duration=0.42,
+                duration=0.44,
                 layer="under",
             )
         )
         if ukind == 2:
-            # 幽影击杀：旋转魔环 + 星芒闪爆 + 紫白碎屑
             self._add_sprite_burst(
                 SpriteBurst(
                     tx,
                     ty,
                     ("magic_05.png",),
-                    VIOLET,
-                    22.0 * sc,
-                    60.0 * sc,
+                    None,
+                    32.0 * sc,
+                    62.0 * sc,
                     0.0,
-                    0.34,
-                    additive=True,
-                    spin_deg=210.0,
-                    alpha_peak=235,
+                    0.42,
+                    alpha_peak=240,
+                    sheet="portal_shadow",
                 )
             )
             self._add_sprite_burst(
@@ -2392,18 +3554,18 @@ class CombatVFX:
                     tx,
                     ty,
                     ("star_08.png",),
-                    "#f0dbff",
-                    16.0 * sc,
-                    50.0 * sc,
+                    ARCANE_VIOLET,
+                    36.0 * sc,
+                    64.0 * sc,
                     0.0,
-                    0.26,
+                    0.38,
                     additive=True,
-                    rotate_deg=self._rng.uniform(0.0, 90.0),
-                    alpha_peak=240,
+                    alpha_peak=235,
+                    sheet="demon_burst",
                 )
             )
             self._add_ring(
-                ShockRing(tx, ty, 4.0 * sc, 34.0 * sc, VIOLET, 3, 0.0, 0.32, fill_alpha=120)
+                ShockRing(tx, ty, 4.0 * sc, 34.0 * sc, VIOLET, 3, 0.0, 0.32, fill_alpha=100)
             )
             self._spawn_burst(
                 tx,
@@ -2421,19 +3583,20 @@ class CombatVFX:
             return True
 
         if ukind == 1:
-            # 重甲击杀：二段装甲解体大爆炸（辉光+白热闪光 + 0.05s 延迟火球与浓烟 + 双重冲击波 + 强震屏）
+            self._stamp_scar(tx, ty, 18.0 * sc, kind="mortar")
             self._add_sprite_burst(
                 SpriteBurst(
                     tx,
                     ty,
                     ("light_02.png",),
-                    "#ffcf78",
-                    42.0 * sc,
-                    92.0 * sc,
+                    FORGE_GOLD,
+                    34.0 * sc,
+                    64.0 * sc,
                     0.0,
-                    0.24,
+                    0.22,
                     additive=True,
-                    alpha_peak=205,
+                    alpha_peak=215,
+                    sheet="hit_spark",
                 )
             )
             self._add_sprite_burst(
@@ -2441,29 +3604,13 @@ class CombatVFX:
                     tx,
                     ty,
                     ("flash_00.png",),
-                    "#fff2c4",
-                    34.0 * sc,
-                    66.0 * sc,
+                    None,
+                    48.0 * sc,
+                    82.0 * sc,
                     0.0,
-                    0.16,
-                    additive=True,
-                    rotate_deg=self._rng.uniform(0.0, 360.0),
-                    alpha_peak=250,
-                )
-            )
-            self._add_sprite_burst(
-                SpriteBurst(
-                    tx,
-                    ty,
-                    ("spark_04.png",),
-                    GOLD,
-                    22.0 * sc,
-                    64.0 * sc,
-                    0.0,
-                    0.24,
-                    additive=True,
-                    rotate_deg=self._rng.uniform(0.0, 360.0),
-                    alpha_peak=240,
+                    0.44,
+                    alpha_peak=248,
+                    sheet="demon_burst",
                 )
             )
             self._add_sprite_burst(
@@ -2479,15 +3626,15 @@ class CombatVFX:
                         "explosion_05.png",
                     ),
                     None,
-                    44.0 * sc,
-                    92.0 * sc,
+                    46.0 * sc,
+                    86.0 * sc,
                     -0.05,
-                    0.45,
-                    rotate_deg=self._rng.uniform(-25.0, 25.0),
+                    0.48,
                     alpha_peak=250,
                     triggered=False,
-                    on_trigger_sparks=ORANGE,
+                    on_trigger_sparks=FORGE_AMBER,
                     on_trigger_scale=sc * 1.35,
+                    sheet="explosion",
                 )
             )
             self._add_sprite_burst(
@@ -2495,24 +3642,24 @@ class CombatVFX:
                     tx,
                     ty,
                     ("smoke_04.png",),
-                    "#d7ccc2",
+                    ASH_LIGHT,
                     28.0 * sc,
-                    68.0 * sc,
+                    62.0 * sc,
                     -0.05,
                     0.56,
                     vy=-28.0 * sc,
-                    spin_deg=35.0,
-                    alpha_peak=155,
+                    alpha_peak=165,
+                    sheet="smoke_puff",
                 )
             )
             self._add_ring(
-                ShockRing(tx, ty, 6.0 * sc, 52.0 * sc, ORANGE, 4, 0.0, 0.36, fill_alpha=105)
+                ShockRing(tx, ty, 6.0 * sc, 52.0 * sc, FORGE_AMBER, 3, 0.0, 0.36, fill_alpha=88)
             )
             self._spawn_burst(
                 tx,
                 ty,
                 14,
-                GOLD,
+                FORGE_GOLD,
                 speed_min=85.0 * sc,
                 speed_max=230.0 * sc,
                 size_min=2.8 * sc,
@@ -2524,38 +3671,40 @@ class CombatVFX:
             self.trigger_shake(4.0, 0.22)
             return False
 
-        # 斥候击杀：清脆爆闪火花 + 冲击环 + 碎屑
+        # 斥候击杀：清脆像素爆闪 + 烟尘 + 碎屑
         self._add_sprite_burst(
             SpriteBurst(
                 tx,
                 ty,
                 ("flash_01.png",),
-                "#fff0bc",
-                18.0 * sc,
-                42.0 * sc,
+                FORGE_GOLD,
+                22.0 * sc,
+                40.0 * sc,
                 0.0,
-                0.15,
+                0.20,
                 additive=True,
-                rotate_deg=self._rng.uniform(0.0, 360.0),
-                alpha_peak=225,
+                alpha_peak=235,
+                sheet="hit_spark",
             )
         )
         self._add_sprite_burst(
             SpriteBurst(
                 tx,
                 ty,
-                ("spark_04.png",),
-                GOLD,
-                14.0 * sc,
-                36.0 * sc,
-                0.0,
-                0.18,
-                additive=True,
-                rotate_deg=self._rng.uniform(0.0, 360.0),
-                alpha_peak=210,
+                ("smoke_04.png",),
+                ASH_LIGHT,
+                16.0 * sc,
+                32.0 * sc,
+                -0.02,
+                0.36,
+                vy=-16.0 * sc,
+                alpha_peak=140,
+                sheet="smoke_puff",
             )
         )
-        self._add_ring(ShockRing(tx, ty, 4.0 * sc, 28.0 * sc, GOLD, 2, 0.0, 0.26, fill_alpha=95))
+        self._add_ring(
+            ShockRing(tx, ty, 4.0 * sc, 28.0 * sc, FORGE_GOLD, 2, 0.0, 0.26, fill_alpha=78)
+        )
         self._spawn_burst(
             tx,
             ty,
@@ -2572,7 +3721,7 @@ class CombatVFX:
         return False
 
     def update(self, dt: float) -> None:
-        """按帧间隔推进所有粒子、精灵爆破、气泡、后坐力、受击闪白、红边暗角与相机震动。"""
+        """按帧间隔推进所有粒子、精灵爆破、气泡、后坐力、受击闪白、暗角与相机震动。"""
         step = max(0.0, float(dt))
         if step <= 0.0:
             return
@@ -2592,7 +3741,6 @@ class CombatVFX:
             if self._streak_timer <= 0.0:
                 self._streak_count = 0
 
-        # 迫击炮高抛炮弹飞行与落点引爆（浓密炽热烟尾 + 火星尾迹）
         alive_shells: list[MortarShell] = []
         for sh in self.shells:
             sh.age += step
@@ -2606,10 +3754,10 @@ class CombatVFX:
                         y=py + self._rng.uniform(-2.0, 2.0) * sh.scale,
                         vx=self._rng.uniform(-12.0, 12.0) * sh.scale,
                         vy=self._rng.uniform(-20.0, -6.0) * sh.scale,
-                        r0=3.2 * sh.scale,
-                        r1=10.5 * sh.scale,
-                        color="#cfc0b0",
-                        alpha_peak=128,
+                        r0=6.0 * sh.scale,
+                        r1=14.0 * sh.scale,
+                        color=ASH_LIGHT,
+                        alpha_peak=132,
                         age=0.0,
                         duration=0.34,
                         layer="over",
@@ -2621,7 +3769,7 @@ class CombatVFX:
                         py,
                         self._rng.uniform(-18.0, 18.0),
                         self._rng.uniform(-22.0, 12.0),
-                        GOLD if self._rng.random() < 0.55 else ORANGE,
+                        FORGE_GOLD if self._rng.random() < 0.55 else FORGE_AMBER,
                         2.5 * sh.scale,
                         0.0,
                         0.22,
@@ -2637,7 +3785,6 @@ class CombatVFX:
                 alive_shells.append(sh)
         self.shells = alive_shells
 
-        # 精灵爆破（支持 delay < 0 起步的连锁二段引爆与延迟火花触发）
         alive_bursts: list[SpriteBurst] = []
         for sb in self.sprite_bursts:
             sb.age += step
@@ -2737,13 +3884,14 @@ class CombatVFX:
             lk.age += step
         self.rally_links = [lk for lk in self.rally_links if lk.age < lk.duration]
 
-        expired_recoils = []
-        for cell, data in self._recoils.items():
-            data[2] += step
-            if data[2] >= data[3]:
-                expired_recoils.append(cell)
-        for cell in expired_recoils:
-            del self._recoils[cell]
+        for mapping in (self._recoils, self._hit_knockbacks):
+            expired = [
+                k
+                for k, data in mapping.items()
+                if (data.__setitem__(2, data[2] + step) or data[2] >= data[3])
+            ]
+            for k in expired:
+                del mapping[k]
 
         expired_muzzles = []
         for cell, data in self._muzzle_flashes.items():
@@ -2760,14 +3908,6 @@ class CombatVFX:
                 expired_flashes.append(uid)
         for uid in expired_flashes:
             del self._flashes[uid]
-
-        expired_kbs = []
-        for uid, data in self._hit_knockbacks.items():
-            data[2] += step
-            if data[2] >= data[3]:
-                expired_kbs.append(uid)
-        for uid in expired_kbs:
-            del self._hit_knockbacks[uid]
 
     def tower_aim(self, cell: Cell) -> float | None:
         """返回该塔最近一次开火的瞄准弧度（供 art.tower 旋转炮管）。"""
@@ -2837,117 +3977,102 @@ class CombatVFX:
         dy = round(math.cos(self._shake_t * 74.0) * amp * 0.72)
         return (dx, dy)
 
-    def draw_under_units(self, surface: pg.Surface) -> None:
-        """在敌军图层之下绘制爆炸余烬焦痕、行军扬尘、战术集结虚线连线与幽影残影。"""
-        # 1. 地面焦痕 + 发光余烬核心（优先使用 Kenney scorch_01.png，缺失时回退圆形）
-        for sc_mark in self.scorches:
-            t = clamp01(sc_mark.age / max(1e-6, sc_mark.duration))
-            alpha = int(185 * (1.0 - t))
-            if alpha <= 4:
-                continue
-            rad = max(8, round(sc_mark.radius))
-            spr = _tinted_sprite("vfx", "scorch_01.png", rad * 2, "#1c1310")
-            if spr is not None:
-                copy = spr.copy()
-                copy.set_alpha(alpha)
-                surface.blit(copy, (round(sc_mark.x) - rad, round(sc_mark.y) - rad))
-            else:
-                layer = pg.Surface((rad * 2 + 4, rad * 2 + 4), pg.SRCALPHA)
-                pg.draw.circle(layer, (18, 12, 10, min(115, alpha)), (rad + 2, rad + 2), rad)
-                surface.blit(layer, (round(sc_mark.x) - rad - 2, round(sc_mark.y) - rad - 2))
-            if sc_mark.glow and t < 0.72:
-                glow_t = 1.0 - t / 0.72
-                g_rad = max(4, round(rad * 0.56))
-                g_layer = pg.Surface((g_rad * 2 + 4, g_rad * 2 + 4), pg.SRCALPHA)
-                c = g_rad + 2
-                pg.draw.circle(g_layer, (*_rgb(ORANGE), int(115 * glow_t * glow_t)), (c, c), g_rad)
-                pg.draw.circle(
-                    g_layer, (*_rgb(GOLD), int(145 * glow_t * glow_t)), (c, c), max(2, g_rad // 2)
-                )
-                surface.blit(g_layer, (round(sc_mark.x) - c, round(sc_mark.y) - c))
-
-        # 1b. 行军尘土与阵亡微烟（位于敌军脚下）
+    def _draw_dust_layer(self, surface: pg.Surface, layer_name: str) -> None:
         for df in self.dust:
-            if df.layer != "under" or df.age < 0.0:
+            if df.layer != layer_name or df.age < 0.0:
                 continue
             t = clamp01(df.age / max(1e-6, df.duration))
-            alpha = int(df.alpha_peak * (1.0 - t) * (1.0 - t * 0.4))
-            if alpha <= 5:
+            alpha = int(df.alpha_peak * (1.0 - t) * (1.0 - t * 0.35))
+            if alpha <= 8:
                 continue
-            rad = max(2, round(df.r0 + (df.r1 - df.r0) * ease_out_cubic(t)))
-            layer = pg.Surface((rad * 2 + 2, rad * 2 + 2), pg.SRCALPHA)
-            pg.draw.circle(layer, (*_rgb(df.color), alpha), (rad + 1, rad + 1), rad)
-            surface.blit(layer, (round(df.x) - rad - 1, round(df.y) - rad - 1))
+            alpha_q = max(16, min(240, ((alpha + 15) // 32) * 32))
+            sz = round((df.r0 + (df.r1 - df.r0) * ease_out_cubic(t)) * 1.45)
+            sz_q = max(8, ((sz + 3) // 4) * 4)
+            f_idx = min(7, int(t * 7))
+            spr = _pixel_smoke_frame(sz_q, _hex(df.color), alpha_q, f_idx)
+            surface.blit(spr, spr.get_rect(center=(round(df.x), round(df.y))))
 
-        # 2. 射程外集结战术虚线连线（等待小兵 -> 正在赶来的同组重甲/队友）
+    def draw_under_units(self, surface: pg.Surface) -> None:
+        """在敌军图层之下绘制像素焦痕、像素行军扬尘、战术集结虚线与幽影残影（零每帧分配）。"""
+        for sc_mark in self.scorches:
+            t = clamp01(sc_mark.age / max(1e-6, sc_mark.duration))
+            alpha = int(175 * (1.0 - t))
+            if alpha <= 8:
+                continue
+            rad_q = max(8, ((round(sc_mark.radius) + 3) // 4) * 4)
+            alpha_q = max(16, min(208, ((alpha + 15) // 32) * 32))
+            glow_stage = int(4 * (1.0 - t / 0.72)) if (sc_mark.glow and t < 0.72) else 0
+            spr = _pixel_scorch_surface(rad_q, max(0, min(4, glow_stage)), alpha_q)
+            surface.blit(spr, spr.get_rect(center=(round(sc_mark.x), round(sc_mark.y))))
+
+        self._draw_dust_layer(surface, "under")
+
         for lk in self.rally_links:
             t = clamp01(lk.age / max(1e-6, lk.duration))
-            alpha = int(190 * (1.0 - t * 0.65))
-            if alpha <= 10:
+            fade = 1.0 - t * 0.65
+            if fade <= 0.08:
                 continue
             dx, dy = lk.x1 - lk.x0, lk.y1 - lk.y0
             dist_px = math.hypot(dx, dy)
             if dist_px < 6.0:
                 continue
-            min_x = int(min(lk.x0, lk.x1)) - 8
-            min_y = int(min(lk.y0, lk.y1)) - 8
-            bw = max(16, int(abs(dx)) + 16)
-            bh = max(16, int(abs(dy)) + 16)
-            layer = pg.Surface((bw, bh), pg.SRCALPHA)
             ux, uy = dx / dist_px, dy / dist_px
             dash = 8.0
             gap = 6.0
-            phase_off = (lk.age * 36.0) % (dash + gap)
-            pos = phase_off
-            rgb = _rgb(lk.color)
+            pos = (lk.age * 36.0) % (dash + gap)
+            base_rgb = _rgb(lk.color)
+            col_rgb = _lerp_rgb((38, 43, 56), base_rgb, fade)
             while pos < dist_px:
                 end_pos = min(dist_px, pos + dash)
-                p0 = (round(lk.x0 + ux * pos - min_x), round(lk.y0 + uy * pos - min_y))
-                p1 = (round(lk.x0 + ux * end_pos - min_x), round(lk.y0 + uy * end_pos - min_y))
-                pg.draw.line(layer, (*rgb, alpha), p0, p1, 2)
+                p0 = (round(lk.x0 + ux * pos), round(lk.y0 + uy * pos))
+                p1 = (round(lk.x0 + ux * end_pos), round(lk.y0 + uy * end_pos))
+                pg.draw.line(surface, _OUTLINE_RGB, (p0[0], p0[1] + 1), (p1[0], p1[1] + 1), 2)
+                pg.draw.line(surface, col_rgb, p0, p1, 2)
                 pos += dash + gap
-            # 终点小菱形锚点
-            ex, ey = round(lk.x1 - min_x), round(lk.y1 - min_y)
-            pg.draw.circle(layer, (*_rgb(GOLD), alpha), (ex, ey), 3)
-            surface.blit(layer, (min_x, min_y))
+            ex, ey = round(lk.x1), round(lk.y1)
+            surface.fill(_OUTLINE_RGB, (ex - 3, ey - 3, 6, 6))
+            surface.fill(_rgb(FORGE_GOLD), (ex - 2, ey - 2, 4, 4))
 
-        # 3. 幽影穿障/闪避残影剪影
         for ghost in self.afterimages:
             t = clamp01(ghost.age / max(1e-6, ghost.duration))
-            alpha = int(170 * (1.0 - t) * (1.0 - t))
-            if alpha <= 6:
+            alpha = int(172 * (1.0 - t) * (1.0 - t))
+            if alpha <= 10:
                 continue
-            rad = max(6, round(ghost.radius * (0.95 + 0.25 * t)))
-            layer = pg.Surface((rad * 2 + 6, rad * 2 + 6), pg.SRCALPHA)
-            c = rad + 3
-            rgb = _rgb(ghost.color)
-            pts = [(c, c - rad), (c + rad, c), (c, c + rad), (c - rad, c)]
-            pg.draw.polygon(layer, (*rgb, alpha // 2), pts)
-            pg.draw.polygon(layer, (*rgb, alpha), pts, 2)
-            surface.blit(layer, (round(ghost.x) - c, round(ghost.y) - c))
+            rad_q = max(8, ((round(ghost.radius * (0.95 + 0.25 * t)) + 3) // 4) * 4)
+            alpha_q = max(16, min(224, ((alpha + 15) // 32) * 32))
+            spr = _pixel_afterimage_surface(rad_q, _hex(ghost.color), alpha_q)
+            surface.blit(spr, spr.get_rect(center=(round(ghost.x), round(ghost.y))))
 
-    def draw_over_units(self, surface: pg.Surface) -> None:
-        """在敌军图层之上绘制弹道、炮弹、CC0 精灵爆破、护盾弧、冲击波、火花与战术气泡。"""
-        # 0. 上层漂浮战地硝烟、炮弹烟尾与狙击电离轨迹
-        for df in self.dust:
-            if df.layer != "over" or df.age < 0.0:
-                continue
-            t = clamp01(df.age / max(1e-6, df.duration))
-            alpha = int(df.alpha_peak * (1.0 - t))
-            if alpha <= 5:
-                continue
-            rad = max(2, round(df.r0 + (df.r1 - df.r0) * ease_out_cubic(t)))
-            layer = pg.Surface((rad * 2 + 2, rad * 2 + 2), pg.SRCALPHA)
-            pg.draw.circle(layer, (*_rgb(df.color), alpha), (rad + 1, rad + 1), rad)
-            surface.blit(layer, (round(df.x) - rad - 1, round(df.y) - rad - 1))
+    @staticmethod
+    def place_label(box: pg.Rect, bounds: pg.Rect, occupied: list[pg.Rect]) -> pg.Rect | None:
+        """按实际文字尺寸避让单位和其他浮字，拥挤时优先保留伤害值。"""
+        box = box.clamp(bounds)
+        for dy in (0, -box.h - 4, box.h + 4, -2 * (box.h + 4)):
+            for dx in (0, box.w // 2 + 18, -box.w // 2 - 18, box.w + 26, -box.w - 26):
+                candidate = box.move(dx, dy).clamp(bounds)
+                if candidate.collidelist(occupied) == -1:
+                    occupied.append(candidate.inflate(4, 4))
+                    return candidate
+        return None
 
-        # 1. 弹道、激光瞄准锁线与狙击轨炮光束
+    @staticmethod
+    def label_bounds(surface: pg.Surface) -> pg.Rect:
+        """为浮字预留地图内部空间，避开坐标、顶栏和底部图例。"""
+        bounds = pg.Rect(MAP_PANEL).inflate(-10, -10).clip(surface.get_rect())
+        bounds.height = max(0, bounds.bottom - MAP_SLOT_Y)
+        bounds.top = MAP_SLOT_Y
+        return bounds
+
+    def draw_over_units(self, surface: pg.Surface, *, occupied=()) -> None:
+        """在敌军图层之上绘制弹道、炮弹、spritefx 像素爆破、护盾弧、冲击波、火花与锻铁战术气泡。"""
+        self._draw_dust_layer(surface, "over")
+
         for b in self.beams:
             if b.age < 0.0:
                 continue
             t = clamp01(b.age / max(1e-6, b.duration))
             fade = 1.0 - ease_out_cubic(t)
-            if fade <= 0.02:
+            if fade <= 0.04:
                 continue
             if b.style == "mg":
                 head_t = min(1.0, t * 2.15)
@@ -2963,199 +4088,158 @@ class CombatVFX:
                 pg.draw.line(
                     surface, _rgb(b.core_color), (round(tx), round(ty)), (round(hx), round(hy)), 1
                 )
-                pg.draw.circle(surface, _rgb(b.core_color), (round(hx), round(hy)), max(2, w_out))
+                surface.fill(_rgb(b.core_color), (round(hx) - 1, round(hy) - 1, 3, 3))
             elif b.style == "laser":
-                min_x = int(min(b.x0, b.x1)) - 8
-                min_y = int(min(b.y0, b.y1)) - 8
-                bw = max(16, int(abs(b.x1 - b.x0)) + 16)
-                bh = max(16, int(abs(b.y1 - b.y0)) + 16)
-                layer = pg.Surface((bw, bh), pg.SRCALPHA)
-                p0 = (round(b.x0 - min_x), round(b.y0 - min_y))
-                p1 = (round(b.x1 - min_x), round(b.y1 - min_y))
-                pg.draw.line(layer, (*_rgb(b.color), int(210 * (0.4 + 0.6 * fade))), p0, p1, 2)
-                pg.draw.line(layer, (255, 255, 255, int(225 * fade)), p0, p1, 1)
-                pg.draw.circle(layer, (*_rgb(b.color), 235), p1, 4)
-                pg.draw.circle(layer, (255, 255, 255, 245), p1, 2)
-                surface.blit(layer, (min_x, min_y))
+                p0 = (round(b.x0), round(b.y0))
+                p1 = (round(b.x1), round(b.y1))
+                c_rgb = _lerp_rgb((36, 40, 52), _rgb(b.color), 0.45 + 0.55 * fade)
+                # 冷色余辉随冲击衰减，亮点沿轨道飞向目标。
+                if fade > 0.16:
+                    pg.draw.line(surface, _lerp_rgb((36, 45, 61), c_rgb, fade * 0.48), p0, p1, 5)
+                pg.draw.line(surface, c_rgb, p0, p1, 2)
+                pulse = min(1.0, t * 2.8)
+                px = round(b.x0 + (b.x1 - b.x0) * pulse)
+                py = round(b.y0 + (b.y1 - b.y0) * pulse)
+                reach = round(7 * fade)
+                pg.draw.line(surface, c_rgb, (px, py - reach), (px, py + reach), 2)
+                pg.draw.circle(surface, _rgb(BONE_WHITE), (px, py), 2)
+                pg.draw.line(surface, _rgb(BONE_WHITE), p0, p1, 1)
+                surface.fill(c_rgb, (p1[0] - 3, p1[1] - 3, 6, 6))
+                surface.fill(_rgb(BONE_WHITE), (p1[0] - 1, p1[1] - 1, 2, 2))
             else:
-                min_x = int(min(b.x0, b.x1)) - 14
-                min_y = int(min(b.y0, b.y1)) - 14
-                bw = max(28, int(abs(b.x1 - b.x0)) + 28)
-                bh = max(28, int(abs(b.y1 - b.y0)) + 28)
-                layer = pg.Surface((bw, bh), pg.SRCALPHA)
-                p0 = (round(b.x0 - min_x), round(b.y0 - min_y))
-                p1 = (round(b.x1 - min_x), round(b.y1 - min_y))
-                outer_w = max(2, round((b.width + 5.0) * fade))
+                p0 = (round(b.x0), round(b.y0))
+                p1 = (round(b.x1), round(b.y1))
+                outer_w = max(2, round((b.width + 4.0) * fade))
                 mid_w = max(1, round(b.width * fade))
-                pg.draw.line(layer, (*_rgb(b.color), int(135 * fade)), p0, p1, outer_w)
-                pg.draw.line(layer, (*_rgb(b.color), int(235 * fade)), p0, p1, mid_w)
-                if fade > 0.20:
-                    pg.draw.line(
-                        layer, (*_rgb(b.core_color), int(250 * fade)), p0, p1, max(1, mid_w // 2)
-                    )
-                surface.blit(layer, (min_x, min_y))
+                c_outer = _lerp_rgb((36, 46, 66), _rgb(b.color), 0.45 + 0.55 * fade)
+                pg.draw.line(surface, c_outer, p0, p1, outer_w)
+                pg.draw.line(surface, _rgb(b.color), p0, p1, mid_w)
+                if fade > 0.22:
+                    pg.draw.line(surface, _rgb(b.core_color), p0, p1, max(1, mid_w // 2))
 
-        # 2. 高抛迫击炮弹 + 落点收缩猩红预瞄靶心圈
         for sh in self.shells:
             prog = clamp01(sh.age / max(1e-6, sh.duration))
-            # 落点收缩猩红靶心预瞄环与十字刻度
             ret_r0 = max(36.0, (18.0 + 22.0 * MORTAR_SPLASH_RADIUS) * sh.scale)
-            ret_r = max(10, round(ret_r0 * (1.0 - 0.58 * prog)))
-            ret_pad = 8
-            ret_surf = pg.Surface((ret_r * 2 + ret_pad * 2, ret_r * 2 + ret_pad * 2), pg.SRCALPHA)
-            rc = ret_r + ret_pad
-            fill_a = int(34 + 42 * prog)
-            ring_a = int(165 + 75 * prog)
-            pg.draw.circle(ret_surf, (255, 59, 78, fill_a), (rc, rc), ret_r)
-            pg.draw.circle(ret_surf, (255, 78, 92, ring_a), (rc, rc), ret_r, 2)
-            tick_len = max(4, round(6 * sh.scale))
-            pg.draw.line(
-                ret_surf,
-                (255, 220, 180, ring_a),
-                (rc - ret_r - 2, rc),
-                (rc - ret_r + tick_len, rc),
-                2,
-            )
-            pg.draw.line(
-                ret_surf,
-                (255, 220, 180, ring_a),
-                (rc + ret_r - tick_len, rc),
-                (rc + ret_r + 2, rc),
-                2,
-            )
-            pg.draw.line(
-                ret_surf,
-                (255, 220, 180, ring_a),
-                (rc, rc - ret_r - 2),
-                (rc, rc - ret_r + tick_len),
-                2,
-            )
-            pg.draw.line(
-                ret_surf,
-                (255, 220, 180, ring_a),
-                (rc, rc + ret_r - tick_len),
-                (rc, rc + ret_r + 2),
-                2,
-            )
-            pg.draw.circle(ret_surf, (255, 235, 190, ring_a), (rc, rc), max(2, round(3 * sh.scale)))
-            surface.blit(ret_surf, (round(sh.x1) - rc, round(sh.y1) - rc))
+            ret_r = max(10, ((round(ret_r0 * (1.0 - 0.58 * prog)) + 1) // 2) * 2)
+            ret_a = max(64, min(240, ((int(165 + 75 * prog) + 15) // 32) * 32))
+            ret_surf = _mortar_reticle_surface(ret_r, ret_a)
+            surface.blit(ret_surf, ret_surf.get_rect(center=(round(sh.x1), round(sh.y1))))
 
             gx = sh.x0 + (sh.x1 - sh.x0) * prog
             gy = sh.y0 + (sh.y1 - sh.y0) * prog
             arc_y = gy - math.sin(prog * math.pi) * sh.arc_h
             sh_r = max(3, round(5 * sh.scale))
-            shadow = pg.Surface((sh_r * 2 + 2, sh_r * 2 + 2), pg.SRCALPHA)
-            pg.draw.circle(shadow, (8, 12, 18, 110), (sh_r + 1, sh_r + 1), sh_r)
-            surface.blit(shadow, (round(gx) - sh_r - 1, round(gy) - sh_r - 1))
+            shadow = _soft_shadow_surface(sh_r)
+            surface.blit(shadow, shadow.get_rect(center=(round(gx), round(gy))))
             rad = max(3, round((4.8 + 1.6 * math.sin(prog * math.pi)) * sh.scale))
-            pg.draw.circle(surface, _rgb(ORANGE), (round(gx), round(arc_y)), rad + 2)
-            pg.draw.circle(surface, _rgb(GOLD), (round(gx), round(arc_y)), rad)
-            pg.draw.circle(surface, (255, 250, 232), (round(gx), round(arc_y)), max(1, rad - 2))
+            ix, iy = round(gx), round(arc_y)
+            surface.fill(_OUTLINE_RGB, (ix - rad - 1, iy - rad - 1, rad * 2 + 2, rad * 2 + 2))
+            surface.fill(_rgb(FORGE_AMBER), (ix - rad, iy - rad, rad * 2, rad * 2))
+            inner = max(2, rad - 1)
+            surface.fill(_rgb(FORGE_GOLD), (ix - inner, iy - inner, inner * 2, inner * 2))
+            surface.fill(_rgb(BONE_WHITE), (ix - 1, iy - 1, 2, 2))
 
-        # 2b. 机枪塔侧抛旋转黄铜弹壳
         for cas in self.casings:
             if cas.age < 0.0:
                 continue
             t = clamp01(cas.age / max(1e-6, cas.duration))
-            fade = 1.0 if t < 0.65 else max(0.0, 1.0 - (t - 0.65) / 0.35)
-            if fade <= 0.05:
+            if t >= 0.96:
                 continue
             half_l = max(2.0, 3.0 * cas.scale)
             ca, sa = math.cos(cas.angle), math.sin(cas.angle)
             p0 = (round(cas.x - ca * half_l), round(cas.y - sa * half_l))
             p1 = (round(cas.x + ca * half_l), round(cas.y + sa * half_l))
             w_cas = max(2, round(2.2 * cas.scale))
-            pg.draw.line(surface, (238, 196, 86), p0, p1, w_cas)
-            pg.draw.circle(surface, (255, 245, 196), p1, max(1, w_cas // 2))
+            pg.draw.line(surface, (230, 179, 90), p0, p1, w_cas)
+            surface.fill((255, 240, 196), (p1[0] - 1, p1[1] - 1, 2, 2))
 
-        # 3. 冲击波环（枪口环、迫击炮爆破、击杀环、炉心猩红警报环）
         for r in self.rings:
             if r.age < 0.0:
                 continue
             t = clamp01(r.age / max(1e-6, r.duration))
             prog = ease_out_cubic(t)
             fade = 1.0 - t
-            rad = max(2, round(r.r0 + (r.r1 - r.r0) * prog))
             alpha = int(235 * fade)
-            if alpha <= 4:
+            if alpha <= 8:
                 continue
-            pad = r.width + 4
-            layer = pg.Surface((rad * 2 + pad * 2, rad * 2 + pad * 2), pg.SRCALPHA)
-            cxy = (rad + pad, rad + pad)
-            rgb = _rgb(r.color)
-            if r.fill_alpha > 0:
-                fa = int(r.fill_alpha * fade * fade)
-                if fa > 3:
-                    pg.draw.circle(layer, (*rgb, fa), cxy, rad)
-            pg.draw.circle(
-                layer, (*rgb, alpha), cxy, rad, max(1, round(r.width * (0.5 + 0.5 * fade)))
-            )
-            surface.blit(layer, (round(r.x) - rad - pad, round(r.y) - rad - pad))
+            rad_q = max(4, ((round(r.r0 + (r.r1 - r.r0) * prog) + 3) // 4) * 4)
+            ring_a = max(16, min(240, ((alpha + 15) // 32) * 32))
+            fill_a = int(r.fill_alpha * fade * fade)
+            fill_q = ((fill_a + 15) // 32) * 32 if fill_a > 10 else 0
+            w_q = max(1, round(r.width * (0.5 + 0.5 * fade)))
+            spr = _pixel_ring_surface(rad_q, _hex(r.color), w_q, ring_a, fill_q)
+            surface.blit(spr, spr.get_rect(center=(round(r.x), round(r.y))))
 
-        # 4. CC0 Kenney 序列帧爆炸 / 闪光 / 烟羽 / 准星 / 星芒 / 魔法环
         for sb in self.sprite_bursts:
             if sb.age < 0.0:
                 continue
             t = clamp01(sb.age / max(1e-6, sb.duration))
             prog = ease_out_cubic(t)
             fade = 1.0 - t
-            size = max(8, round(sb.size0 + (sb.size1 - sb.size0) * prog))
-            idx = min(len(sb.frames) - 1, int(t * len(sb.frames)))
-            # 量化尺寸至 4px 桶以极大提升缓存命中率
-            cache_sz = max(8, ((size + 3) // 4) * 4)
-            spr = _tinted_sprite("vfx", sb.frames[idx], cache_sz, sb.color)
+            alpha = int(sb.alpha_peak * (fade**0.82))
+            if alpha <= 10:
+                continue
+            alpha_q = max(24, min(255, ((alpha + 15) // 32) * 32))
+            size = max(12, round(sb.size0 + (sb.size1 - sb.size0) * prog))
+            cache_sz = max(12, ((size + 3) // 4) * 4)
+            sheet_name = _infer_forge_sheet(sb)
+            spr: pg.Surface | None = None
+            if sheet_name:
+                frames, _ = forge_vfx_frames(sheet_name)
+                if frames:
+                    f_idx = min(len(frames) - 1, int(t * len(frames)))
+                    rot_q = (
+                        0
+                        if (
+                            sheet_name
+                            in ("explosion", "demon_burst", "smoke_puff", "lightning_arc")
+                        )
+                        else int(round(sb.rotate_deg / 15.0) * 15)
+                    )
+                    spr = _modulated_forge_frame(
+                        sheet_name,
+                        f_idx,
+                        cache_sz,
+                        _hex(sb.color) if sb.color else None,
+                        alpha_q,
+                        sb.additive,
+                        rot_q,
+                        sb.flip_x,
+                    )
+            if spr is None and sb.frames:
+                idx = min(len(sb.frames) - 1, int(t * len(sb.frames)))
+                rot_q = int(round(sb.rotate_deg / 15.0) * 15)
+                spr = _pixel_legacy_frame(
+                    sb.frames[idx],
+                    cache_sz,
+                    _hex(sb.color) if sb.color else None,
+                    alpha_q,
+                    sb.additive,
+                    rot_q,
+                )
             if spr is None:
                 continue
-            draw_spr = spr
-            if abs(sb.rotate_deg) > 1.0:
-                draw_spr = pg.transform.rotate(draw_spr, sb.rotate_deg)
-            alpha = int(sb.alpha_peak * (fade**0.85))
-            if alpha <= 6:
-                continue
+            pos_rect = (
+                spr.get_rect(midbottom=(round(sb.x), round(sb.y) + 8))
+                if sb.anchor_bottom
+                else spr.get_rect(center=(round(sb.x), round(sb.y)))
+            )
             if sb.additive:
-                # 兼容 24/32-bit 目标 surface：预乘衰减强度并用 BLEND_RGB_ADD 叠加发光
-                glow_spr = draw_spr.copy()
-                mult = max(0, min(255, alpha))
-                glow_spr.fill((mult, mult, mult, 255), special_flags=pg.BLEND_RGBA_MULT)
-                surface.blit(
-                    glow_spr,
-                    glow_spr.get_rect(center=(round(sb.x), round(sb.y))),
-                    special_flags=pg.BLEND_RGB_ADD,
-                )
+                surface.blit(spr, pos_rect, special_flags=pg.BLEND_RGB_ADD)
             else:
-                alpha_spr = draw_spr.copy()
-                alpha_spr.set_alpha(alpha)
-                surface.blit(alpha_spr, alpha_spr.get_rect(center=(round(sb.x), round(sb.y))))
+                surface.blit(spr, pos_rect)
 
-        # 5. 重甲正面能量护盾弧光
         for arc in self.shield_arcs:
             t = clamp01(arc.age / max(1e-6, arc.duration))
             alpha = int(235 * (1.0 - t))
-            if alpha <= 8:
+            if alpha <= 10:
                 continue
-            rad = max(10, round(arc.radius + 5.0 * t))
-            pad = 6
-            layer = pg.Surface((rad * 2 + pad * 2, rad * 2 + pad * 2), pg.SRCALPHA)
-            c = rad + pad
-            rect = pg.Rect(c - rad, c - rad, rad * 2, rad * 2)
-            # pygame draw.arc 为逆时针数学角（y 向上），这里取屏幕角相反数居中于来弹方向
-            center_math = -arc.angle
-            span = 1.65
-            rgb = _rgb(arc.color)
-            pg.draw.arc(
-                layer, (*rgb, alpha), rect, center_math - span * 0.5, center_math + span * 0.5, 4
-            )
-            pg.draw.arc(
-                layer,
-                (235, 248, 255, alpha),
-                rect.inflate(-3, -3),
-                center_math - span * 0.4,
-                center_math + span * 0.4,
-                2,
-            )
-            surface.blit(layer, (round(arc.x) - c, round(arc.y) - c))
+            rad_q = max(12, ((round(arc.radius + 5.0 * t) + 3) // 4) * 4)
+            ang_q = int(round(math.degrees(arc.angle) / 15.0) * 15)
+            alpha_q = max(16, min(240, ((alpha + 15) // 32) * 32))
+            spr = _pixel_shield_arc_surface(rad_q, ang_q, _hex(arc.color), alpha_q)
+            surface.blit(spr, spr.get_rect(center=(round(arc.x), round(arc.y))))
 
-        # 6. 弹片 / 跳弹火花 / 重力飞石碎块 / DaFluffyPotato 风格锥形钻石火花
         for sp in self.sparks:
             if sp.age < 0.0:
                 continue
@@ -3169,12 +4253,12 @@ class CombatVFX:
             if sp.shape == "taper":
                 spd = math.hypot(sp.vx, sp.vy)
                 if spd < 1.0:
-                    pg.draw.circle(surface, rgb, (ix, iy), max(1, round(sz * 0.5)))
+                    surface.fill(rgb, (ix - 1, iy - 1, 2, 2))
                     continue
                 ux, uy = sp.vx / spd, sp.vy / spd
                 px, py = -uy, ux
                 head_len = max(3.5, sz * 2.2)
-                tail_len = max(5.0, sz * 3.6)
+                tail_len = max(5.0, sz * 3.5)
                 wing = max(1.2, sz * 0.65)
                 pts = [
                     (round(sp.x + ux * head_len), round(sp.y + uy * head_len)),
@@ -3185,14 +4269,11 @@ class CombatVFX:
                 pg.draw.polygon(surface, rgb, pts)
             elif sp.shape == "chunk":
                 r_i = max(2, round(sz))
-                pts = [
-                    (ix - r_i, iy - max(1, r_i // 2)),
-                    (ix + max(1, r_i // 2), iy - r_i),
-                    (ix + r_i, iy + max(1, r_i // 3)),
-                    (ix - max(1, r_i // 3), iy + r_i),
-                ]
-                pg.draw.polygon(surface, rgb, pts)
-                pg.draw.polygon(surface, (255, 240, 200), pts, 1)
+                surface.fill(_OUTLINE_RGB, (ix - r_i, iy - r_i, r_i * 2, r_i * 2))
+                surface.fill(
+                    rgb, (ix - r_i + 1, iy - r_i + 1, max(2, r_i * 2 - 2), max(2, r_i * 2 - 2))
+                )
+                surface.fill((255, 232, 180), (ix - r_i + 1, iy - r_i + 1, 1, 1))
             elif sp.shape == "line":
                 tx = round(sp.x - sp.vx * 0.032)
                 ty = round(sp.y - sp.vy * 0.032)
@@ -3202,81 +4283,114 @@ class CombatVFX:
                 pts = [(ix, iy - r_i), (ix + r_i, iy), (ix, iy + r_i), (ix - r_i, iy)]
                 pg.draw.polygon(surface, rgb, pts)
             else:
-                pg.draw.circle(surface, rgb, (ix, iy), max(1, round(sz)))
+                r_i = max(2, round(sz))
+                surface.fill(rgb, (ix - r_i // 2, iy - r_i // 2, r_i, r_i))
 
-        # 7. 智能体头顶 Kenney CC0 战术气泡（? / ... / ! / 💡 / 🌀）
+        bounds = self.label_bounds(surface)
+        taken = list(occupied)
+
+        # 7. 智能体头顶锻铁黄铜底牌战术气泡（无明亮白底 SaaS 气泡）
         for em in self.emotes:
             t = clamp01(em.age / max(1e-6, em.duration))
             pop_in = (
-                1.0 + 0.25 * math.sin(min(1.0, em.age / 0.12) * math.pi) if em.age < 0.12 else 1.0
+                1.0 + 0.22 * math.sin(min(1.0, em.age / 0.12) * math.pi) if em.age < 0.12 else 1.0
             )
             fade = 1.0 if t < 0.72 else max(0.0, 1.0 - (t - 0.72) / 0.28)
             if fade <= 0.05:
                 continue
             name_idx = int(em.age * em.fps) % len(em.emote_names)
-            base_sz = max(18, round(24 * em.scale * pop_in))
+            em_name = em.emote_names[name_idx]
+            base_sz = max(18, round(22 * em.scale * pop_in))
             cache_sz = max(16, ((base_sz + 3) // 4) * 4)
-            spr = _tinted_sprite("emotes", em.emote_names[name_idx], cache_sz, None)
+            accent = (
+                ARCANE_VIOLET
+                if "swirl" in em_name
+                else (
+                    IRON_CRIMSON
+                    if ("Angry" in em_name or "exclamations" in em_name)
+                    else (
+                        ELECTRIC_BLUE
+                        if ("question" in em_name or "dots" in em_name or "idea" in em_name)
+                        else FORGE_GOLD
+                    )
+                )
+            )
+            spr = _forged_emote_sprite(em_name, cache_sz, accent)
             if spr is None:
                 continue
+            plaque = _emote_plaque_surface(cache_sz, accent)
             bob = math.sin(em.age * math.tau * 2.0) * em.bob_amp
-            draw_spr = spr if fade >= 0.98 else spr.copy()
-            if fade < 0.98:
-                draw_spr.set_alpha(int(255 * fade))
             ex = round(em.x)
             ey = round(em.y - 6.0 * ease_out_cubic(min(1.0, em.age / 0.18)) + bob)
-            surface.blit(draw_spr, draw_spr.get_rect(midbottom=(ex, ey)))
+            pr = self.place_label(plaque.get_rect(midbottom=(ex, ey)), bounds, taken)
+            if not pr:
+                continue
+            if fade < 0.96:
+                a_i = int(255 * fade)
+                plaque.set_alpha(a_i)
+                spr.set_alpha(a_i)
+            surface.blit(plaque, pr)
+            surface.blit(spr, spr.get_rect(center=(pr.centerx, pr.top + (pr.height - 4) // 2)))
+            if fade < 0.96:
+                plaque.set_alpha(255)
+                spr.set_alpha(255)
 
-        # 8. 醒目战场警示浮字与带深色底衬的战术微喊话（如 -3 核心 / 双杀! / 影破×2! / 绕火!）
-        from .art import label, txt
-
+        # 8. 高对比 1px #15121d 描边战场浮字与锻铁微喊话铭牌
         for pop in self.popups:
             t = clamp01(pop.age / max(1e-6, pop.duration))
             ry = round(pop.y - pop.rise * ease_out_cubic(t))
             rx = round(pop.x)
+            fade = 1.0 if t < 0.72 else max(0.0, 1.0 - (t - 0.72) / 0.28)
+            if fade <= 0.05:
+                continue
+            col_hex = _hex(pop.color)
             if pop.is_bark:
-                fade = 1.0 if t < 0.72 else max(0.0, 1.0 - (t - 0.72) / 0.28)
-                if fade <= 0.05:
+                img = _outlined_label(pop.text, pop.size, col_hex)
+                pw, ph = img.get_width() + 10, img.get_height() + 2
+                alpha_q = max(32, min(240, ((int(228 * fade) + 15) // 32) * 32))
+                plaque = _bark_plaque_surface(pw, ph, col_hex, alpha_q)
+                pr = self.place_label(plaque.get_rect(center=(rx, ry)), bounds, taken)
+                if not pr:
                     continue
-                img = label(pop.text, pop.size, pop.color, True)
-                pw, ph = img.get_width() + 12, img.get_height() + 4
-                pill = pg.Surface((pw, ph), pg.SRCALPHA)
-                pg.draw.rect(
-                    pill,
-                    (10, 18, 28, int(198 * fade)),
-                    (0, 0, pw, ph),
-                    border_radius=max(4, ph // 2),
-                )
-                pg.draw.rect(
-                    pill,
-                    (*_rgb(pop.color), int(165 * fade)),
-                    (0, 0, pw, ph),
-                    1,
-                    border_radius=max(4, ph // 2),
-                )
-                draw_img = img if fade >= 0.98 else img.copy()
-                if fade < 0.98:
-                    draw_img.set_alpha(int(255 * fade))
-                pill.blit(draw_img, (6, 2))
-                surface.blit(pill, pill.get_rect(center=(rx, ry)))
+                surface.blit(plaque, pr)
+                if fade < 0.96:
+                    img.set_alpha(int(255 * fade))
+                surface.blit(img, img.get_rect(center=pr.center))
+                if fade < 0.96:
+                    img.set_alpha(255)
             else:
-                txt(surface, pop.text, rx + 1, ry + 1, pop.size, "#090f17", True, "center")
-                txt(surface, pop.text, rx, ry, pop.size, pop.color, True, "center")
+                img = _outlined_label(pop.text, pop.size, col_hex)
+                if fade < 0.96:
+                    img.set_alpha(int(255 * fade))
+                target = self.place_label(img.get_rect(center=(rx, ry)), bounds, taken)
+                if target:
+                    surface.blit(img, target)
+                if fade < 0.96:
+                    img.set_alpha(255)
 
     def draw_screen_overlay(self, surface: pg.Surface) -> None:
-        """炉心受损时在画布四边绘制短促猩红警报暗角闪烁，不遮挡战场中央。"""
+        """炉心受损时在画布四边绘制缓存柔和暗角闪烁（无生硬多层厚框线、零每帧分配）。"""
         if self._vignette_t <= 0.0 or self._vignette_peak <= 1.0:
             return
         t = clamp01(self._vignette_t / max(1e-6, self._vignette_dur))
-        alpha = int(self._vignette_peak * (t * t))
+        alpha = int(min(180.0, self._vignette_peak * (t * t)))
         if alpha <= 4:
             return
-        rgb = _rgb(RED)
-        overlay = pg.Surface((W, H), pg.SRCALPHA)
-        for step_i, thick in enumerate((26, 16, 9, 4)):
-            a = max(2, alpha // (4 - step_i))
-            pg.draw.rect(overlay, (*rgb, a), (0, 0, W, H), thick)
-        surface.blit(overlay, (0, 0))
+        sw, sh = surface.get_size()
+        vig = _vignette_surface(sw, sh, RED)
+        vig.set_alpha(alpha)
+        surface.blit(vig, (0, 0))
+        vig.set_alpha(255)
 
 
-__all__ = ["CombatVFX", "clear_vfx_cache", "compute_detour_steps", "tactical_tier"]
+__all__ = [
+    "AmbientEmbers",
+    "BattleScarLayer",
+    "CombatVFX",
+    "clear_vfx_cache",
+    "compute_detour_steps",
+    "draw_modifier_atmosphere",
+    "draw_wave_atmosphere",
+    "forge_vfx_frames",
+    "tactical_tier",
+]

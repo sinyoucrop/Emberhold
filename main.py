@@ -16,7 +16,9 @@ from emberhold.archive import Archive, DesktopGame
 from emberhold.art import BG, H, W, emblem
 from emberhold.config import ALL_MAP_SPECS, CLASSIC_SPEC, DEFAULT_DIFFICULTY, DIFFICULTIES
 from emberhold.reports import load as load_report
+from emberhold.score import Score
 from emberhold.settings import UserSettings, load_settings, userdata_folder
+from emberhold.stage import local_point, present, tool_pointer
 
 
 def _non_negative_int(value: str) -> int:
@@ -128,6 +130,27 @@ def build_desktop_game(
     )
 
 
+def soundtrack(desktop, view):
+    """音乐跟随正在观看的拍和波次，避免提前揭示结局。"""
+    if view is desktop.title_screen or getattr(desktop, "_title_backdrop", None) is not None:
+        return "title"
+    if getattr(view, "pending", False):
+        return "plan"
+    if isinstance(view, (DesktopGame, Archive)) and view.mode in ("play", "report"):
+        if view.mode == "report":
+            if view.battle.hp <= view.battle.result.damage:
+                return "loss"
+            if view.index + 1 == len(view.spec.budget):
+                return "win"
+        elif not view.paused and not view.modal:
+            if view._live_hp() <= 5:
+                return "danger"
+            if view.index + 1 == len(view.spec.budget):
+                return "final"
+            return "battle"
+    return "prep"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """创建窗口并驱动事件循环。每秒最多绘制 60 帧，战斗逻辑与帧率无关。"""
     args = parse_args(argv)
@@ -162,6 +185,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     size = (int(W * ratio), int(H * ratio))
     screen = pg.display.set_mode(size, pg.RESIZABLE)
     full = False
+    score = None
+    try:
+        pointer = pg.Surface((24, 28), pg.SRCALPHA)
+        pg.draw.polygon(
+            pointer, "#191929", [(0, 0), (22, 16), (13, 16), (18, 25), (12, 28), (7, 18), (0, 24)]
+        )
+        pg.draw.polygon(
+            pointer, "#ffd17a", [(2, 4), (17, 14), (10, 14), (15, 24), (13, 25), (8, 15), (2, 20)]
+        )
+        pg.draw.polygon(pointer, "#fff5d6", [(2, 4), (10, 11), (4, 10), (2, 17)])
+        arrow = pg.cursors.Cursor((0, 0), pointer)
+        pg.mouse.set_cursor(arrow)
+        active_cursor = arrow
+    except pg.error:
+        arrow = None  # 无窗口渲染或系统不支持彩色指针时沿用默认指针。
     clock = pg.time.Clock()
     game = desktop.active
     game.draw()
@@ -175,12 +213,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         def point(pos):
             """把窗口像素逆变换为固定画布坐标，与按钮热区使用同一坐标系。"""
-            return ((pos[0] - ox) * W // ww, (pos[1] - oy) * H // hh)
+            return local_point(game, ((pos[0] - ox) * W // ww, (pos[1] - oy) * H // hh))
 
         game.mouse = point(pg.mouse.get_pos())
         for e in pg.event.get():
             if e.type == pg.QUIT:
                 desktop.autosave_if_active()
+                if score is not None:
+                    score.close()
                 pg.quit()
                 return 0
             if e.type == pg.KEYDOWN:
@@ -207,6 +247,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         game.key(e.key)
                 if desktop.quit_requested:
                     desktop.autosave_if_active()
+                    if score is not None:
+                        score.close()
                     pg.quit()
                     return 0
                 next_game = desktop.active
@@ -235,6 +277,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 game.click(e.button)
                 if desktop.quit_requested:
                     desktop.autosave_if_active()
+                    if score is not None:
+                        score.close()
                     pg.quit()
                     return 0
                 next_game = desktop.active
@@ -250,15 +294,50 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if callable(up_fn):
                     up_fn(e.button)
         game.update(dt)
-        frame = game.draw()
+        bank = getattr(game, "audio", None) or desktop.audio
+        volume = 0 if bank.muted else bank.volume * getattr(game, "deck", desktop.deck).music
+        if score is None and volume > 0:
+            score = Score()
+        if score is not None:
+            score.update(soundtrack(desktop, game), volume, dt)
+        frame = present(game, game.draw())
+        if arrow is not None:
+            try:
+                cursor = arrow
+                if (
+                    isinstance(game, DesktopGame)
+                    and game.prep
+                    and not game.advisor
+                    and not game.modal
+                    and not game.deck.focus
+                    and game.tool is not None
+                    and game.cell in game.terrain.ground
+                ):
+                    cursor = tool_pointer(game.tool == 4)
+                if cursor is not active_cursor:
+                    pg.mouse.set_cursor(cursor)
+                    active_cursor = cursor
+            except pg.error:
+                arrow = None
         screen.fill(BG)
-        screen.blit(
-            frame if (ww, hh) == (W, H) else pg.transform.smoothscale(frame, (ww, hh)), (ox, oy)
-        )
+        if (ww, hh) == (W, H):
+            scaled = frame
+        elif ww >= W and hh >= H and ww % W == 0 and hh % H == 0:
+            scaled = pg.transform.scale(frame, (ww, hh))
+        else:
+            scaled = pg.transform.smoothscale(frame, (ww, hh))
+        screen.blit(scaled, (ox, oy))
         pg.display.flip()
         # 先让玩家看到正在推演的提示，再执行同步搜索。重置时钟可避免动画跳帧。
         if getattr(game, "pending", False):
             game.launch()
+            if (
+                isinstance(game, DesktopGame)
+                and game.mode == "play"
+                and not game.deck.reduced
+                and game.speed == 1
+            ):
+                game.deck.brief = 0.92
             game.draw()
             clock.tick()
 

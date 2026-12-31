@@ -97,7 +97,7 @@ class Tests(unittest.TestCase):
             for spec in specs:
                 g = Game(classic=True)
                 g.draw()
-                g.mouse = center((4, 6))
+                g.mouse = center((4, 6), g.metrics)
                 g.click(1)
                 self.assertEqual(g.cash, START - TOWERS[1].cost)
                 g.key(pg.K_5)

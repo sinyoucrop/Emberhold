@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     import pygame as pg
 
 SANDBOX_RICH_CASH = 999
-AI_ACCENT_COLORS = ("#ff855c", "#74caff", "#59e2c4")  # basic / standard / tactical
+AI_ACCENT_COLORS = ("#e86452", "#6ed6ff", "#ffb347")  # basic / standard / tactical
 _SANDBOX_SPEED_CYCLE: dict[float, float] = {0.5: 1.0, 1.0: 2.0, 2.0: 4.0, 4.0: 0.5}
 
 
@@ -112,7 +112,7 @@ def compare_ai_modes(
 
 
 class SandboxView:
-    """独立 1200×808 极简交互式攻防沙盒，支持自由布防、三档 AI 对决与逐拍回放。"""
+    """独立极简交互式攻防沙盒（动态适配 W×H），支持自由布防、三档 AI 对决与逐拍回放。"""
 
     def __init__(
         self,
@@ -172,6 +172,9 @@ class SandboxView:
         self._wave_smart_tags: tuple[str, ...] = ()
         self._weak_gate_name: str | None = None
         self._anim_phase: float = 0.0
+        self.sync = False
+        self.sync_time = 0.0
+        self.sync_paused = False
         self._dust_timer: float = 0.0
         self.vfx = CombatVFX()
         self.message: str = ""
@@ -403,6 +406,11 @@ class SandboxView:
 
     def action(self, key: str) -> None:
         """统一处理沙盒按钮动作。"""
+        if key == "sync" and self.entries and not self.playing:
+            self.sync = True
+            self.sync_time = 0.0
+            self.sync_paused = False
+            return
         if key == "close":
             if self.on_close is not None:
                 self.on_close()
@@ -556,6 +564,9 @@ class SandboxView:
 
     def click(self, button: int) -> None:
         """处理按钮点击、时间轴跳转、右键取消/快捷移除与棋盘建造。"""
+        if self.sync:
+            self.sync = False
+            return
         if button == 3:
             if self.playing:
                 self.action("stop")
@@ -592,6 +603,24 @@ class SandboxView:
         """快捷键：空格对决/暂停、回车回放、1-5 切工具、Z 撤销、H 态势、S 倍速、M 静音、Esc 退出。"""
         import pygame as pg
 
+        if self.sync:
+            if k in (pg.K_v, pg.K_ESCAPE):
+                self.sync = False
+            elif k == pg.K_SPACE:
+                self.sync_paused = not self.sync_paused
+            elif k in (pg.K_LEFT, pg.K_RIGHT):
+                self.sync_paused = True
+                self.sync_time = max(
+                    0,
+                    min(
+                        max(len(e.result.frames) for e in self.entries) - 1,
+                        int(self.sync_time) + (1 if k == pg.K_RIGHT else -1),
+                    ),
+                )
+            return
+        if k == pg.K_v and self.entries:
+            self.action("sync")
+            return
         if k == pg.K_ESCAPE:
             if self.playing:
                 self.action("stop")
@@ -635,6 +664,12 @@ class SandboxView:
         """推进沙盒回放帧与战场打击特效，播放完毕后自动停留在末帧并暂停。"""
         step_dt = max(0.0, float(dt))
         self._anim_phase += step_dt
+        if self.sync and self.entries:
+            if not self.sync_paused:
+                self.sync_time = (self.sync_time + step_dt * self.speed / 0.385) % (
+                    max(len(e.result.frames) for e in self.entries) + 3
+                )
+            return
         if not self.playing or self.paused:
             return
         self.vfx.update(step_dt)
@@ -718,7 +753,7 @@ class SandboxView:
         wing_len = max(4, round(6 * m.scale))
         for path in sorted({item[1] for item in entry.decision.team}):
             points = [center(p, m) for p in path]
-            pg.draw.lines(s, "#11222b", False, points, max(5, round(7 * m.scale)))
+            pg.draw.lines(s, "#15121d", False, points, max(5, round(7 * m.scale)))
             pg.draw.lines(s, color, False, points, max(2, round(3 * m.scale)))
             for j, ((x, y), (z, t)) in enumerate(zip(points, points[1:])):
                 if j % 2:
@@ -903,7 +938,7 @@ class SandboxView:
                 ratio = min(1.0, max(0.0, sp.hp / mod.unit_health(sp.kind)))
                 by = ry - round(sp.hop) - sp.bar_y_off
                 bar_h = 4 if sp.kind == 1 else 3
-                rect(s, "#0a121b", (rx - sp.bar_w // 2, by, sp.bar_w, bar_h), 1)
+                rect(s, "#12151d", (rx - sp.bar_w // 2, by, sp.bar_w, bar_h), 1)
                 rect(
                     s,
                     ENEMY[sp.kind],
@@ -917,7 +952,7 @@ class SandboxView:
             ov_w = label(ov_txt, ov_sz, INK, True).get_width() + 10
             ov_h = max(15, round(17 * scale))
             ov_r = pg.Rect(ov.x - ov_w // 2, ov.y - ov_h // 2, ov_w, ov_h)
-            rect(s, "#0e1724", ov_r, 6)
+            rect(s, "#1b202b", ov_r, 6)
             rect(s, ENEMY[ov.kind], ov_r, 6, 1)
             txt(s, ov_txt, *ov_r.center, ov_sz, INK, True, "center")
 
@@ -959,9 +994,9 @@ class SandboxView:
                 pill_w = min(610, tw + 30)
                 pill_x = m.x + (m.cell * self.spec.size - pill_w) // 2
             pill_h = 26
-            pill_y = max(112, m.y + 6)
+            pill_y = max(92, m.y + 6)
             pill = pg.Surface((pill_w, pill_h), pg.SRCALPHA)
-            pg.draw.rect(pill, (12, 22, 34, 212), (0, 0, pill_w, pill_h), border_radius=13)
+            pg.draw.rect(pill, (20, 24, 34, 218), (0, 0, pill_w, pill_h), border_radius=13)
             pg.draw.rect(
                 pill,
                 (*pg.Color(CYAN)[:3], 215),
@@ -983,13 +1018,13 @@ class SandboxView:
             )
 
     def draw(self) -> "pg.Surface":
-        """渲染 1200×808 极简沙盒：图标顶栏、左侧交互棋盘、右侧三档 AI 对决与图标播放栏。"""
+        """渲染锻铁黄铜风格的极简沙盒：图标顶栏、左侧交互棋盘、右侧三档 AI 对决与图标播放栏。"""
         import pygame as pg
 
         from .art import (
+            BG,
             COLORS,
             CYAN,
-            EDGE,
             GOLD,
             INK,
             MUTED,
@@ -997,6 +1032,7 @@ class SandboxView:
             RED,
             TEAL,
             VIOLET,
+            H,
             W,
             center,
             core,
@@ -1091,15 +1127,17 @@ class SandboxView:
             if hov and tip:
                 hover_tip = (tip, self.mouse, tip_color)
 
-        # 顶栏：精简标题 + 紧凑图标胶囊
-        rect(s, "#111c28", (0, 0, W, 72))
-        ln(s, EDGE, (0, 71), (W, 71))
-        emblem(s, 46, 36, 25)
-        txt(s, "攻防沙盒", 84, 36, 23, INK, True)
+        # 顶栏（64px）：精简标题 + 紧凑图标胶囊
+        topbar_h = 64
+        btn_y = 12
+        rect(s, "#191e28", (0, 0, W, topbar_h))
+        ln(s, "#464f62", (0, topbar_h - 1), (W, topbar_h - 1))
+        emblem(s, 38, topbar_h // 2, 23)
+        txt(s, "攻防沙盒", 72, topbar_h // 2, 22, INK, True)
 
         _pill(
-            262,
-            16,
+            184,
+            btn_y,
             104,
             40,
             self.spec.name[:2],
@@ -1115,9 +1153,9 @@ class SandboxView:
             "extreme": "danger",
         }
         _pill(
-            374,
-            16,
-            96,
+            296,
+            btn_y,
+            98,
             40,
             DIFFICULTY_SHORT_LABELS[self.difficulty],
             "toggle_diff",
@@ -1126,9 +1164,9 @@ class SandboxView:
             tip=f"切换攻势预算难度（当前：{DIFFICULTY_LABELS[self.difficulty]}）",
         )
         _pill(
-            478,
-            16,
-            112,
+            402,
+            btn_y,
+            116,
             40,
             "经典" if self.classic_terrain else f"#{self.seed}",
             "toggle_terrain",
@@ -1137,9 +1175,9 @@ class SandboxView:
             tip="切换经典固定地形 / 随机种子地形",
         )
         _pill(
-            598,
-            16,
-            104,
+            526,
+            btn_y,
+            108,
             40,
             f"{self.cash}",
             "toggle_budget",
@@ -1150,7 +1188,7 @@ class SandboxView:
                 if self.rich_budget
                 else f"标准波次预算 {self._base_budget()}（点击切换无限资金）"
             ),
-            tip_color=TEAL,
+            tip_color=GOLD,
         )
         ov_label, ov_style = (
             ("态势", "normal"),
@@ -1158,9 +1196,9 @@ class SandboxView:
             ("热力+路", "gold"),
         )[self.overlay_mode]
         _pill(
-            714,
-            16,
-            106,
+            646,
+            btn_y,
+            112,
             40,
             ov_label,
             "overlay",
@@ -1168,11 +1206,11 @@ class SandboxView:
             style=ov_style,
             font_size=13,
             tip="切换火力热力图与预估路线 [H]",
-            tip_color=TEAL,
+            tip_color=GOLD,
         )
         _ibtn(
-            828,
-            16,
+            770,
+            btn_y,
             44,
             40,
             "undo",
@@ -1182,8 +1220,8 @@ class SandboxView:
             tip_color=GOLD,
         )
         _ibtn(
-            880,
-            16,
+            822,
+            btn_y,
             44,
             40,
             "audio_off" if self.audio.muted else "audio_on",
@@ -1192,18 +1230,18 @@ class SandboxView:
             tip="音效已静音 · 点击开启 [M]" if self.audio.muted else "静音 [M]",
         )
         _ibtn(
-            936,
-            16,
+            874,
+            btn_y,
             44,
             40,
             "blueprint",
             "sample",
             tip="一键载入当前地图示范防线",
-            tip_color=TEAL,
+            tip_color=GOLD,
         )
         _ibtn(
-            990,
-            16,
+            926,
+            btn_y,
             44,
             40,
             "clear",
@@ -1213,9 +1251,9 @@ class SandboxView:
             tip_color=RED,
         )
         _pill(
-            1046,
-            16,
-            130,
+            W - 16 - 140,
+            btn_y,
+            140,
             40,
             "返回",
             "close",
@@ -1223,7 +1261,7 @@ class SandboxView:
             style="main",
             badge="Esc",
             tip="返回主界面 [Esc]",
-            tip_color=TEAL,
+            tip_color=GOLD,
         )
 
         # 左侧地图叠层（热力图/路线 + 三档对比路线）
@@ -1335,14 +1373,15 @@ class SandboxView:
                 max(m.x + tw // 2, min(m.x + m.cell * self.spec.size - tw // 2, tx_c)),
                 max(m.y + 12, ty_c),
             )
-            rect(s, "#121d2a", trect, 6)
+            rect(s, "#1a1f29", trect, 6)
             rect(s, tag_col, trect, 6, 1)
             txt(s, tag_txt, *trect.center, 11, tag_col, True, "center", tw - 8)
 
         if self.playing and entry is not None:
             self._draw_playback(entry)
 
-        # 地图底栏：极简实时状态
+        # 地图底栏：极简实时状态（居中于 16..732，底边 <= 792）
+        legend_y = H - 16
         if self.playing and entry is not None:
             frames = entry.result.frames
             cur_t = min(len(frames), int(self.frame) + 1)
@@ -1350,36 +1389,62 @@ class SandboxView:
             txt(
                 s,
                 f"{entry.label}   ·   第 {cur_t}/{len(frames)} 拍   ·   损血 {cur_dmg}",
-                36,
-                784,
-                15,
+                24,
+                legend_y,
+                14,
                 AI_ACCENT_COLORS[self.selected_idx],
                 True,
+                maxw=340,
+                ellipsis=True,
             )
-            txt(s, "空格 暂停 · ←/→ 步进 · S 倍速 · Esc 停止", 714, 784, 13, MUTED, False, "right")
+            txt(
+                s,
+                "空格 暂停 · ←/→ 步进 · S 倍速 · Esc 停止",
+                724,
+                legend_y,
+                13,
+                MUTED,
+                False,
+                "right",
+                maxw=350,
+                ellipsis=True,
+            )
         elif self.message:
-            txt(s, self.message, 374, 784, 15, GOLD, True, "center", 680)
+            txt(s, self.message, 374, legend_y, 14, GOLD, True, "center", 696, ellipsis=True)
         else:
             eff_budget = mod.effective_budget(self.wave, self.spec.budget)
             txt(
                 s,
                 f"第 {self.wave + 1} 波 · 攻城预算 {eff_budget} · 建筑 {len(self.board)} 座",
                 374,
-                784,
+                legend_y,
                 14,
                 MUTED,
                 True,
                 "center",
-                680,
+                696,
+                ellipsis=True,
             )
 
-        # 右侧控制与三档 AI 对比面板 (744, 86, 432, 620)
-        draw_panel(s, (744, 86, 432, 620), style="panel", accent=CYAN)
+        # 右侧控制与三档 AI 对比面板（动态适配 W×H，对齐锁定 748/516 契约）
+        panel_x = 748
+        panel_w = W - panel_x - 16
+        panel_y = 70
+        cta_h = 60
+        cta_y = H - 30 - cta_h
+        panel_h = cta_y - 10 - panel_y
+        inner_x = panel_x + 18
+        inner_w = panel_w - 36
+        panel_cx = panel_x + panel_w // 2
+
+        draw_panel(s, (panel_x, panel_y, panel_w, panel_h), style="panel", accent="#8c724b")
 
         # 波次 & 词条选择栏（悬停词条看详情）
-        _ibtn(762, 102, 32, 34, "arrow_left", "wave_prev", icon_size=14, tip="上一波次")
-        wave_box = pg.Rect(798, 102, 82, 34)
-        draw_panel(s, wave_box, style="card", radius=8)
+        row_ctl_y = panel_y + 16
+        _ibtn(inner_x, row_ctl_y, 34, 34, "arrow_left", "wave_prev", icon_size=14, tip="上一波次")
+        wave_box = pg.Rect(inner_x + 38, row_ctl_y, 94, 34)
+        rect(s, "#161a24", wave_box, 7)
+        rect(s, "#464f62", wave_box, 7, 1)
         txt(
             s,
             f"W{self.wave + 1} / {len(self.spec.budget)}",
@@ -1389,17 +1454,23 @@ class SandboxView:
             True,
             "center",
         )
-        _ibtn(884, 102, 32, 34, "arrow_right", "wave_next", icon_size=14, tip="下一波次")
-
-        _ibtn(932, 102, 32, 34, "arrow_left", "mod_prev", icon_size=14, tip="切换上一词条")
-        mod_box = pg.Rect(968, 102, 154, 34)
-        draw_panel(
-            s,
-            mod_box,
-            style="card",
-            border_color=GOLD if not mod.is_none else EDGE,
-            radius=8,
+        _ibtn(
+            inner_x + 136,
+            row_ctl_y,
+            34,
+            34,
+            "arrow_right",
+            "wave_next",
+            icon_size=14,
+            tip="下一波次",
         )
+
+        mod_x0 = inner_x + 188
+        mod_w = inner_x + inner_w - mod_x0 - 76
+        _ibtn(mod_x0, row_ctl_y, 34, 34, "arrow_left", "mod_prev", icon_size=14, tip="切换上一词条")
+        mod_box = pg.Rect(mod_x0 + 38, row_ctl_y, mod_w, 34)
+        rect(s, "#161a24", mod_box, 7)
+        rect(s, GOLD if not mod.is_none else "#464f62", mod_box, 7, 1)
         txt(
             s,
             mod.name,
@@ -1408,19 +1479,32 @@ class SandboxView:
             GOLD if not mod.is_none else INK,
             True,
             "center",
-            142,
+            mod_w - 14,
+            ellipsis=True,
         )
         if mod_box.collidepoint(self.mouse):
             hover_tip = (f"{mod.name}：{mod.summary_for(self.spec)}", self.mouse, GOLD)
-        _ibtn(1126, 102, 32, 34, "arrow_right", "mod_next", icon_size=14, tip="切换下一词条")
+        _ibtn(
+            mod_box.right + 4,
+            row_ctl_y,
+            34,
+            34,
+            "arrow_right",
+            "mod_next",
+            icon_size=14,
+            tip="切换下一词条",
+        )
 
-        ln(s, EDGE, (762, 148), (1158, 148))
+        ln(s, "#464f62", (inner_x, row_ctl_y + 46), (inner_x + inner_w, row_ctl_y + 46))
 
-        # PvZ 风格紧凑防塔种子条 (4 塔 + 1 移除)，不可负担/上限灰暗提示
+        # 紧凑防塔种子条 (4 塔 + 1 移除)，不可负担/上限灰暗提示
         barricades_used = sum(1 for kind in self.board.values() if kind == 3)
+        tgap = 8
+        tw = (inner_w - 4 * tgap) // 5
+        ty_strip = row_ctl_y + 56
         for idx in range(5):
-            tx = 762 + idx * 80
-            tbox = pg.Rect(tx, 158, 76, 54)
+            tx = inner_x + idx * (tw + tgap)
+            tbox = pg.Rect(tx, ty_strip, tw, 56)
             self.buttons.append((tbox, f"tool:{idx}"))
             active = self.tool == idx
             hov = tbox.collidepoint(self.mouse)
@@ -1442,14 +1526,23 @@ class SandboxView:
                 selected=active,
             )
             if idx < 4:
-                tower(s, tx + 38, 177, idx, 14)
+                tower(s, tx + tw // 2, ty_strip + 20, idx, 14)
                 if not affordable:
                     veil = pg.Surface((tbox.width - 4, tbox.height - 4), pg.SRCALPHA)
-                    rect(veil, (8, 14, 22, 135), (0, 0, tbox.width - 4, tbox.height - 4), 7)
+                    rect(veil, (16, 20, 28, 145), (0, 0, tbox.width - 4, tbox.height - 4), 7)
                     s.blit(veil, (tbox.x + 2, tbox.y + 2))
-                cost_col = RED if not affordable else (TEAL if active else GOLD)
-                txt(s, f"{TOWERS[idx].cost}", tx + 38, 200, 12, cost_col, True, "center")
-                txt(s, f"{idx + 1}", tx + 11, 169, 10, MUTED, True, "center")
+                cost_col = RED if not affordable else (GOLD if active else INK)
+                txt(
+                    s,
+                    f"{TOWERS[idx].cost}",
+                    tx + tw // 2,
+                    ty_strip + 43,
+                    12,
+                    cost_col,
+                    True,
+                    "center",
+                )
+                txt(s, f"{idx + 1}", tx + 10, ty_strip + 11, 10, MUTED, True, "center")
                 if hov:
                     tcfg = TOWERS[idx]
                     info = (
@@ -1461,25 +1554,68 @@ class SandboxView:
                         info += "（金币不足或达上限）"
                     hover_tip = (info, self.mouse, COLORS[idx] if affordable else RED)
             else:
-                draw_icon(s, "shovel", tx + 38, 177, 18, RED if active else INK)
-                txt(s, "移除", tx + 38, 200, 11, INK, True, "center")
-                txt(s, "5", tx + 11, 169, 10, MUTED, True, "center")
+                draw_icon(s, "shovel", tx + tw // 2, ty_strip + 20, 18, RED if active else INK)
+                txt(s, "移除", tx + tw // 2, ty_strip + 43, 11, INK, True, "center")
+                txt(s, "5", tx + 10, ty_strip + 11, 10, MUTED, True, "center")
                 if hov:
                     hover_tip = ("移除棋盘上的建筑 [5]（右键也可取消/移除）", self.mouse, RED)
 
-        ln(s, EDGE, (762, 224), (1158, 224))
+        ln(s, "#464f62", (inner_x, ty_strip + 68), (inner_x + inner_w, ty_strip + 68))
 
         # 三档 AI 对决区
+        ai_y0 = ty_strip + 80
         if self.entries is None:
-            empty_box = pg.Rect(762, 240, 396, 446)
+            empty_box = pg.Rect(inner_x, ai_y0 + 2, inner_w, panel_y + panel_h - ai_y0 - 18)
             draw_panel(s, empty_box, style="card", radius=12)
-            draw_icon(s, "sword", 960, 404, 46, GOLD)
-            txt(s, "摆好防线，开启三档 AI 同盘对决", 960, 464, 16, INK, True, "center")
+            # 相同防线下的三种进攻计划。未推演时只画实际布防，不伪造路径。
+            from .atlas import draw_map_emblem
+
+            draw_map_emblem(
+                s,
+                (panel_cx - 56, empty_box.centery - 146, 112, 112),
+                self.spec.key,
+                rocks=self.terrain.rocks,
+                towers=self.board.items(),
+            )
+            for i, mode in enumerate(AI_MODES):
+                tx = panel_cx + (i - 1) * 134
+                txt(
+                    s,
+                    AI_MODE_LABELS[mode],
+                    tx,
+                    empty_box.centery + 135,
+                    14,
+                    AI_ACCENT_COLORS[i],
+                    True,
+                    "center",
+                )
+                txt(
+                    s,
+                    ("最短路", "避火与穿障", "分兵与集结")[i],
+                    tx,
+                    empty_box.centery + 159,
+                    12,
+                    MUTED,
+                    False,
+                    "center",
+                )
+            txt(
+                s,
+                "摆好防线，开启三档 AI 同盘对决",
+                panel_cx,
+                empty_box.centery - 2,
+                16,
+                INK,
+                True,
+                "center",
+                inner_w - 32,
+                ellipsis=True,
+            )
             _pill(
-                870,
-                504,
-                180,
-                42,
+                panel_cx - 98,
+                empty_box.centery + 40,
+                196,
+                44,
                 "载入示范防线",
                 "sample",
                 icon="blueprint",
@@ -1487,24 +1623,45 @@ class SandboxView:
                 font_size=14,
             )
         else:
+            card_h = 114
+            card_gap = 10
             for idx, item in enumerate(self.entries):
-                cy = 236 + idx * 124
-                area = pg.Rect(762, cy, 396, 114)
+                cy = ai_y0 + idx * (card_h + card_gap)
+                area = pg.Rect(inner_x, cy, inner_w, card_h)
                 self.buttons.append((area, f"ai:{idx}"))
                 active = idx == self.selected_idx
                 hover = area.collidepoint(self.mouse)
                 accent = AI_ACCENT_COLORS[idx]
-                fill = "#1c333d" if active else "#223546" if hover else "#182635"
+                fill = "#322c23" if active else "#2a3140" if hover else "#222836"
                 rect(s, fill, area, 11)
-                rect(s, accent if active else EDGE, area, 11, 2 if active else 1)
+                rect(
+                    s,
+                    accent if active else ("#5a657d" if hover else "#464f62"),
+                    area,
+                    11,
+                    2 if active else 1,
+                )
 
+                from .atlas import draw_map_emblem
+
+                # 同一比例保留三条计划，切换主地图时仍能同时观察差异。
+                draw_map_emblem(
+                    s,
+                    (inner_x + 12, cy + 13, 88, 88),
+                    self.spec.key,
+                    rocks=self.terrain.rocks,
+                    towers=self.board.items(),
+                    team=item.decision.team,
+                    accent=accent,
+                )
                 # 第一行：档位名 + 损血胶囊 + 突破胶囊
-                rect(s, accent, (772, cy + 14, 4, 22), 2)
-                txt(s, item.label, 784, cy + 25, 16, accent if active else INK, True)
+                txt(s, item.label, inner_x + 114, cy + 25, 16, accent if active else INK, True)
+
+                leak_pill = pg.Rect(inner_x + inner_w - 88, cy + 12, 76, 26)
+                dmg_pill = pg.Rect(leak_pill.x - 94, cy + 12, 86, 26)
 
                 dmg_col = RED if item.result.damage > 0 else TEAL
-                dmg_pill = pg.Rect(982, cy + 12, 82, 26)
-                rect(s, "#121f2b", dmg_pill, 7)
+                rect(s, "#161a24", dmg_pill, 7)
                 rect(s, dmg_col, dmg_pill, 7, 1)
                 draw_icon(s, "heart", dmg_pill.x + 15, dmg_pill.centery, 13, dmg_col)
                 txt(
@@ -1518,9 +1675,8 @@ class SandboxView:
                 )
 
                 leak_col = ORANGE if item.result.leaks else MUTED
-                leak_pill = pg.Rect(1072, cy + 12, 74, 26)
-                rect(s, "#121f2b", leak_pill, 7)
-                rect(s, leak_col if item.result.leaks else EDGE, leak_pill, 7, 1)
+                rect(s, "#161a24", leak_pill, 7)
+                rect(s, leak_col if item.result.leaks else "#464f62", leak_pill, 7, 1)
                 draw_icon(s, "flag", leak_pill.x + 15, leak_pill.centery, 13, leak_col)
                 txt(
                     s,
@@ -1535,27 +1691,49 @@ class SandboxView:
                 # 第二行：入口 + 编队
                 gate_str = gates(item.decision.team, self.spec)
                 form_str = describe(item.decision.team)
-                txt(s, f"{gate_str}  ·  {form_str}", 776, cy + 58, 14, INK, False, maxw=370)
+                txt(
+                    s,
+                    f"{gate_str}  ·  {form_str}",
+                    inner_x + 114,
+                    cy + 58,
+                    14,
+                    INK,
+                    False,
+                    maxw=inner_w - 128,
+                    ellipsis=True,
+                )
 
                 # 第三行：精简计算指标 + 战术胶囊
                 tags = tactics_tags(item.decision.team, self.spec)
                 meta = f"{item.decision.count}案 · {item.decision.paths}路 · {item.decision.ms}ms"
-                txt(s, meta, 776, cy + 90, 12, MUTED, False, maxw=200)
+                txt(
+                    s,
+                    meta,
+                    inner_x + 114,
+                    cy + 90,
+                    12,
+                    MUTED,
+                    False,
+                    maxw=inner_w - 310,
+                    ellipsis=True,
+                )
                 if tags:
                     tag_str = " / ".join(tags)
-                    tag_box = pg.Rect(982, cy + 78, 164, 24)
-                    rect(s, "#122631", tag_box, 7)
+                    tag_box = pg.Rect(inner_x + inner_w - 188, cy + 78, 176, 24)
+                    rect(s, "#161a24", tag_box, 7)
                     rect(s, accent, tag_box, 7, 1)
-                    txt(s, tag_str, *tag_box.center, 11, accent, True, "center", 154)
+                    txt(s, tag_str, *tag_box.center, 11, accent, True, "center", 164, ellipsis=True)
 
-            # 紧凑图标回放栏 (y=618..696)
-            ln(s, EDGE, (762, 612), (1158, 612))
+            # 紧凑图标回放栏
+            div_y = ai_y0 + 3 * (card_h + card_gap) + 4
+            ln(s, "#464f62", (inner_x, div_y), (inner_x + inner_w, div_y))
+            pb_y = div_y + 14
             if not self.playing:
                 self.timeline_rect = None
                 _pill(
-                    762,
-                    626,
-                    396,
+                    inner_x,
+                    pb_y + 4,
+                    inner_w - 158,
                     50,
                     f"回放 · {self.entries[self.selected_idx].label}",
                     "play",
@@ -1566,23 +1744,41 @@ class SandboxView:
                     font_size=15,
                     tip="逐拍回放所选 AI 的真实攻城过程 [回车]",
                 )
+                _pill(
+                    inner_x + inner_w - 150,
+                    pb_y + 4,
+                    150,
+                    50,
+                    "同步对照",
+                    "sync",
+                    badge="V",
+                    font_size=14,
+                    tip="三档 AI 同拍播放",
+                )
             else:
+                pb_gap = 8
+                w_pause, w_back, w_fwd, w_spd = 84, 82, 82, 114
+                w_stop = inner_w - (w_pause + w_back + w_fwd + w_spd + 4 * pb_gap)
+                bx = inner_x
                 _ibtn(
-                    762,
-                    624,
-                    72,
+                    bx,
+                    pb_y,
+                    w_pause,
                     40,
                     "play" if self.paused else "pause",
                     "pause",
                     style="gold" if self.paused else "normal",
                     tip="继续 / 暂停 [空格]",
                 )
-                _ibtn(842, 624, 68, 40, "prev", "step_back", tip="上一拍 [←]")
-                _ibtn(918, 624, 68, 40, "step", "step_fwd", tip="下一拍 [→]")
+                bx += w_pause + pb_gap
+                _ibtn(bx, pb_y, w_back, 40, "prev", "step_back", tip="上一拍 [←]")
+                bx += w_back + pb_gap
+                _ibtn(bx, pb_y, w_fwd, 40, "step", "step_fwd", tip="下一拍 [→]")
+                bx += w_fwd + pb_gap
                 _pill(
-                    994,
-                    624,
-                    92,
+                    bx,
+                    pb_y,
+                    w_spd,
                     40,
                     self._speed_text(),
                     "speed",
@@ -1591,10 +1787,11 @@ class SandboxView:
                     tip="切换回放倍速 (0.5× / 1× / 2× / 4×) [S]",
                     tip_color=CYAN,
                 )
+                bx += w_spd + pb_gap
                 _ibtn(
-                    1094,
-                    624,
-                    64,
+                    bx,
+                    pb_y,
+                    w_stop,
                     40,
                     "close",
                     "stop",
@@ -1605,25 +1802,26 @@ class SandboxView:
 
                 frames = self.entries[self.selected_idx].result.frames
                 ratio = min(1.0, (int(self.frame) + 1) / len(frames)) if frames else 0.0
-                self.timeline_rect = pg.Rect(762, 668, 396, 26)
-                rect(s, "#101b26", (762, 676, 396, 10), 5)
+                tl_y = pb_y + 48
+                self.timeline_rect = pg.Rect(inner_x, tl_y, inner_w, 26)
+                rect(s, "#10141c", (inner_x, tl_y + 8, inner_w, 10), 5)
                 if ratio > 0:
                     rect(
                         s,
                         AI_ACCENT_COLORS[self.selected_idx],
-                        (762, 676, max(8, round(396 * ratio)), 10),
+                        (inner_x, tl_y + 8, max(8, round(inner_w * ratio)), 10),
                         5,
                     )
                 if self.timeline_rect.collidepoint(self.mouse) and frames:
-                    pt = seek_tick_from_x(self.mouse[0], 762, 396, len(frames))
+                    pt = seek_tick_from_x(self.mouse[0], inner_x, inner_w, len(frames))
                     hover_tip = (f"点击或拖动跳转第 {pt} 拍", self.mouse, CYAN)
 
-        # 底部主按钮
+        # 底部主按钮（与地图面板底边 y=770 齐平）
         _pill(
-            744,
-            718,
-            432,
-            66,
+            panel_x,
+            cta_y,
+            panel_w,
+            cta_h,
             "三档对决",
             "compare",
             icon="play",
@@ -1631,7 +1829,7 @@ class SandboxView:
             badge="空格",
             font_size=18,
             tip="在当前棋盘上同时运行基础/标准/完全体三档 AI [空格]",
-            tip_color=TEAL,
+            tip_color=GOLD,
         )
 
         if self.playing:
@@ -1642,6 +1840,10 @@ class SandboxView:
             dx, dy = self.vfx.shake_offset()
             if dx or dy:
                 shifted = s.copy()
-                s.fill("#0c141e")
+                s.fill(BG)
                 s.blit(shifted, (dx, dy))
+        if self.sync and self.entries:
+            from .parallel_view import draw_parallel
+
+            draw_parallel(self)
         return s

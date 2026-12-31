@@ -565,10 +565,10 @@ class BlueprintPanel:
                 self.delete_selected()
 
     def draw(self, game: "Game") -> None:
-        """绘制地图半透明蓝图幽灵预览与精简触感右侧面板（x=744..1176）。"""
+        """绘制地图半透明蓝图幽灵预览与锻铁黄铜右侧面板（动态适配 W×H）。"""
         import pygame as pg
 
-        from .art import CYAN, EDGE, GOLD, INK, MUTED, RED, TEAL, ln, rect, tower, txt
+        from .art import CYAN, GOLD, INK, MUTED, RED, TEAL, H, W, ln, rect, tower, txt
         from .ui_skin import (
             draw_button,
             draw_icon,
@@ -586,43 +586,70 @@ class BlueprintPanel:
         if pv is not None:
             hover_tip = self._draw_map(game, pv)
 
-        draw_panel(s, (744, 86, 432, 620), style="panel", accent=TEAL)
-        draw_icon(s, "blueprint", 772, 118, 22, TEAL)
-        txt(s, "蓝图", 794, 118, 21, INK, True)
-        map_pill = pg.Rect(850, 105, 86, 26)
-        draw_panel(s, map_pill, style="card", border_color=EDGE, radius=8)
-        txt(s, game.spec.name, *map_pill.center, 12, CYAN, True, "center", 78)
+        panel_x = 748
+        panel_w = W - panel_x - 16
+        panel_y = 70
+        cta_h = 60
+        cta_y = H - 30 - cta_h
+        panel_h = cta_y - 10 - panel_y
+        inner_x = panel_x + 18
+        inner_w = panel_w - 36
+        panel_cx = panel_x + panel_w // 2
 
-        top_close = pg.Rect(1122, 100, 36, 36)
+        draw_panel(s, (panel_x, panel_y, panel_w, panel_h), style="panel", accent="#8c724b")
+        draw_icon(s, "blueprint", inner_x + 10, panel_y + 32, 22, GOLD)
+        txt(s, "蓝图", inner_x + 32, panel_y + 32, 21, INK, True)
+        map_pill = pg.Rect(inner_x + 88, panel_y + 19, 96, 26)
+        rect(s, "#161a24", map_pill, 7)
+        rect(s, "#464f62", map_pill, 7, 1)
+        txt(s, game.spec.name, *map_pill.center, 12, CYAN, True, "center", 86, ellipsis=True)
+
+        top_close = pg.Rect(inner_x + inner_w - 36, panel_y + 14, 36, 36)
         game.buttons.append((top_close, "close"))
         tc_hover = top_close.collidepoint(game.mouse)
         draw_icon_button(s, top_close, "close", hover=tc_hover, icon_size=16)
         if tc_hover:
             hover_tip = ("关闭蓝图 [Esc / L]", game.mouse, GOLD)
 
+        from .atlas import draw_map_emblem
+
         # 蓝图列表（每页 5 条）
         start = self.selected // PAGE_SIZE * PAGE_SIZE
         visible = self.blueprints[start : start + PAGE_SIZE]
         for i, bp in enumerate(visible, start):
-            y = 146 + (i - start) * 44
-            area = pg.Rect(762, y, 396, 38)
+            y = panel_y + 62 + (i - start) * 45
+            area = pg.Rect(inner_x, y, inner_w, 39)
             game.buttons.append((area, f"pick:{i}"))
             active = i == self.selected
             hover = area.collidepoint(game.mouse)
-            fill = "#1d3b40" if active else "#253949" if hover else "#192939"
+            fill = "#322c23" if active else "#2a3140" if hover else "#222836"
             rect(s, fill, area, 9)
-            rect(s, TEAL if active else EDGE, area, 9, 2 if active else 1)
+            rect(
+                s,
+                GOLD if active else ("#5a657d" if hover else "#464f62"),
+                area,
+                9,
+                2 if active else 1,
+            )
             tag_text = "内置" if bp.builtin else "自建"
             tag_color = CYAN if bp.builtin else GOLD
-            rect(s, "#12212e", (772, y + 8, 40, 22), 5)
-            txt(s, tag_text, 792, y + 19, 12, tag_color, True, "center")
-            txt(s, bp.name, 822, y + 19, 15, INK, True, maxw=236)
-            txt(s, f"{len(bp.towers)}座", 1144, y + 19, 13, MUTED, True, "right")
+            rect(s, "#161a24", (inner_x + 10, y + 8, 42, 23), 5)
+            txt(s, tag_text, inner_x + 31, y + 19, 12, tag_color, True, "center")
+            draw_map_emblem(
+                s,
+                (inner_x + 61, y + 3, 33, 33),
+                bp.map_key,
+                rocks=game.terrain.rocks,
+                towers=bp.towers,
+            )
+            txt(s, bp.name, inner_x + 104, y + 19, 15, INK, True, maxw=inner_w - 172, ellipsis=True)
+            txt(s, f"{len(bp.towers)}座", inner_x + inner_w - 12, y + 19, 13, MUTED, True, "right")
 
         # 翻页图标栏
         can_page = len(self.blueprints) > 1
-        prev_rect = pg.Rect(762, 370, 40, 32)
-        next_rect = pg.Rect(1118, 370, 40, 32)
+        page_y = panel_y + 292
+        prev_rect = pg.Rect(inner_x, page_y, 42, 32)
+        next_rect = pg.Rect(inner_x + inner_w - 42, page_y, 42, 32)
         if can_page:
             game.buttons.append((prev_rect, "prev"))
             game.buttons.append((next_rect, "next"))
@@ -637,8 +664,8 @@ class BlueprintPanel:
         txt(
             s,
             f"{self.selected + 1} / {len(self.blueprints)}",
-            960,
-            386,
+            panel_cx,
+            page_y + 16,
             14,
             INK,
             True,
@@ -652,28 +679,34 @@ class BlueprintPanel:
             enabled=can_page,
             icon_size=16,
         )
-        ln(s, EDGE, (762, 412), (1158, 412))
+        ln(s, "#464f62", (inner_x, page_y + 42), (inner_x + inner_w, page_y + 42))
 
         # 图形化配置条 + 4 状态徽章 + 花费芯片
         if pv is not None:
             bp = pv.blueprint
             counts = Counter(kind for _, kind in bp.towers)
-            cx = 776
+            cx = inner_x + 16
+            summary_y = page_y + 66
             for k in range(len(TOWERS)):
                 if counts[k]:
-                    tower(s, cx, 434, k, 13)
-                    txt(s, f"×{counts[k]}", cx + 18, 434, 14, INK, True)
-                    cx += 66
-            # 右侧总费用芯片
-            draw_icon(s, "coin", 1046, 434, 15, GOLD)
+                    tower(s, cx, summary_y, k, 13)
+                    txt(s, f"×{counts[k]}", cx + 18, summary_y, 14, INK, True)
+                    cx += 68
+            # 右侧总费用芯片（固定安全槽位避免与左侧图标重叠）
+            cost_chip = pg.Rect(inner_x + inner_w - 172, summary_y - 13, 172, 26)
+            rect(s, "#161a24", cost_chip, 7)
+            rect(s, "#8c724b" if pv.total_cost else "#464f62", cost_chip, 7, 1)
+            draw_icon(s, "coin", cost_chip.x + 15, summary_y, 15, GOLD)
             txt(
                 s,
                 f"{pv.total_cost}  → 余 {pv.new_cash}",
-                1060,
-                434,
-                14,
+                cost_chip.x + 28,
+                summary_y,
+                13,
                 GOLD if pv.total_cost else MUTED,
                 True,
+                maxw=136,
+                ellipsis=True,
             )
 
             badges = (
@@ -682,12 +715,30 @@ class BlueprintPanel:
                 ("不足", pv.unaffordable_count, GOLD, "规则合法但金币不足"),
                 ("冲突", pv.blocked_count, RED, "岩石/护域/间距/连通冲突"),
             )
+            bgap = 10
+            bw = (inner_w - 3 * bgap) // 4
+            by_badge = page_y + 90
             for idx, (label_text, val, col, btip) in enumerate(badges):
-                bx = 762 + idx * 100
-                bbox = pg.Rect(bx, 458, 94, 52)
-                draw_panel(s, bbox, style="card", border_color=col if val > 0 else EDGE, radius=9)
-                txt(s, label_text, bx + 47, 474, 12, MUTED, True, "center")
-                txt(s, val, bx + 47, 496, 18, col if val > 0 else MUTED, True, "center")
+                bx = inner_x + idx * (bw + bgap)
+                bbox = pg.Rect(bx, by_badge, bw, 54)
+                draw_panel(
+                    s,
+                    bbox,
+                    style="card",
+                    border_color=col if val > 0 else "#464f62",
+                    radius=9,
+                )
+                txt(s, label_text, bx + bw // 2, by_badge + 16, 12, MUTED, True, "center")
+                txt(
+                    s,
+                    val,
+                    bx + bw // 2,
+                    by_badge + 38,
+                    18,
+                    col if val > 0 else MUTED,
+                    True,
+                    "center",
+                )
                 if bbox.collidepoint(game.mouse):
                     hover_tip = (btip, game.mouse, col)
 
@@ -695,33 +746,35 @@ class BlueprintPanel:
         name_placeholder = (
             self.custom_name if self.custom_name else _next_auto_name(self.blueprints)
         )
-        name_box = pg.Rect(762, 528, 396, 36)
+        name_y = panel_y + 454
+        name_box = pg.Rect(inner_x, name_y, inner_w, 36)
         game.buttons.append((name_box, "edit_name"))
         name_hover = name_box.collidepoint(game.mouse)
-        rect(s, "#142433" if (self.editing_name or name_hover) else "#111e2a", name_box, 8)
+        rect(s, "#1a1f29" if (self.editing_name or name_hover) else "#161a24", name_box, 8)
         rect(
             s,
-            GOLD if self.editing_name else ("#4d6d85" if name_hover else EDGE),
+            GOLD if self.editing_name else ("#8c724b" if name_hover else "#464f62"),
             name_box,
             8,
             2 if self.editing_name else 1,
         )
-        txt(s, "名称", 776, 546, 13, GOLD if self.editing_name else MUTED, True)
+        txt(s, "名称", inner_x + 14, name_y + 18, 13, GOLD if self.editing_name else MUTED, True)
         caret = "|" if (self.editing_name and int(time.monotonic() * 2) % 2 == 0) else ""
         display_name = f"{self.custom_name}{caret}" if self.editing_name else name_placeholder
         txt(
             s,
             display_name,
-            820,
-            546,
+            inner_x + 58,
+            name_y + 18,
             14,
             GOLD if self.editing_name else (INK if self.custom_name else MUTED),
             bool(self.editing_name or self.custom_name),
-            maxw=268,
+            maxw=inner_w - 130,
+            ellipsis=True,
         )
-        edit_pill = pg.Rect(name_box.right - 58, name_box.y + 6, 50, 24)
-        rect(s, "#1e3444" if self.editing_name else "#182838", edit_pill, 6)
-        rect(s, GOLD if self.editing_name else EDGE, edit_pill, 6, 1)
+        edit_pill = pg.Rect(name_box.right - 60, name_box.y + 6, 52, 24)
+        rect(s, "#322c23" if self.editing_name else "#222836", edit_pill, 6)
+        rect(s, GOLD if self.editing_name else "#464f62", edit_pill, 6, 1)
         txt(
             s,
             "输入中" if self.editing_name else "改名",
@@ -741,7 +794,10 @@ class BlueprintPanel:
             )
 
         can_save = bool(game.board)
-        save_rect = pg.Rect(762, 578, 338, 44)
+        save_y = name_y + 52
+        del_w = 50
+        save_w = inner_w - del_w - 10
+        save_rect = pg.Rect(inner_x, save_y, save_w, 44)
         if can_save:
             game.buttons.append((save_rect, "save"))
         s_hover = save_rect.collidepoint(game.mouse) and can_save
@@ -765,7 +821,7 @@ class BlueprintPanel:
             )
 
         can_del = self.choice is not None and not self.choice.builtin
-        del_rect = pg.Rect(1110, 578, 48, 44)
+        del_rect = pg.Rect(inner_x + save_w + 10, save_y, del_w, 44)
         if can_del:
             game.buttons.append((del_rect, "delete"))
         d_hover = del_rect.collidepoint(game.mouse) and can_del
@@ -786,13 +842,26 @@ class BlueprintPanel:
             )
 
         if self.notice:
-            notice_box = pg.Rect(762, 640, 396, 44)
-            ncol = RED if self.notice_error else TEAL
+            notice_box = pg.Rect(inner_x, save_y + 60, inner_w, 46)
+            ncol = RED if self.notice_error else GOLD
             draw_panel(s, notice_box, style="card", border_color=ncol, radius=9)
-            txt(s, self.notice, *notice_box.center, 13, ncol, True, "center", 376)
+            txt(
+                s,
+                self.notice,
+                *notice_box.center,
+                13,
+                ncol,
+                True,
+                "center",
+                inner_w - 20,
+                ellipsis=True,
+            )
 
-        # 底部主 CTA 栏（与 AdvisorPanel / ReviewPanel 保持同位）
-        close_btn = pg.Rect(744, 718, 122, 66)
+        # 底部主 CTA 栏（与地图面板底边 y=770 齐平）
+        close_w = 140
+        cta_gap = 12
+        apply_w = panel_w - close_w - cta_gap
+        close_btn = pg.Rect(panel_x, cta_y, close_w, cta_h)
         game.buttons.append((close_btn, "close"))
         draw_button(
             s,
@@ -807,7 +876,7 @@ class BlueprintPanel:
         ready_n = pv.built_count if pv is not None else 0
         cost_n = pv.total_cost if pv is not None else 0
         can_apply = ready_n > 0 and game.prep
-        apply_btn = pg.Rect(878, 718, 298, 66)
+        apply_btn = pg.Rect(panel_x + close_w + cta_gap, cta_y, apply_w, cta_h)
         if can_apply:
             game.buttons.append((apply_btn, "apply"))
         a_hover = apply_btn.collidepoint(game.mouse) and can_apply
@@ -826,7 +895,7 @@ class BlueprintPanel:
             hover_tip = (
                 "按当前预算一键落地蓝图（Z 可整组撤销）" if can_apply else "当前无可建造的蓝图空位",
                 game.mouse,
-                TEAL if can_apply else GOLD,
+                GOLD,
             )
 
         if hover_tip is not None:
@@ -838,7 +907,7 @@ class BlueprintPanel:
         """在左侧棋盘叠加半透明幽灵塔预览，并在悬停幽灵格时绘制射程覆盖与 tooltip。"""
         import pygame as pg
 
-        from .art import COLORS, CYAN, GOLD, MUTED, RED, TEAL, center, dot, ln, rect, tower, txt
+        from .art import COLORS, CYAN, GOLD, MUTED, RED, TEAL, H, center, dot, ln, rect, tower, txt
         from .config import dist
 
         s, m = game.s, game.metrics
@@ -903,14 +972,15 @@ class BlueprintPanel:
                 else:
                     tile_tip = (f"{tname} {item.cell} · 冲突：{item.reason}", game.mouse, RED)
 
-        # 极简棋盘底栏图例
+        # 极简棋盘底栏图例（紧贴 770 面板底边下方）
+        legend_y = H - 16
         for lx, col, name in (
-            (38, TEAL, "可建"),
-            (110, GOLD, "不足"),
-            (182, RED, "冲突"),
-            (254, CYAN, "已有"),
+            (32, TEAL, "可建"),
+            (108, GOLD, "不足"),
+            (184, RED, "冲突"),
+            (260, CYAN, "已有"),
         ):
-            dot(s, col, (lx, 784), 5)
-            txt(s, name, lx + 11, 784, 14, MUTED)
-        txt(s, pv.blueprint.name, 714, 784, 14, TEAL, True, "right", 260)
+            dot(s, col, (lx, legend_y), 5)
+            txt(s, name, lx + 11, legend_y, 14, MUTED)
+        txt(s, pv.blueprint.name, 724, legend_y, 14, GOLD, True, "right", 340, ellipsis=True)
         return tile_tip

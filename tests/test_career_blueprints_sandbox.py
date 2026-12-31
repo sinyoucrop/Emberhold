@@ -193,7 +193,7 @@ class CareerTests(unittest.TestCase):
             view = CareerView(folder, on_close=lambda: closed.append(True))
             view.update(0.25)
             surface = view.draw()
-            self.assertEqual(surface.get_size(), (1200, 808))
+            self.assertEqual(surface.get_size(), (W, H))
             _assert_no_button_overlaps(self, view.buttons)
 
             # 悬停 4×2 矩阵行、成就卡片与 KPI 卡片触发 tooltip 渲染
@@ -395,7 +395,7 @@ class SandboxTests(unittest.TestCase):
         view = SandboxView(map_key="pass", wave=2, on_close=lambda: closed.append(True))
         self.assertEqual(view.cash, SANDBOX_RICH_CASH)
         surf = view.draw()
-        self.assertEqual(surf.get_size(), (1200, 808))
+        self.assertEqual(surf.get_size(), (W, H))
         _assert_no_button_overlaps(self, view.buttons)
 
         # 建造与违规检测（8 邻紧贴攻击塔应被阻止）

@@ -14,7 +14,6 @@ from .agent import AI_MODE_LABELS, validate_ai_mode
 from .art import (
     BG,
     CYAN,
-    EDGE,
     GOLD,
     INK,
     MUTED,
@@ -214,7 +213,7 @@ class DesktopGame(Game):
         return True
 
     def open_title(self) -> TitleScreen:
-        """打开 1200×808 主菜单；若当前对局有进展且已启用存档则先自动暂存。"""
+        """打开主菜单；若当前对局有进展且已启用存档则先自动暂存。"""
         if self._persist_settings or self._saves_folder is not None:
             self.autosave_if_active()
         self.modal = ""
@@ -229,6 +228,7 @@ class DesktopGame(Game):
             saves=list_saves(self._saves_folder),
             on_action=self._handle_title_action,
         )
+        self.title_screen.reduced = self.deck.reduced
         return self.title_screen
 
     def open_career(self, folder: Path | None = None) -> CareerView:
@@ -390,7 +390,7 @@ class DesktopGame(Game):
         super().header()
         self.btn(
             160,
-            16,
+            12,
             78,
             40,
             "档案",
@@ -597,7 +597,7 @@ class Archive(Game):
             self.mode = "library"
         elif a == "challenge":
             self._challenge()
-        elif a in PLAYBACK:
+        elif a in PLAYBACK or (isinstance(a, str) and a.startswith("deck:")):
             super().action(a)
 
     def key(self, k):
@@ -611,6 +611,8 @@ class Archive(Game):
             super().key(k)
         elif k == pg.K_F2:
             self.action("close")
+        elif self.deck.focus and self.mode != "library":
+            super().key(k)
         elif k == pg.K_ESCAPE:
             self.action("close" if self.mode == "library" else "list")
         elif self.mode == "library":
@@ -658,6 +660,7 @@ class Archive(Game):
     def _is_allowed_btn(self, key) -> bool:
         return (
             key in PLAYBACK
+            or (isinstance(key, str) and key.startswith("deck:"))
             or (self.advisor and key in {"replan", "back", "forward"})
             or key in {"list", "challenge", "close", "cancel", "confirm"}
             or self.mode == "library"
@@ -736,19 +739,51 @@ class Archive(Game):
     def header(self):
         """沿用回放生命和金币，标明只读状态。"""
         super().header()
-        txt(self.s, "只读回放", 916, 36, 16, GOLD, True, "center")
+        right = W - 16
         if not self.advisor:
-            self.btn(996, 16, 180, 40, "档案列表", "list", n=15, icon="archive", badge="Esc")
+            list_w = 172
+            list_x = right - list_w
+            badge_rect = pg.Rect(list_x - 108, 14, 96, 36)
+            self.btn(list_x, 12, list_w, 40, "档案列表", "list", n=15, icon="archive", badge="Esc")
+        else:
+            badge_rect = pg.Rect(right - 96, 14, 96, 36)
+        rect(self.s, "#222836", badge_rect, 8)
+        rect(self.s, "#8c724b", badge_rect, 8, 1)
+        txt(self.s, "只读回放", *badge_rect.center, 14, GOLD, True, "center")
 
     def action_panel(self):
         """战报下方提供同图新局，保留逐拍播放及统计入口，以统一卡片样式覆盖状态条。"""
         super().action_panel()
         if self.mode == "report":
+            panel_x = 748
+            panel_w = W - panel_x - 16
+            panel_y = 70
+            panel_h = H - 100
+            inner_x = panel_x + 18
+            inner_w = panel_w - 36
+            panel_cx = panel_x + panel_w // 2
+            cta_h = 60
+            cta_y = panel_y + panel_h - cta_h
             # 旧战报只记录最终方案和推演总数，无法还原各个搜索阶段。
-            draw_card(self.s, (758, 404, 404, 30), accent=TEAL, stripe=True, radius=8)
-            txt(self.s, "历史记录 · 已核验实战与备选", 772, 419, TYPO["caption"], TEAL, True)
+            status_rect = pg.Rect(inner_x, 404, inner_w, 30)
+            rect(self.s, "#222836", status_rect, 7)
+            rect(self.s, "#8c724b", status_rect, 7, 1)
+            rect(self.s, GOLD, (status_rect.x + 8, status_rect.y + 7, 3, 16), 2)
+            txt(
+                self.s,
+                "历史记录 · 已核验实战与备选",
+                inner_x + 18,
+                419,
+                TYPO["caption"],
+                GOLD,
+                True,
+                maxw=inner_w - 32,
+                ellipsis=True,
+            )
             if self.end and self.index == len(self.history) - 1:
-                draw_card(self.s, (758, 626, 404, 42), accent=GOLD, stripe=True, radius=9)
+                end_rect = pg.Rect(inner_x, 626, inner_w, 42)
+                rect(self.s, "#222836", end_rect, 9)
+                draw_card(self.s, end_rect, accent=GOLD, stripe=True, radius=9)
                 title = (
                     f"{self.spec.name} · 经典"
                     if self.classic
@@ -759,17 +794,30 @@ class Archive(Game):
                 txt(
                     self.s,
                     f"{title}  ·  历史战报",
-                    960,
+                    panel_cx,
                     647,
                     TYPO["body"],
                     GOLD,
                     True,
                     "center",
-                    380,
+                    inner_w - 24,
                     ellipsis=True,
                 )
-            self.btn(744, 716, 192, 68, "返回对局", "close", n=16, icon="home")
-            self.btn(948, 716, 228, 68, "同图挑战", "challenge", "main", 18, icon="flag")
+            btn_gap = 12
+            close_w = 216
+            challenge_w = panel_w - close_w - btn_gap
+            self.btn(panel_x, cta_y, close_w, cta_h, "返回对局", "close", n=16, icon="home")
+            self.btn(
+                panel_x + close_w + btn_gap,
+                cta_y,
+                challenge_w,
+                cta_h,
+                "同图挑战",
+                "challenge",
+                "main",
+                18,
+                icon="flag",
+            )
 
     def update(self, dt):
         """确认期间暂停回放计时。"""
@@ -786,10 +834,12 @@ class Archive(Game):
             self.buttons = []
             self._hover_tooltip = None
             shade = pg.Surface((W, H), pg.SRCALPHA)
-            shade.fill((4, 10, 17, 205))
+            shade.fill((10, 12, 18, 205))
             self.s.blit(shade, (0, 0))
+            cw, ch = 584, 268
+            cx_card, cy_card = (W - cw) // 2, (H - ch) // 2
             self._confirm_card_rect = draw_panel(
-                self.s, (309, 266, 582, 266), style="modal", accent=GOLD
+                self.s, (cx_card, cy_card, cw, ch), style="modal", accent=GOLD
             )
             target_spec = get_map_spec(self.target_map, self.target_difficulty)
             name = (
@@ -797,15 +847,51 @@ class Archive(Game):
                 if self.target[0]
                 else f"{target_spec.name} #{self.target[1]}"
             )
-            txt(self.s, f"开始 {name}？", 600, 322, 24, INK, True, "center", 544)
+            txt(
+                self.s,
+                f"开始 {name}？",
+                W // 2,
+                cy_card + 56,
+                24,
+                INK,
+                True,
+                "center",
+                cw - 40,
+                ellipsis=True,
+            )
             expected_ai = get_difficulty_profile(self.target_difficulty).ai_mode
             meta = DIFFICULTY_LABELS[self.target_difficulty]
             if self.target_ai_mode != expected_ai:
                 meta += f"  ·  AI：{AI_MODE_LABELS[self.target_ai_mode]}"
-            txt(self.s, meta, 600, 364, 16, GOLD, True, "center", 544)
-            txt(self.s, "将替换当前对局，从第 1 波开始", 600, 400, 15, MUTED, False, "center", 544)
-            self.btn(370, 444, 220, 52, "取消", "cancel", n=15, icon="close", badge="Esc")
-            self.btn(610, 444, 220, 52, "开始挑战", "confirm", "main", 16, icon="flag")
+            txt(
+                self.s,
+                meta,
+                W // 2,
+                cy_card + 98,
+                16,
+                GOLD,
+                True,
+                "center",
+                cw - 40,
+                ellipsis=True,
+            )
+            txt(
+                self.s,
+                "将替换当前对局，从第 1 波开始",
+                W // 2,
+                cy_card + 134,
+                15,
+                MUTED,
+                False,
+                "center",
+                cw - 40,
+                ellipsis=True,
+            )
+            bw, bh, bgap = 220, 52, 24
+            bx0 = (W - (2 * bw + bgap)) // 2
+            by = cy_card + 178
+            self.btn(bx0, by, bw, bh, "取消", "cancel", n=15, icon="close", badge="Esc")
+            self.btn(bx0 + bw + bgap, by, bw, bh, "开始挑战", "confirm", "main", 16, icon="flag")
         else:
             self._confirm_card_rect = None
         if self._hover_tooltip is not None:
@@ -814,46 +900,76 @@ class Archive(Game):
         return self.s
 
     def _library(self):
-        """按文件名倒序列出本页战报：统一 72px 顶栏、整行可点、页码指示与滚轮翻页。"""
+        """按文件名倒序列出本页战报：统一顶栏、整行可点、页码指示与滚轮翻页。"""
         s = self.s
         self.buttons = []
         self._hover_tooltip = None
         s.fill(BG)
+        margin_x = 32
+        content_w = W - 2 * margin_x
         header_btns = draw_screen_header(
             s,
             "战报档案",
             chips=[(f"{len(self.files)} 份", GOLD)],
             mouse=self.mouse,
-            height=72,
+            height=64,
             back_action="close",
             back_label="返回",
             back_badge="Esc",
         )
         self.buttons.extend(header_btns)
-        for x, title in [(68, "时间"), (348, "地图"), (560, "结果"), (705, "逐波炉心")]:
-            txt(s, title, x, 106, TYPO["caption"], MUTED, True)
+        from .atlas import draw_map_emblem
+
+        time_x = margin_x + 84
+        txt(s, "末波", margin_x + 23, 92, TYPO["caption"], MUTED, True)
+        map_x = margin_x + 310
+        res_x = margin_x + 568
+        hp_x = margin_x + 738
+        play_w = 118
+        play_x = margin_x + content_w - play_w - 18
+        for x, title in [(time_x, "时间"), (map_x, "地图"), (res_x, "结果"), (hp_x, "逐波炉心")]:
+            txt(s, title, x, 92, TYPO["caption"], MUTED, True)
         if not self.files:
-            draw_panel(s, (340, 248, 520, 164), style="card", accent=TEAL)
-            draw_icon(s, "archive", 600, 302, 34, MUTED)
-            txt(s, "暂无本地战报", 600, 356, TYPO["h1"] - 2, INK, True, "center")
+            ew, eh = 520, 168
+            ex, ey = (W - ew) // 2, 236
+            draw_panel(s, (ex, ey, ew, eh), style="card", accent="#8c724b")
+            draw_icon(s, "archive", W // 2, ey + 56, 34, MUTED)
+            txt(s, "暂无本地战报", W // 2, ey + 110, TYPO["h1"] - 2, INK, True, "center")
         for i, (file, history) in enumerate(self.rows):
-            y = 128 + i * 74
-            row_rect = pg.Rect(44, y, 1112, 64)
+            y = 112 + i * 74
+            row_rect = pg.Rect(margin_x, y, content_w, 64)
             valid = bool(history)
             row_hover = valid and row_rect.collidepoint(self.mouse)
-            draw_card(s, row_rect, hover=row_hover, enabled=valid, accent=TEAL, radius=10)
+            draw_card(s, row_rect, hover=row_hover, enabled=valid, accent=GOLD, radius=10)
             try:
                 name = datetime.strptime(file.stem, "%Y%m%d-%H%M%S-%f").strftime(
                     "%Y-%m-%d  %H:%M:%S"
                 )
             except ValueError:
                 name = file.stem
-            txt(s, name, 68, y + 32, TYPO["body"], INK if valid else MUTED, maxw=255, ellipsis=True)
+            txt(
+                s,
+                name,
+                time_x,
+                y + 32,
+                TYPO["body"],
+                INK if valid else MUTED,
+                maxw=map_x - time_x - 20,
+                ellipsis=True,
+            )
             if not valid:
-                txt(s, "文件损坏", 348, y + 32, TYPO["body"], RED, True)
+                txt(s, "文件损坏", map_x, y + 32, TYPO["body"], RED, True)
                 continue
             self.buttons.append((row_rect, i))
             first, last = history[0], history[-1]
+            draw_map_emblem(
+                s,
+                (margin_x + 14, y + 6, 52, 52),
+                last.map_key,
+                rocks=last.rocks,
+                towers=last.board.items(),
+                team=last.decision.team,
+            )
             spec = get_map_spec(first.map_key, first.difficulty)
             diff_tag = (
                 f" · {DIFFICULTY_SHORT_LABELS[first.difficulty]}"
@@ -867,28 +983,43 @@ class Archive(Game):
                 if first.seed is None
                 else f"{spec.name} #{first.seed}{diff_tag}"
             )
-            txt(s, map_name, 348, y + 32, TYPO["body"] + 1, GOLD, True, maxw=200, ellipsis=True)
+            txt(
+                s,
+                map_name,
+                map_x,
+                y + 32,
+                TYPO["body"] + 1,
+                GOLD,
+                True,
+                maxw=res_x - map_x - 18,
+                ellipsis=True,
+            )
             hp = last.hp - last.result.damage
             result = "失守" if not hp else "通关" if len(history) == len(spec.budget) else "未完"
             txt(
                 s,
                 f"{result}  ·  {len(history)} 波",
-                560,
+                res_x,
                 y + 32,
                 TYPO["body"] + 1,
                 RED if not hp else TEAL,
                 True,
+                maxw=hp_x - res_x - 16,
+                ellipsis=True,
             )
+            pip_span = max(36, play_x - hp_x - 20)
+            pip_step = min(44, pip_span // max(1, len(history)))
+            bar_w = max(20, min(34, pip_step - 10))
             for j, b in enumerate(history):
                 left = b.hp - b.result.damage
-                x = 705 + j * 42
-                txt(s, left, x + 16, y + 25, TYPO["body"] - 1, INK, True, "center")
-                rect(s, EDGE, (x, y + 42, 32, 5), 2)
+                x = hp_x + j * pip_step
+                txt(s, left, x + bar_w // 2, y + 25, TYPO["body"] - 1, INK, True, "center")
+                rect(s, "#464f62", (x, y + 42, bar_w, 5), 2)
                 hp_bar_col = TEAL if left > HP * 0.35 else (GOLD if left > 0 else RED)
-                rect(s, hp_bar_col, (x, y + 42, round(32 * left / max(1, HP)), 5), 2)
+                rect(s, hp_bar_col, (x, y + 42, round(bar_w * left / max(1, HP)), 5), 2)
             draw_button(
                 s,
-                (1024, y + 11, 114, 42),
+                (play_x, y + 11, play_w, 42),
                 "回放",
                 style="selected" if row_hover else "normal",
                 hover=row_hover,
@@ -898,7 +1029,7 @@ class Archive(Game):
         total_pages = max(1, (len(self.files) + PAGE_SIZE - 1) // PAGE_SIZE)
         pager_btns = draw_pager(
             s,
-            (44, 592, 344, 40),
+            (margin_x, 584, 348, 40),
             self.page,
             total_pages,
             mouse=self.mouse,
@@ -909,15 +1040,29 @@ class Archive(Game):
         )
         self.buttons.extend(pager_btns)
         if self.error:
-            txt(s, self.error, 1156, 612, TYPO["body"], RED, True, "right")
-        draw_panel(s, (44, 658, 1112, 108), style="panel", accent=GOLD)
-        draw_icon(s, "flag", 78, 712, 22, GOLD)
-        txt(s, "种子挑战", 102, 712, TYPO["h2"] + 1, INK, True)
+            txt(
+                s,
+                self.error,
+                margin_x + content_w,
+                604,
+                TYPO["body"],
+                RED,
+                True,
+                "right",
+                maxw=content_w - 380,
+                ellipsis=True,
+            )
+        sp_y, sp_h = 656, 112
+        sp_cy = sp_y + sp_h // 2
+        btn_y = sp_y + 31
+        draw_panel(s, (margin_x, sp_y, content_w, sp_h), style="panel", accent=GOLD)
+        draw_icon(s, "flag", margin_x + 34, sp_cy, 22, GOLD)
+        txt(s, "种子挑战", margin_x + 60, sp_cy, TYPO["h2"] + 1, INK, True)
         seed_spec = get_map_spec(self.seed_map, self.seed_difficulty)
         self.btn(
-            218,
-            687,
-            118,
+            margin_x + 178,
+            btn_y,
+            120,
             50,
             seed_spec.name[:2],
             "toggle_seed_map",
@@ -928,10 +1073,12 @@ class Archive(Game):
         seed_profile = get_difficulty_profile(self.seed_difficulty)
         seed_accent = _DIFF_ACCENT_COLORS[seed_profile.accent]
         seed_idx = DIFFICULTIES.index(self.seed_difficulty)
+        diff_x = margin_x + 310
+        diff_w = 134
         self.btn(
-            346,
-            687,
-            132,
+            diff_x,
+            btn_y,
+            diff_w,
             50,
             DIFFICULTY_SHORT_LABELS[self.seed_difficulty],
             "toggle_seed_difficulty",
@@ -941,26 +1088,30 @@ class Archive(Game):
             tooltip=f"点击循环切换难度：{seed_profile.label}（{AI_MODE_LABELS[seed_profile.ai_mode]}）",
         )
         # 按钮下方微型四档进度槽，与新局弹窗四档难度条视觉呼应
-        rect(s, "#0d1621", (348, 742, 128, 4), 2)
-        fill_w = round(128 * (seed_idx + 1) / len(DIFFICULTIES))
-        rect(s, seed_accent, (348, 742, fill_w, 4), 2)
-        rect(s, BG, (490, 687, 444, 50), 9)
-        rect(s, GOLD if self.digits else EDGE, (490, 687, 444, 50), 9, 1)
+        rect(s, "#10141c", (diff_x + 2, btn_y + 55, diff_w - 4, 4), 2)
+        fill_w = round((diff_w - 4) * (seed_idx + 1) / len(DIFFICULTIES))
+        rect(s, seed_accent, (diff_x + 2, btn_y + 55, fill_w, 4), 2)
+        seed_x = diff_x + diff_w + 12
+        seed_btn_w = 196
+        seed_btn_x = margin_x + content_w - seed_btn_w - 22
+        seed_w = seed_btn_x - seed_x - 14
+        rect(s, "#161a24", (seed_x, btn_y, seed_w, 50), 9)
+        rect(s, GOLD if self.digits else "#464f62", (seed_x, btn_y, seed_w, 50), 9, 1)
         txt(
             s,
             f"#  {self.digits}" if self.digits else "直接键入 1–9 位种子",
-            510,
-            712,
+            seed_x + 20,
+            sp_cy,
             TYPO["body"] + 1,
             GOLD if self.digits else MUTED,
             bool(self.digits),
-            maxw=408,
+            maxw=seed_w - 36,
             ellipsis=True,
         )
         self.btn(
-            946,
-            687,
-            190,
+            seed_btn_x,
+            btn_y,
+            seed_btn_w,
             50,
             "挑战",
             "seed",
