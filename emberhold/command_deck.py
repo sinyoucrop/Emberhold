@@ -780,7 +780,8 @@ class Deck:
                 state = "未入场"
                 if uid in f.after:
                     _, life, left = f.after[uid]
-                    state = f"{life} 血 · 余 {left} 步" + (" · 集结" if uid in f.waiting else "")
+                    status = dict(f.signals).get(uid, "集结" if uid in f.waiting else "")
+                    state = f"{life} 血 · 余 {left} 步" + (f" · {status}" if status else "")
                     trail = unit[1][: len(unit[1]) - left]
                     if len(trail) > 1:
                         dashed_route(s, trail, CYAN, True, g.metrics)

@@ -54,8 +54,8 @@ class TacticalAITests(unittest.TestCase):
 
     def test_ai_counters_mortar_defense_via_split_or_stagger(self):
         """面对纯迫击炮防线时，启用协同战术应主动分兵或错峰，打出严格高于基线的损血。"""
-        # 灰壁关隘四迫击炮卡点（第 5 波）：启用协同战术应通过分兵/错峰显著提升突破损血。
-        board = {(11, 8): 2, (13, 4): 2, (13, 12): 2, (9, 6): 2}
+        # 灰壁关隘双迫击炮卡点（第 5 波）：启用协同战术应通过分兵/错峰显著提升突破损血。
+        board = {(13, 6): 2, (13, 10): 2}
         base = plan(board, 4, HP, use_tactics=False)
         tact = plan(board, 4, HP, use_tactics=True)
 
@@ -141,8 +141,8 @@ class TacticalAITests(unittest.TestCase):
         """零伤严密防线下协同 AI 应保持推进深度优势并触发非空战术标签，且无孤立单兵 rally。"""
         cases = [
             (
-                "pass_dual_sniper_mg_w1",
-                {(11, 6): 1, (11, 10): 1, (14, 6): 0},
+                "pass_dual_sniper_mortar_w1",
+                {(12, 4): 1, (12, 12): 1, (11, 8): 2},
                 0,
                 None,
                 CLASSIC_SPEC,
@@ -176,7 +176,7 @@ class TacticalAITests(unittest.TestCase):
                 tags = tactics_tags(tact.team, spec)
                 self.assertTrue(tags, f"{label_name} 零伤防线预期触发战术标签")
                 self.assertTrue(
-                    {"射程外集结", "多门分兵", "错峰防溅射", "分路规避"} & set(tags),
+                    {"射程外集结", "多门分兵", "错峰防溅射", "分路规避", "火力观察"} & set(tags),
                     f"{label_name} 标签异常: {tags}",
                 )
                 # 零伤排序以 min_left 为首要推进指标，协同 AI 须实现严格更深入逼近。

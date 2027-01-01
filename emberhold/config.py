@@ -13,6 +13,17 @@ MAX_RALLY_GROUPS = 8
 MAX_RALLY_WAIT_FACTOR = 2
 
 
+class FireGate(NamedTuple):
+    """按指定塔的真实装填窗口放行。位置为路径下标，先锋与预备兵用编队编号。"""
+
+    step: int
+    towers: tuple[Cell, ...]
+    lead: int
+    reserve: int = -1
+    window: int = 1
+    timeout: int = 6
+
+
 class Order(NamedTuple):
     """单个敌军单位的完整行动指令，兼容旧版 (kind, path) 二元组语义。"""
 
@@ -20,6 +31,7 @@ class Order(NamedTuple):
     path: Route
     delay: int = 0
     rally: int = 0
+    gate: FireGate | tuple[()] = ()
 
 
 OrderLike = Order | tuple[int, Route]
@@ -102,10 +114,9 @@ _DIFFICULTY_PROFILE_LIST: tuple[DifficultyProfile, ...] = (
         key="standard",
         label="标准",
         short_label="标准",
-        tagline="标准预算 · 完整四阶段协同 AI",
+        tagline="标准预算 · 完整协同 AI",
         description=(
-            "标准兵力预算 + 完整四阶段协同 AI（避火、穿障、遗传优化、分兵/错峰/集结），"
-            "推荐主力体验。"
+            "标准兵力预算 + 完整协同 AI（避火、穿障、遗传优化、分兵、错峰、诱射），推荐主力体验。"
         ),
         ai_mode="tactical",
         accent="cyan",
@@ -227,13 +238,15 @@ CORE = (15, 8)
 CORE_BUFFER = 2  # 炉心周围曼哈顿距离 <= 2 的格子划为护域，禁止建造建筑。
 MAX_BARRICADES = 6  # 全图路障数量上限，防止无限堆叠迷宫。
 MORTAR_SPLASH_RADIUS = 2  # 迫击炮溅射曼哈顿半径（含主目标同格，覆盖 13 格菱形清群区）。
-MORTAR_SPLASH_RATIO = 0.75  # 迫击炮溅射伤害系数（向下取整，22 伤 -> 16 溅射伤，稳清扎堆斥候）。
-HEAVY_ARMOR = 9  # 重甲固定护甲减伤（非破甲伤害单次减免 9 点，保底 1 伤；机枪 3、迫击炮直击 13）。
+MORTAR_SPLASH_RATIO = 0.65  # 溅射取整后再计算兵种抗性。
+HEAVY_ARMOR = 9  # 重甲固定护甲减伤（非破甲伤害单次减免 9 点，保底 1 伤；机枪 5、迫击炮直击 33）。
 SNIPER_PIERCES_ARMOR = True  # 狙击塔具备破甲特性，无视重甲护甲减伤。
-SNIPER_HEAVY_BONUS = 16  # 狙击塔对重甲额外穿甲加成（23 + 16 = 39，3 枪 / 5 拍击杀 108 血重甲）。
-MG_SHADOW_BONUS = 6  # 机枪塔高频锁影加成：对高速幽影额外 +6 伤（12 + 6 = 18，1 拍秒杀幽影）。
+SNIPER_HEAVY_BONUS = 26  # 狙击塔对重甲额外穿甲加成（13 + 26 = 39，3 枪 / 7 拍击杀 108 血重甲）。
+MG_SHADOW_BONUS = 4  # 机枪塔高频锁影加成：对高速幽影额外 +4 伤（14 + 4 = 18，1 拍秒杀幽影）。
+MG_MAGAZINE = 3
+MG_RELOAD = 3
 SHADOW_MORTAR_RESIST = (
-    0.50  # 幽影灵动闪避重炮：受到迫击炮直击与溅射伤害按 0.50 倍结算（保底 1 伤）。
+    0.20  # 幽影灵动闪避重炮：受到迫击炮直击与溅射伤害按 0.20 倍结算（保底 1 伤）。
 )
 ROCKS = {
     (2, 4),
@@ -279,16 +292,16 @@ BUILDABLE = GROUND - set(GATES) - {CORE} - CORE_ZONE
 
 # 编号由元组下标决定。快捷键、图标和预设布防都依赖这个顺序。
 TOWERS = (
-    Tower("机枪塔", 38, 4, 12, 1),
-    Tower("狙击塔", 50, 7, 23, 2),
-    Tower("迫击炮", 46, 5, 22, 2),
+    Tower("机枪塔", 38, 4, 14, 1),
+    Tower("狙击塔", 50, 7, 13, 3),
+    Tower("迫击炮", 46, 5, 42, 4),
     Tower("路障", 12, 0, 0, 1),
 )
-UNITS = (Unit("斥候", 6, 12, 2), Unit("重甲", 22, 108, 7), Unit("幽影", 15, 18, 3))
+UNITS = (Unit("斥候", 6, 14, 2), Unit("重甲", 22, 108, 7), Unit("幽影", 15, 18, 3))
 NOVICE_BUDGET = (18, 24, 32, 40, 48, 56)  # 新手档每波攻城方独立预算。
 BUDGET = (25, 36, 48, 57, 69, 84)  # 每波攻城方独立预算（标准档），剩余部分不结转。
 HARD_BUDGET = (27, 39, 51, 63, 75, 90)  # 困难档每波独立预算。
-EXTREME_BUDGET = (29, 41, 54, 67, 80, 96)  # 极难档每波独立预算。
+EXTREME_BUDGET = (29, 41, 54, 74, 84, 96)  # 极难档每波独立预算。
 HP = 20  # 炉心初始生命（更紧凑的高风险防线，漏兵代价鲜明）
 START = 144  # 初始金币
 INCOME = 46  # 仅成功守住非终局波次时发放
@@ -377,7 +390,7 @@ CITADEL_SPEC = MapSpec(
     start_cash=224,
     income=76,
     bounty_bonus=20,
-    budget=(54, 72, 96, 118, 144, 174),
+    budget=(54, 72, 96, 110, 152, 174),
     novice_budget=(38, 50, 62, 76, 90, 106),
     hard_budget=(60, 80, 106, 130, 156, 186),
     extreme_budget=(66, 88, 114, 142, 172, 204),

@@ -40,7 +40,7 @@ class Tests(unittest.TestCase):
         for y, gate in [(6, 2), (12, 0)]:
             d = plan({(4, y): 1}, 0, HP)
             self.assertEqual(d.team[0][1][0], GATES[gate])
-            expected = (8, 0)
+            expected = (8, 4 if y == 6 else 6)
             self.assertEqual((d.forecast, d.alternative), expected)
             self.assertEqual(d.team, plan({(4, y): 1}, 0, HP).team)
 

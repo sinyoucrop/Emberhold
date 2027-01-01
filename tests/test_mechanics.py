@@ -208,7 +208,7 @@ class AntiTurtlingAndMechanicsTests(unittest.TestCase):
         self.assertEqual(mortar_res.frames[0].shots[0][2], TOWERS[2].damage - HEAVY_ARMOR)
         self.assertEqual(
             mortar_res.frames[0].shots[1][2],
-            max(1, int(TOWERS[2].damage * MORTAR_SPLASH_RATIO) - HEAVY_ARMOR),
+            max(1, (int(TOWERS[2].damage * MORTAR_SPLASH_RATIO) - HEAVY_ARMOR) // 3),
         )
 
     def test_all_towers_target_nearest_to_tower(self):

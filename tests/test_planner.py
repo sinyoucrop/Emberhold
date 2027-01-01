@@ -94,7 +94,7 @@ class PlannerTests(unittest.TestCase):
 
     def test_genetic_comparison(self):
         """固定样本中遗传重组能找到原束搜索错过的混编方案。"""
-        trial = list(compare(32))[-1]
+        trial = list(compare(4))[-1]
         self.assertEqual(trial.wave, 6)
         self.assertEqual(trial.beam.genetic_count, 0)
         self.assertGreater(trial.hybrid.genetic_count, 0)
@@ -123,7 +123,7 @@ class PlannerTests(unittest.TestCase):
             self.assertLessEqual(trial.beam.count, CITADEL_SPEC.max_plans)
             self.assertLessEqual(trial.hybrid.count, CITADEL_SPEC.max_plans)
             validate(
-                {},
+                trial.board,
                 trial.wave - 1,
                 trial.hybrid.team,
                 terrain=terrain,

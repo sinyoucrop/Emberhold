@@ -187,6 +187,11 @@ def events(battle) -> dict[int, tuple[str, ...]]:
                 mark(tick, FIRST_KILL)
 
         # 真实集结等待：以 frame.waiting 中单位首次进入等待态为准。
+        signals = dict(getattr(frame, "signals", ()))
+        for uid, reason in signals.items():
+            if reason != "等待火力间隙" or uid not in wait_reported:
+                mark(tick, reason)
+                wait_reported.add(uid)
         new_wait = {uid for uid in waiting if uid not in wait_reported}
         if new_wait:
             wait_reported.update(new_wait)

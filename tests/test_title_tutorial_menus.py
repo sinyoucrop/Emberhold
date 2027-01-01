@@ -232,7 +232,7 @@ class TitleScreenTests(_FontTestCase):
 
 class TutorialGuideTests(_FontTestCase):
     def test_full_six_step_learn_and_win_wave1(self):
-        """验证 6 步新手教程完整推进，并且按推荐双狙击点 (13,6)+(13,10) 可 0 伤拿下第 1 波。"""
+        """验证 6 步新手教程完整推进，并且按推荐狙击和迫击炮 (13,6)+(14,10) 可 0 伤拿下第 1 波。"""
         finished: list[bool] = []
         game = Game(classic=True)
         guide = TutorialGuide(on_finish=finished.append)
@@ -277,7 +277,8 @@ class TutorialGuideTests(_FontTestCase):
         guide.draw(game)
         self.assertEqual(guide.step, 3)
 
-        # Step 3 -> Step 4: 补放第 2 座狙击塔（目标格 (13,10)）封死南门
+        # Step 3 -> Step 4: 补放迫击炮（目标格 (14,10)）封死南门
+        self.assertEqual(game.tool, 2)
         game.edit(SECOND_TARGET_CELL)
         self.assertEqual(len(game.board), 2)
         game.draw()

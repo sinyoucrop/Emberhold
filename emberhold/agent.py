@@ -14,17 +14,21 @@ from .config import (
     GA_MUTATION_RATE,
     GA_POPULATION,
     MAX_SPAWN_DELAY,
+    MORTAR_SPLASH_RADIUS,
     UNITS,
     Board,
+    FireGate,
     MapSpec,
+    Order,
     OrderLike,
     Route,
     Team,
     compact_order,
+    dist,
     normalize_order,
 )
 from .modifiers import NONE_MODIFIER, WaveModifier
-from .rules import price, validate
+from .rules import inventory, price, validate
 from .simulation import Field
 from .terrain import CLASSIC_MAP, MapLayout
 
@@ -44,7 +48,7 @@ class Decision:
     genetic_count: int = data_field(default=0, compare=False)
 
 
-# 可选 AI 策略档位：供新局弹窗切换与基准对照实验复用；默认 tactical 与原 plan() 完全等价。
+# 可选 AI 策略档位：供新局弹窗切换与基准对照实验复用。
 AI_MODES: tuple[str, ...] = ("basic", "standard", "tactical")
 DEFAULT_AI_MODE = "tactical"
 AI_MODE_LABELS: dict[str, str] = {
@@ -55,7 +59,7 @@ AI_MODE_LABELS: dict[str, str] = {
 AI_MODE_DESCRIPTIONS: dict[str, str] = {
     "basic": "仅沿各城门地面最短路进攻，关闭避火、穿障、遗传与协同战术。",
     "standard": "启用 A* 避火穿障、束搜索与遗传优化，关闭分兵错峰集结。",
-    "tactical": "完整四阶段 AI：含避火分流、遗传优化与分兵错峰集结。",
+    "tactical": "避火分流、遗传优化、分兵集结与按实际开火时机突进。",
 }
 
 
@@ -239,7 +243,9 @@ def _drop_orphan_rally(team: Team) -> Team:
     if not any(cnt == 1 for cnt in rally_counts.values()):
         return team
     return tuple(
-        compact_order(
+        o
+        if o.gate
+        else compact_order(
             o.kind, o.path, o.delay, 0 if o.rally > 0 and rally_counts[o.rally] < 2 else o.rally
         )
         for o in orders
@@ -529,7 +535,7 @@ def _seed_tactical_templates(
                     if synced is not None:
                         evaluate(synced)
 
-    # 5. 反狙击多门同步饱和强冲：拉扯狙击塔 2 拍间隔与救核目标切换。
+    # 5. 反狙击多门同步饱和强冲：利用狙击塔装填间隔与目标切换。
     if has_sniper and len(best_ground) >= 2:
         for fanout in (2, 3):
             if len(best_ground) < fanout or len(pool) >= limit_cap:
@@ -620,6 +626,7 @@ def _evolve(
     costs: dict[int, int],
     budget: int,
     slots: int,
+    caps: tuple[int, int, int],
     rng: random.Random,
     *,
     field: Field | None = None,
@@ -669,13 +676,16 @@ def _evolve(
             # 由前到后保留买得起的单位，再用余款随机补兵。这样不会产生超预算个体。
             remaining = budget
             child: list[OrderLike] = []
+            left = list(caps)
             for gene in genes:
-                if costs[gene[0]] <= remaining:
+                if left[gene[0]] and costs[gene[0]] <= remaining:
+                    left[gene[0]] -= 1
                     child.append(gene)
                     remaining -= costs[gene[0]]
-            while affordable := [g for g in options if costs[g[0]] <= remaining]:
+            while affordable := [g for g in options if left[g[0]] and costs[g[0]] <= remaining]:
                 gene = rng.choice(affordable)
                 child.append(gene)
+                left[gene[0]] -= 1
                 remaining -= costs[gene[0]]
             team = _drop_orphan_rally(tuple(child))
             if team not in pool:
@@ -780,6 +790,61 @@ def _refine_tactics(
                 evaluate(cleaned)
 
 
+def _fire_plans(field: Field, ranked: list[Team]):
+    """按已试算路线选择先锋和掩护点。每种队形交替试单塔、错峰双塔和备用先锋。"""
+    seen = set()
+    trials = []
+    for team in ranked:
+        if len(team) < 2:
+            continue
+        # 同路部队优先；保留不同入口和兵种组合，避免全被高分排列副本占据。
+        path = Counter(o[1] for o in team).most_common(1)[0][0]
+        kinds = tuple(sorted(o[0] for o in team if o[1] == path))
+        if len(kinds) < 2 or (path, kinds) in seen:
+            continue
+        seen.add((path, kinds))
+        threats = []
+        for idx, (pos, tower) in enumerate(field.towers):
+            first = next((i for i, p in enumerate(path[:-1]) if dist(pos, p) <= tower.radius), None)
+            if first is not None and first > 0:
+                threats.append((first, idx, pos))
+        threats.sort()
+        for n, (first, idx, pos) in enumerate(threats):
+            kind = field.tower_kinds[idx]
+            step = first - 1
+            if kind == 2:
+                while step >= 0 and dist(path[first], path[step]) <= MORTAR_SPLASH_RADIUS:
+                    step -= 1
+            if step < 0:
+                continue
+            lead = min(
+                (i for i, o in enumerate(team) if o[1] == path),
+                key=lambda i: ((1, 0, 2) if kind == 0 else (0, 1, 2)).index(team[i][0]),
+            )
+            members = [i for i, o in enumerate(team) if i != lead and o[1] == path]
+            watches = [(pos,)]
+            if n + 1 < len(threats) and threats[n + 1][0] - first <= 2:
+                watches.append((pos, threats[n + 1][2]))
+            options = []
+            for watch in watches:
+                for reserve in [-1, members[0]] if len(members) > 1 else [-1]:
+                    group = list(team)
+                    group[lead] = (team[lead][0], path)
+                    for i in members:
+                        group[i] = Order(
+                            team[i][0], path, gate=FireGate(step, watch, lead, reserve)
+                        )
+                    options.append(_drop_orphan_rally(tuple(group)))
+            trials.append((kind, options))
+        if len(seen) >= 24:
+            break
+    # 不让单一门或单一种塔占满推演额度。
+    for variant in range(4):
+        for _, options in sorted(trials, key=lambda pair: -pair[0]):
+            if variant < len(options):
+                yield options[variant]
+
+
 def plan(
     board: Board,
     w: int,
@@ -795,17 +860,17 @@ def plan(
 ) -> Decision:
     """在固定的推演次数内比较编队。w 为从 0 开始的波次，hp 为当前炉心生命。
 
-    ai_mode 控制整体策略档位（默认 "tactical" 与原有行为 100% 等价）：
+    ai_mode 控制整体策略档位（默认 "tactical"）：
     - "basic"：仅以各城门地面最短路为候选路线，强制关闭遗传优化与协同战术。
     - "standard"：保留 A* 避火穿障、束搜索与遗传优化，默认关闭协同战术。
-    - "tactical"：启用完整四阶段协同搜索。
+    - "tactical"：启用协同搜索，最后绑定按射击放行的命令。
     当显式传入 use_genetic / use_tactics（非 basic 档）时覆盖对应开关以兼容对照实验。
     非法 ai_mode、推演上限、波次或炉心生命均抛出 ValueError。
     规则与随机性说明：
     - 地面兵种（斥候、重甲）沿绕开全部建筑的候选路线行军；第 3 波解锁的幽影额外
       获得穿行路障的候选路线，从而反制纯路障迷宫；存在迫击炮时额外生成避溅射分流路线。
     - 词条影响的有效预算、幽影造价、血量与塔射程/间隔均在试算与正式模拟中完全一致。
-    - 当 seed 不为 None 时，在达到最高预测伤害的前 3 个同阶最优方案中按 (seed, w)
+    - 当 seed 不为 None 时，在预测伤害和突破数同为最优的前 3 个方案中按 (seed, w)
       确定性抽选，既保留最强破防能力又避免重复对局策略单一；seed=None 时完全按字典序决定。
     """
     validate_ai_mode(ai_mode)
@@ -851,6 +916,7 @@ def plan(
     unique_path_count = len(set(ground_paths) | set(shadow_paths))
 
     budget = modifier.effective_budget(w, spec.budget)
+    caps = inventory(w, budget, modifier)
     unlocked = range(2 + (w >= 2))
     unit_costs = {kind: modifier.unit_cost(kind) for kind in unlocked}
     options = tuple(
@@ -888,18 +954,24 @@ def plan(
         else 0
     )
     refine_slots = min(44, limit // 9) if eff_tactics and field.towers and limit >= 64 else 0
-    beam_limit = max(1, search_limit - ga_slots - refine_slots)
+    signal_slots = limit // 5 if eff_tactics and field.towers and limit >= 64 else 0
+    beam_limit = max(1, search_limit - ga_slots - refine_slots - signal_slots)
 
     def evaluate(team: Team) -> None:
         """缓存完整编队的得分与轻量诊断指标。元组可哈希，且保留影响射击平局的出兵顺序。"""
         if team and team not in pool and len(pool) < limit:
+            counts = [0, 0, 0]
+            for item in team:
+                counts[item[0]] += 1
+                if counts[item[0]] > caps[item[0]]:
+                    return
             result = field.simulate(team, hp=hp)
             diag[team] = (result.damage, result.splash_hits, result.desync_deaths, result.min_left)
             team_price = price(team, modifier)
             # 统一选最小元组：主目标永远为最大化 damage 与 leaks；
             # 零伤时以逼近炉心深度、防线承压（shots_absorbed）及战术丰富度打破平局，根治最短路退化。
             if result.damage > 0:
-                timing_complexity = sum(1 for item in team if len(item) > 2)
+                coordination = int(bool(result.releases and result.waits))
                 sum_path_len = sum(len(item[1]) for item in team)
                 pool[team] = (
                     -result.damage,
@@ -907,8 +979,8 @@ def plan(
                     result.min_left,
                     -result.penetration_score,
                     result.splash_hits + result.desync_deaths,
-                    -team_price,
-                    timing_complexity,
+                    result.shots_absorbed - coordination,
+                    result.waits,
                     sum_path_len,
                     team,
                 )
@@ -941,12 +1013,12 @@ def plan(
 
     # 阶段 1：保证有一个能用的最短路对照方案，试单一路线满编，再生成战术热启动模板。
     shortest = min(ground_paths, key=lambda p: (len(p), p))
-    base = ((0, shortest),) * (budget // unit_costs[0])
+    base = ((0, shortest),) * caps[0]
     evaluate(base)
     for kind, path in options:
         if len(pool) >= beam_limit:
             break
-        number = budget // unit_costs[kind]
+        number = caps[kind]
         full = ((kind, path),) * number
         evaluate(full)
         spare = budget - price(full, modifier)
@@ -957,8 +1029,19 @@ def plan(
                 break
             if crosses_wall and extra != 2:
                 continue
-            if unit_costs[extra] <= spare:
-                evaluate(full + ((extra, path),) * (spare // unit_costs[extra]))
+            if extra != kind and unit_costs[extra] <= spare:
+                evaluate(full + ((extra, path),) * min(caps[extra], spare // unit_costs[extra]))
+        if not crosses_wall:
+            for priority in ((1, 2, 0), (0, 2, 1), (2, 1, 0)):
+                rem = budget
+                mixed = []
+                for k in priority:
+                    if k in unlocked:
+                        n = min(caps[k], rem // unit_costs[k])
+                        mixed.extend([(k, path)] * n)
+                        rem -= n * unit_costs[k]
+                if len(pool) < beam_limit:
+                    evaluate(tuple(mixed))
 
     if eff_tactics:
         seed_cap = min(beam_limit, len(pool) + max(28, beam_limit // 4))
@@ -1045,6 +1128,7 @@ def plan(
             unit_costs,
             budget,
             ga_slots,
+            caps,
             rng,
             field=field,
             ground_paths=ground_paths,
@@ -1069,10 +1153,16 @@ def plan(
             min(search_limit, len(pool) + refine_slots),
         )
 
+    # 最后再绑定先锋编号，避免交叉或变异后引用另一支队伍的成员。
+    if signal_slots:
+        for trial in _fire_plans(field, sorted(pool, key=pool.__getitem__)):
+            if len(pool) >= search_limit:
+                break
+            evaluate(trial)
     ranked = sorted(pool.values())
     if seed is not None:
         top_neg_damage = ranked[0][0]
-        tied_top = [row[-1] for row in ranked if row[0] == top_neg_damage][:3]
+        tied_top = [row[-1] for row in ranked if row[:2] == ranked[0][:2]][:3]
         rng = random.Random((seed * 1000003) ^ (w * 9176) ^ (-top_neg_damage))
         best = rng.choice(tied_top)
     else:
@@ -1080,12 +1170,16 @@ def plan(
 
     # 复盘优先保持兵种不变，只比较路线与时序。若已经走最短路且无时序，就与斥候队比较。
     direct = tuple((item[0], shortest) for item in best)
+    if any(normalize_order(o).gate for o in best):
+        direct = tuple(
+            compact_order(o.kind, o.path, o.delay, o.rally) for o in map(normalize_order, best)
+        )
     rival = direct if direct != best else base
     if rival == best:
         rival = min((r for team, r in pool.items() if team != best), default=pool[best])[-1]
     # 直行对照可能恰好是搜索截断时漏掉的强队。让它参与比较，不隐藏更高伤害。
     evaluate(rival)
-    if pool[rival][0] < pool[best][0]:
+    if pool[rival][:2] < pool[best][:2]:
         best, rival = rival, best
     validate(board, w, best, terrain=terrain, modifier=modifier)
     validate(board, w, rival, terrain=terrain, modifier=modifier)
@@ -1112,6 +1206,8 @@ def tactics_tags(team: Team, spec: MapSpec = CLASSIC_SPEC) -> tuple[str, ...]:
         tags.append("多门分兵")
     elif len(used_paths) >= 2:
         tags.append("分路规避")
+    if any(o.gate for o in orders):
+        tags.append("火力观察")
     if any(o.delay > 0 for o in orders):
         tags.append("错峰防溅射")
     rally_counts = Counter(o.rally for o in orders if o.rally > 0)

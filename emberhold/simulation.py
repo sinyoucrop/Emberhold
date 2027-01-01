@@ -8,6 +8,8 @@ from .config import (
     HEAVY_ARMOR,
     HP,
     MAX_RALLY_WAIT_FACTOR,
+    MG_MAGAZINE,
+    MG_RELOAD,
     MG_SHADOW_BONUS,
     MORTAR_SPLASH_RADIUS,
     MORTAR_SPLASH_RATIO,
@@ -18,6 +20,7 @@ from .config import (
     UNITS,
     Board,
     Cell,
+    FireGate,
     Route,
     Team,
     Tower,
@@ -38,7 +41,9 @@ class Frame(NamedTuple):
     damage: int  # 截至这一拍的累计损血，最多扣至炉心归零
     before_steps: dict[int, int] | None = None  # 开火前在场单位的路径下标（避免 path.index）
     waiting: frozenset[int] = frozenset()  # 本拍处于射程外集结等待状态的单位编号
-    pending_gates: frozenset[Cell] = frozenset()  # 尚未到达出生延迟拍数的入口集合
+    pending_gates: frozenset[Cell] = frozenset()
+    reloads: tuple[tuple[Cell, int, int], ...] = ()  # 坐标、距下次可射拍数、机枪余弹
+    signals: tuple[tuple[int, str], ...] = ()  # 部队编号与实际执行的动作
 
 
 @dataclass
@@ -53,6 +58,8 @@ class Result:
     min_left: int = 0
     penetration_score: int = 0
     shots_absorbed: int = 0
+    releases: int = 0
+    waits: int = 0
 
 
 @dataclass(slots=True)
@@ -126,6 +133,12 @@ def effective_damage(raw_damage: int, tower_kind: int, unit_kind: int) -> int:
     return raw_damage
 
 
+def sustained_damage(tower: Tower, kind: int) -> float:
+    """按持续有目标时的完整弹匣周期估算每拍伤害，含电磁干扰。"""
+    period = tower.interval + ((MG_RELOAD - 1) / MG_MAGAZINE if kind == 0 else 0)
+    return tower.damage / period
+
+
 class Field:
     """固定布防、地形与波次词条下的可通行格、射程与风险图。一波内所有编队共用。"""
 
@@ -175,7 +188,7 @@ class Field:
             for p in self.shadow_cells
         }
         self._shadow_risk = {
-            p: sum(self.towers[i][1].damage / self.towers[i][1].interval for i in ids)
+            p: sum(sustained_damage(self.towers[i][1], self.tower_kinds[i]) for i in ids)
             for p, ids in self._shadow_cover.items()
         }
         self.cover = {p: self._shadow_cover[p] for p in self.cells}
@@ -279,12 +292,23 @@ class Field:
 
     def simulate(self, team: Team, record: bool = False, hp: int = HP) -> Result:
         """从第 0 拍开始执行延迟入场、开火、溅射、集结放行、移动与结算。"""
+        # 每次推演独立维护塔与分队状态，不从仅回放模式才保存的 shots 推断开火。
+        ready = [0] * len(self.towers)
+        ammo = [MG_MAGAZINE] * len(self.towers)
+        tower_ids = {p: i for i, (p, _) in enumerate(self.towers)}
+        gates: dict[int, tuple[FireGate, tuple[int, ...]]] = {}
+        starts: dict[tuple, int] = {}
+        released: set[int] = set()
+        releases = waits = 0
         live: list[Soldier] = []
         unit_meta: list[tuple[int, int]] = []
         unit_min_left: list[int] = []
         for j, raw in enumerate(team):
             order = normalize_order(raw)
             r_step = self.rally_step(order.path, order.kind) if order.rally > 0 else None
+            if gate := order.gate:
+                r_step = gate.step
+                gates[j] = (gate, tuple(tower_ids[p] for p in gate.towers if p in tower_ids))
             path_steps = len(order.path) - 1
             unit_meta.append((order.kind, path_steps))
             unit_min_left.append(path_steps)
@@ -312,6 +336,7 @@ class Field:
                 u.kind == 1 and (tick < u.delay or not self._shadow_cover[u.position]) for u in live
             )
             if record:
+                signals: list[tuple[int, str]] = []
                 shots: list[tuple[Cell, int, int, bool]] = []
                 events: list[tuple[int, int]] = []
                 before = [(u.index, u.kind, u.position, u.health) for u in active]
@@ -320,7 +345,7 @@ class Field:
             targets: dict[int, list[Soldier]] = {}
             for unit in active:
                 for idx in self._shadow_cover[unit.position]:
-                    if tick % self.towers[idx][1].interval == 0:
+                    if tick >= ready[idx]:
                         targets.setdefault(idx, []).append(unit)
             for idx in sorted(targets):
                 pos, tower = self.towers[idx]
@@ -333,6 +358,13 @@ class Field:
                 )
                 if target is None:
                     continue
+                ready[idx] = tick + tower.interval
+                if tower_kind == 0:
+                    if not ammo[idx]:
+                        ammo[idx] = MG_MAGAZINE
+                    ammo[idx] -= 1
+                    if not ammo[idx]:
+                        ready[idx] += MG_RELOAD - 1
                 target_pos = target.position
                 hit_damage = effective_damage(tower.damage, tower_kind, target.kind)
                 if hit_damage > 0:
@@ -354,6 +386,8 @@ class Field:
                             ):
                                 splash = effective_damage(raw_splash, tower_kind, other.kind)
                                 if splash > 0:
+                                    if other.kind == 1:
+                                        splash = max(1, splash // 3)
                                     other.health -= splash
                                     shots_absorbed += 1
                                 splash_hits += 1
@@ -390,6 +424,40 @@ class Field:
                 elif gid in rally_wait_start and tick - rally_wait_start[gid] >= max_rally_wait:
                     released_groups.add(gid)
 
+            # 火控命令在本拍全部射击完成后、任何单位移动前统一求值。
+            if gates:
+                alive = {u.index for u in live}
+                for unit in active:
+                    uid = unit.index
+                    if uid not in gates or uid in released:
+                        continue
+                    gate, watched = gates[uid]
+                    group = gate[1:]
+                    if unit.step >= gate.step:
+                        starts.setdefault(group, tick)
+                    reason = ""
+                    if not watched:
+                        reason = "威胁解除"
+                    elif group in starts and tick - starts[group] >= gate.timeout:
+                        reason = "超时推进"
+                    elif (
+                        unit.step >= gate.step
+                        and all(ready[idx] - tick > gate.window for idx in watched)
+                        and (unit.kind != 1 or tick % 2 == 0)
+                    ):
+                        reason = "趁装填推进"
+                        releases += 1
+                    elif (
+                        uid == gate.reserve
+                        and gate.lead not in alive
+                        and any(ready[idx] <= tick for idx in watched)
+                    ):
+                        reason = "补派先锋"
+                    if reason:
+                        released.add(uid)
+                        if record:
+                            signals.append((uid, reason))
+
             # 遍历副本，避免移除突破者时跳过队伍中的下一人。
             for unit in active[:]:
                 hold = (
@@ -397,10 +465,16 @@ class Field:
                     and unit.rally not in released_groups
                     and unit.rally_step is not None
                 )
+                if unit.index in gates:
+                    hold = unit.index not in released
                 unit.move(tick, hold_at_rally=hold)
+                if unit.waiting and unit.index in gates:
+                    waits += 1
+                    if record:
+                        signals.append((unit.index, "等待火力间隙"))
                 if unit.left < unit_min_left[unit.index]:
                     unit_min_left[unit.index] = unit.left
-                if unit.waiting and unit.rally not in rally_wait_start:
+                if unit.waiting and unit.rally and unit.rally not in rally_wait_start:
                     rally_wait_start[unit.rally] = tick
                 if unit.left == 0:
                     hit = UNITS[unit.kind].damage
@@ -426,6 +500,17 @@ class Field:
                         before_steps,
                         waiting_ids,
                         pending,
+                        tuple(
+                            (
+                                p,
+                                max(0, ready[i] - tick),
+                                (ammo[i] or (MG_MAGAZINE if ready[i] <= tick else 0))
+                                if self.tower_kinds[i] == 0
+                                else -1,
+                            )
+                            for i, (p, _) in enumerate(self.towers)
+                        ),
+                        tuple(signals),
                     )
                 )
             tick += 1
@@ -447,4 +532,6 @@ class Field:
             min_left,
             penetration_score,
             shots_absorbed,
+            releases,
+            waits,
         )

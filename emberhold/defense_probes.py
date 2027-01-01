@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from .config import HP, Board, Cell, Route, Team, compact_order
 from .modifiers import NONE_MODIFIER, WaveModifier
+from .rules import inventory
 from .simulation import Field
 from .terrain import CLASSIC_MAP, MapLayout
 
@@ -30,13 +31,17 @@ class Probe:
 def make_probes(wave: int, budget: int, modifier: WaveModifier) -> tuple[Probe, ...]:
     """按零基波次、已含词条的预算配兵。费用不够时跳过买不起的主力兵种。"""
     kinds = range(3 if wave >= 2 else 2)
+    caps = inventory(wave, budget, modifier)
     probes = []
     for kind, name in zip(kinds, ("斥候齐发", "重甲推进", "幽影突袭")):
-        count, rest = divmod(budget, modifier.unit_cost(kind))
+        count = caps[kind]
+        rest = budget - count * modifier.unit_cost(kind)
         if not count:
             continue
         # 重甲及幽影队用余款补斥候，以便在相同预算下比较。
-        units = (kind,) * count + (0,) * (rest // modifier.unit_cost(0))
+        units = (kind,) * count + (0,) * (
+            min(caps[0], rest // modifier.unit_cost(0)) if kind else 0
+        )
         probes.append(Probe(name, units))
         if kind == 0 and count > 1:
             probes.append(Probe("斥候错峰", units, 1))

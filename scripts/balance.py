@@ -148,6 +148,26 @@ CITADEL_LAYOUTS = {
 }
 
 
+# 独立胜例，避免改写原来 17 套购买顺序。均按当波实际金币依次建造。
+CLOSE_WINS = {
+    "pass": [(1, 11, 6), (0, 14, 6), (1, 11, 10), (0, 14, 10), (2, 11, 8), (1, 9, 6), (0, 9, 9)],
+    "citadel": [
+        (1, 8, 8),
+        (1, 12, 12),
+        (2, 12, 8),
+        (2, 8, 12),
+        (2, 5, 12),
+        (0, 10, 14),
+        (0, 14, 10),
+        (0, 6, 10),
+        (1, 8, 5),
+        (1, 12, 15),
+        (2, 15, 8),
+        (0, 10, 6),
+    ],
+}
+
+
 def _run_layout(
     spec,
     *,
@@ -245,6 +265,7 @@ if __name__ == "__main__":
         action="store_true",
         help="逐波输出协同战术标签、最小剩余步数 minL 与整局触发统计。",
     )
+    parser.add_argument("--wins", action="store_true", help="在极难档额外复现精调通关队列。")
     args = parser.parse_args()
     diffs = DIFFICULTIES if args.difficulty == "all" else (args.difficulty,)
     maps = ("pass", "citadel") if args.map == "all" else (args.map,)
@@ -253,6 +274,8 @@ if __name__ == "__main__":
             spec = get_map_spec(map_key, diff)
             terrain = default_map(spec)
             layouts = LAYOUTS if map_key == "pass" else CITADEL_LAYOUTS
+            if args.wins and diff == "extreme":
+                layouts = {**layouts, "精调": CLOSE_WINS[map_key]}
             if len(maps) > 1 or len(diffs) > 1 or diff != DEFAULT_DIFFICULTY:
                 print(f"== {spec.name} ({spec.size}×{spec.size}) · {DIFFICULTY_LABELS[diff]} ==")
             total_waves = 0

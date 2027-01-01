@@ -74,6 +74,8 @@ from .config import (
     DIFFICULTY_PROFILES,
     HEAVY_ARMOR,
     HP,
+    MG_MAGAZINE,
+    MG_RELOAD,
     MG_SHADOW_BONUS,
     MORTAR_SPLASH_RADIUS,
     MORTAR_SPLASH_RATIO,
@@ -102,9 +104,9 @@ from .layout import (
 )
 from .menus import SaveLoadModal, SettingsModal
 from .modifiers import NONE_MODIFIER, WaveModifier, get_modifier, roll_modifiers
-from .reports import Battle, save
+from .reports import Battle, fire_summary, save
 from .review_panel import ReviewPanel
-from .rules import build_error, price
+from .rules import build_error, inventory, price
 from .saves import apply_save, delete_save, list_saves, load_match, save_match
 from .settings import UserSettings
 from .simulation import Field
@@ -171,21 +173,21 @@ _SPEED_KEYS: dict[int, float] = {pg.K_1: 0.5, pg.K_2: 1.0, pg.K_3: 2.0, pg.K_4: 
 _ENEMY_KEYS: tuple[str, ...] = ("scout", "heavy", "shadow")
 _TOWER_KEYS: tuple[str, ...] = ("mg", "sniper", "mortar", "barricade")
 _TOWER_CHIPS: tuple[str, ...] = (
-    "射{r}  伤{hit}{cadence}",
+    "射{r}  伤{hit}{cadence} · 三发换弹",
     "射{r}  伤{hit}{cadence} · 破甲",
     "射{r}  伤{hit}{cadence} · 溅射",
     "",
 )
 _TOWER_ROLES: tuple[str, ...] = (
-    f"克制：斥候、幽影（锁影 +{MG_SHADOW_BONUS} 伤）",
+    f"锁影 +{MG_SHADOW_BONUS} 伤 · 每 {MG_MAGAZINE} 发换弹",
     f"克制：重甲（锁最近目标，破甲 +{SNIPER_HEAVY_BONUS}）",
     f"克制：集群敌军（{MORTAR_SPLASH_RADIUS}格范围溅射）",
     "用途：导流聚怪，拉长受击路程",
 )
 _ENEMY_ROLES: tuple[str, ...] = (
-    "每拍 1 格 · 脆皮潮水集群",
+    "每拍 1 格 · 怕炮击溅射，可分兵诱炮",
     f"偶数拍 1 格 · {HEAVY_ARMOR} 护甲（狙击破甲克制）",
-    f"每拍 2 格 · 穿障 · 承受 {round(SHADOW_MORTAR_RESIST * 100)}% 炮伤",
+    f"怕机枪 · 每拍 2 格 · 穿障 · 承受 {round(SHADOW_MORTAR_RESIST * 100)}% 炮伤",
 )
 
 
@@ -331,6 +333,7 @@ class Game:
         self.bg = background(self.terrain)
         self.board = {}
         self.cash = spec.start_cash
+        self.wave_opening = ({}, self.cash)
         self.hp = HP
         self.deck = deck.Deck(getattr(self, "deck", None))
         self.history = []
@@ -677,8 +680,7 @@ class Game:
         )
         if result.damage != d.forecast:
             raise RuntimeError("Simulation mismatch")
-        # 最早的快照对应本波最初的布防。玩家没有编辑时，仍需复制字典以隔离后续操作。
-        opening = self.undo[0] if self.undo else (dict(self.board), self.cash)
+        opening = self.wave_opening
         saved_rocks = None if self.terrain.is_classic else tuple(sorted(self.terrain.rocks))
         self.history.append(
             Battle(
@@ -701,6 +703,7 @@ class Game:
         self.hp -= result.damage
         if not self.end:
             self.cash += self.spec.income + mod.effective_bonus_income(self.spec)
+            self.wave_opening = (dict(self.board), self.cash)
         self.undo.clear()
         self.redo.clear()
         self._empty_start_until = 0.0
@@ -1396,7 +1399,8 @@ class Game:
         elif a == "retry" and self.index == len(self.history) - 1:
             # 只允许重试最近一波，避免旧快照和新历史混用。
             b = self.history.pop()
-            self.board, self.cash = b.opening
+            self.wave_opening = b.opening
+            self.board, self.cash = dict(b.opening[0]), b.opening[1]
             if not self.history:
                 self.scars.reset()
             else:
@@ -2043,7 +2047,12 @@ class Game:
                 parts.append(
                     f"{len(occupants)} 名（{roster}）  残血 {min_hp}  总血 {total_hp}/{total_max}"
                 )
-            if any(w_flag for _, _, _, w_flag in occupants):
+            if any(
+                waiting and normalize_order(b.decision.team[i]).gate
+                for i, _, _, waiting in occupants
+            ):
+                parts.append("[等待火力间隙]")
+            elif any(w_flag for _, _, _, w_flag in occupants):
                 parts.append("[射程外集结]")
         if p in frame.pending_gates:
             parts.append("[分批待入场]")
@@ -2485,6 +2494,28 @@ class Game:
         waiting_ids = frame.waiting
         pending_gates = frame.pending_gates
 
+        # 显示本帧结算后的装填状态，暂停或拖动进度条时也能直接读取。
+        jammed = self._play_field.jammed_towers if self._play_field else ()
+        watched = {
+            pos
+            for uid, _ in frame.signals
+            for pos in normalize_order(b.decision.team[uid]).gate.towers
+        }
+        for pos, remaining, ammo in frame.reloads:
+            x, y = center(pos, m)
+            kind = b.board[pos]
+            if pos in watched:
+                pg.draw.circle(s, GOLD, (x, y), m.half, 2)
+            width = m.cell - 8
+            by = y + m.half - 5
+            rect(s, "#071522", (x - width // 2 - 1, by - 1, width + 2, 6), 3)
+            if ammo >= 0 and ammo:
+                for n in range(MG_MAGAZINE):
+                    dot(s, CYAN if n < ammo else EDGE, (x + (n - 1) * 7, by + 2), 2)
+            else:
+                period = (MG_RELOAD if kind == 0 else TOWERS[kind].interval) + int(pos in jammed)
+                filled = max(1, round(width * (1 - max(0, remaining - 1) / period)))
+                rect(s, CYAN if remaining <= 1 else ORANGE, (x - width // 2, by, filled, 4), 2)
         for gate in pending_gates:
             gx, gy = center(gate, m)
             pending_delays = [
@@ -2941,7 +2972,7 @@ class Game:
         budget_now = mod.effective_budget(self.w, spec.budget)
         txt(
             s,
-            f"预算 {budget_now}",
+            f"共用预算 {budget_now}",
             iright,
             534,
             16,
@@ -2963,6 +2994,7 @@ class Game:
             else ("经典固定地形" if self.classic else "常规攻势")
         )
         txt(s, mod_text, ix + 12, 572, 13, mod_col, not mod.is_none, maxw=iw - 24)
+        limits = inventory(self.w, budget_now, mod)
         for i, (name, ucost, uhp, damage) in enumerate(UNITS):
             card_w = 154
             cx = ix + i * 165
@@ -2981,14 +3013,7 @@ class Game:
             )
             enemy(s, cx + 36, 635, i, 20, phase=self._anim_phase)
             txt(s, name, cx + 68, 622, 15, MUTED if locked else INK, True)
-            if locked:
-                sub = "W3 解锁"
-            elif i == 1:
-                sub = f"-{damage} · {HEAVY_ARMOR}甲"
-            elif i == 2:
-                sub = f"-{damage} · 穿障"
-            else:
-                sub = f"突破 -{damage}"
+            sub = "W3 解锁" if locked else f"最多{limits[i]}  -{damage}"
             txt(s, sub, cx + 68, 650, 13, MUTED, False, "left", 82)
             if hov_enemy:
                 eff_hp = mod.unit_health(i)
@@ -3127,12 +3152,37 @@ class Game:
                     else "敌军行进中"
                 )
             )
+            if frames[tick].signals:
+                idle_msg = frames[tick].signals[0][1]
             # AI 战术实况微卡片
             tac_card = pg.Rect(ix, 354, iw, 74)
             draw_card(s, tac_card, accent=CYAN, stripe=True)
             dot(s, CYAN, (tac_card.x + 18, tac_card.y + 16), 3)
             txt(s, "AI 战术实况", tac_card.x + 28, tac_card.y + 16, 12, CYAN, True)
             feed_items = tuple(getattr(self.vfx, "tactical_feed", ()))[-2:]
+            if frames[tick].signals:
+                actions = dict.fromkeys(reason for _, reason in frames[tick].signals)
+                feed_items = tuple(
+                    (
+                        tick,
+                        f"{reason} · {sum(r == reason for _, r in frames[tick].signals)} 名",
+                        CYAN,
+                    )
+                    for reason in actions
+                )[:2]
+                if len(feed_items) == 1:
+                    uid = frames[tick].signals[0][0]
+                    watch = normalize_order(d.team[uid]).gate.towers
+                    details = []
+                    for pos, remaining, ammo in frames[tick].reloads:
+                        if pos in watch:
+                            state = (
+                                f"余弹 {ammo}"
+                                if ammo > 0
+                                else (f"{remaining} 拍后可射" if remaining else "已就绪")
+                            )
+                            details.append(f"{TOWERS[b.board[pos]].name}{pos} {state}")
+                    feed_items += ((tick, " · ".join(details), GOLD),)
             header_tag = (
                 self._wave_smart_tags[0]
                 if self._wave_smart_tags
@@ -3296,12 +3346,12 @@ class Game:
                 "center",
             )
         draw_divider(s, ix, 352, iw, ornate=False)
-        txt(s, "AI 复盘", ix + 2, 382, 17, INK, True)
+        txt(s, "AI 复盘", ix + 2, 369, 17, INK, True)
         txt(
             s,
             f"{d.paths}路 · {d.count}次 · {d.ms}ms",
             iright - 2,
-            382,
+            369,
             13,
             MUTED,
             False,
@@ -3319,7 +3369,7 @@ class Game:
                 tags = tactics_tags(d.team, spec)
                 if tags:
                     strategy += " · " + "、".join(tags)
-        txt(s, strategy, ix + 2, 412, 14, TEAL, maxw=iw - 4)
+        txt(s, strategy, ix + 2, 394, 14, TEAL, maxw=iw - 4)
         team = d.rival if self.alternate else d.team
         txt(
             s,
@@ -3328,7 +3378,7 @@ class Game:
             + "  "
             + describe(team),
             ix + 2,
-            444,
+            419,
             16,
             CYAN if self.alternate else ORANGE,
             True,
@@ -3340,8 +3390,11 @@ class Game:
         elif diff:
             why = f"实战 -{d.forecast}  vs  备选 -{d.alternative}（多打 {diff} 点）"
         else:
-            why = f"实战 -{d.forecast}  vs  备选 -{d.alternative}（同伤不同路）"
-        txt(s, why, ix + 2, 478, 15, INK if diff else MUTED, False, maxw=iw - 4)
+            why = f"实战 -{d.forecast}  vs  备选 -{d.alternative}（伤害相同）"
+        if recap := fire_summary(b):
+            why = f"实战 {d.forecast} 伤 · 同路取消等待 {d.alternative} 伤 · 差 {diff:+d}"
+            txt(s, recap, ix + 2, 477, 14, GOLD, maxw=iw - 4)
+        txt(s, why, ix + 2, 449, 15, INK if diff else MUTED, False, maxw=iw - 4)
         self.btn(
             ix,
             538,
@@ -3352,7 +3405,7 @@ class Game:
             "selected" if self.alternate else "normal",
             14,
             icon="heatmap",
-            tooltip="切换对比实战与次优路线 [C]",
+            tooltip="切换对比实战与备选方案 [C]",
         )
         self.btn(
             ix + 174,

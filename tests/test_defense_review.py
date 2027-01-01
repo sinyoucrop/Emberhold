@@ -45,9 +45,9 @@ class ReviewTests(unittest.TestCase):
         self.review = DefenseReview(self.history, 0, self.game.terrain)
 
     def test_real_first_wave_and_independent_removals(self):
-        self.assertEqual(self.review.actual.damage, 0)
-        self.assertEqual([item.cell for item in self.review.rows], [(4, 8), (5, 6)])
-        self.assertEqual([item.delta for item in self.review.rows], [0, 0])
+        self.assertEqual(self.review.actual.damage, 6)
+        self.assertEqual([item.cell for item in self.review.rows], [(5, 6), (4, 8)])
+        self.assertEqual([item.delta for item in self.review.rows], [2, 0])
         for item in self.review.rows:
             self.assertEqual(item.fixed.team, self.history[0].decision.team)
             self.assertEqual(item.fixed.leaks * 2, item.fixed.damage)
@@ -162,7 +162,7 @@ class ExportTests(unittest.TestCase):
         save_csv(self.csv, rows)
         with self.csv.open(encoding="utf-8-sig", newline="") as stream:
             data = list(csv.DictReader(stream))
-        self.assertEqual(data[0]["实战损血"], "0")
+        self.assertEqual(data[0]["实战损血"], "6")
         self.assertEqual(data[0]["重算损血"], "")
         self.assertEqual(data[0]["建筑"], "狙击塔")
         before = self.csv.read_bytes()
@@ -175,7 +175,7 @@ class ExportTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             main(args)
         self.assertIn("共 2 次", out.getvalue())
-        self.assertIn("实战 0  移除后原指令 0  重算 8", out.getvalue())
+        self.assertIn("实战 6  移除后原指令 6  重算 8", out.getvalue())
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             main(args)
         self.assertEqual(error.exception.code, 2)

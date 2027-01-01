@@ -25,9 +25,9 @@ def changes(actual: Outcome, alternate: Outcome) -> str:
         labels.append("入口集合")
     if [o.path for o in old] != [o.path for o in new]:
         labels.append("路线序列")
-    if any(o.delay or o.rally for o in old + new) and [(o.delay, o.rally) for o in old] != [
-        (o.delay, o.rally) for o in new
-    ]:
+    if any(o.delay or o.rally or o.gate for o in old + new) and [
+        (o.delay, o.rally, o.gate) for o in old
+    ] != [(o.delay, o.rally, o.gate) for o in new]:
         labels.append("时序")
     return "、".join(labels) or "指令相同"
 

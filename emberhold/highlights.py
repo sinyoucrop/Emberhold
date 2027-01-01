@@ -118,6 +118,14 @@ def summarize(g):
             scene(56, "炉心受击", f"本拍 {len(f.events)} 名敌军突破", g.spec.core)
         if len({team[i][1][0] for i, _ in f.events}) >= 2:
             scene(93, "多门合击", "来自不同入口的敌军同拍突破", g.spec.core)
+        for uid, reason in f.signals:
+            if uid in units and reason in ("趁装填推进", "补派先锋"):
+                scene(
+                    75,
+                    reason,
+                    "观察塔进入装填" if reason == "趁装填推进" else "先锋被截杀",
+                    units[uid][1],
+                )
         if "集结释放" in marks.get(t, ()):
             ids = frames[t - 1].waiting if t else ()
             cells = [p for i, (_, p) in units.items() if i in ids and i not in f.waiting]
@@ -208,7 +216,11 @@ def callouts(g, t, f):
             add(3, i, "盾", INK)
         elif kind == 2:
             add(5, i, "锁影", GOLD)
+    signals = dict(f.signals)
     for i, (_, _, left) in f.after.items():
+        if i in signals:
+            add(12, i, signals[i], GOLD if i in f.waiting else CYAN)
+            continue
         if left <= 2:
             add(8, i, "逼近", RED)
         if i in f.waiting:
@@ -228,7 +240,7 @@ def callouts(g, t, f):
         if label in shown:
             continue
         x, y = g.deck.tracked[i]
-        box = pg.Rect(0, 0, 36, 18)
+        box = pg.Rect(0, 0, max(36, 14 * len(label) + 10), 18)
         box.center = (max(38, min(712, x)), max(96, y - 40))
         if box.collidelist(boxes) != -1:
             continue

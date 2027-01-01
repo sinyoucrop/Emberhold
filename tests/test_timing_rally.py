@@ -19,9 +19,7 @@ from emberhold.config import (
     HP,
     MAX_RALLY_GROUPS,
     MAX_SPAWN_DELAY,
-    MORTAR_SPLASH_RATIO,
     START,
-    TOWERS,
     Order,
     compact_order,
     normalize_order,
@@ -29,7 +27,7 @@ from emberhold.config import (
 from emberhold.game import Game
 from emberhold.reports import Battle, load, save
 from emberhold.rules import price, validate
-from emberhold.simulation import Field, effective_damage
+from emberhold.simulation import Field
 from emberhold.terrain import CITADEL_MAP
 
 
@@ -61,8 +59,8 @@ class TimingAndRallyTests(unittest.TestCase):
                     validate({}, 0, (bad,))
 
     def test_delay_stagger_avoids_mortar_splash(self):
-        """同路齐发会被迫击炮 1 格溅射波及；错峰拉开 >= 3 格后全程零溅射，突破伤害严格提升。"""
-        # 1. 斥候错峰 3 拍（大于迫击炮 1 格溅射半径）：验证零溅射与 pending_gates 标记（3 斥候=24，使用第 2 波预算 30）。
+        """同路齐发会被迫击炮 2 格溅射波及；错峰拉开 >= 3 格后全程零溅射，突破伤害严格提升。"""
+        # 1. 斥候错峰 3 拍（大于迫击炮 2 格溅射半径）：验证零溅射与 pending_gates 标记（3 斥候=18，使用第 2 波预算 36）。
         board = {(4, 8): 2}
         field = Field(board)
         mid_path = next(p for p in field.routes() if p[0] == (0, 8))
@@ -84,26 +82,18 @@ class TimingAndRallyTests(unittest.TestCase):
         self.assertTrue(all(len(frame.shots) <= 1 for frame in res_staggered_scouts.frames))
         self.assertIn((0, 8), res_staggered_scouts.frames[0].pending_gates)
 
-        # 2. 迫击炮扼守中门前段：4 幽影（60 <= 94）齐发被 2 格溅射全灭（0 伤），错峰 3 拍零溅射并突破 1 人（3 伤）。
-        mortar_guard = {(4, 8): 2}
-        pair_field = Field(mortar_guard)
-        pair_path = pair_field.find_route((0, 8), weight=0.0)
-        assert pair_path is not None
-        bunched_shadows = tuple(Order(2, pair_path, delay=0) for _ in range(4))
-        staggered_shadows = tuple(Order(2, pair_path, delay=i * 3) for i in range(4))
-        validate(mortar_guard, 5, bunched_shadows)
-        validate(mortar_guard, 5, staggered_shadows)
-        res_bunched = pair_field.simulate(bunched_shadows, record=True)
-        res_staggered = pair_field.simulate(staggered_shadows, record=True)
-        splash_dmg = effective_damage(int(TOWERS[2].damage * MORTAR_SPLASH_RATIO), 2, 2)
-        bunched_splash = sum(1 for fr in res_bunched.frames for s in fr.shots if s[2] == splash_dmg)
-        staggered_splash = sum(
-            1 for fr in res_staggered.frames for s in fr.shots if s[2] == splash_dmg
-        )
-        self.assertGreater(bunched_splash, 0)
-        self.assertEqual(staggered_splash, 0)
-        self.assertEqual(res_bunched.damage, 0)
-        self.assertGreater(res_staggered.damage, res_bunched.damage)
+        # 2. 同一防线和四名斥候，分批越过炮区能多突破一人。
+        guard = {(4, 5): 2}
+        f = Field(guard)
+        path = f.find_route((0, 8), weight=0)
+        together = ((0, path),) * 4
+        split = tuple(Order(0, path, delay=i * 3) for i in range(4))
+        validate(guard, 1, together)
+        validate(guard, 1, split)
+        first, second = f.simulate(together), f.simulate(split)
+        self.assertGreater(first.splash_hits, 0)
+        self.assertEqual(second.splash_hits, 0)
+        self.assertEqual((first.damage, second.damage), (0, 2))
 
     def test_rally_waits_outside_range_and_syncs_with_heavy_on_even_tick(self):
         """斥候先到射程外安全格等待重甲，待重甲抵达后在偶数拍同步踏入防塔射程。"""
