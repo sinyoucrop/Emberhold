@@ -386,7 +386,29 @@ class ScorePlaybackTests(_ScoreTestCase):
         self.assertLess(levels["drums:calm"], 0.002)
         self.assertLess(levels["melody:calm"], 0.002)
 
-    def test_channel_volumes_pan_mute_and_close_are_scoped_and_nonblocking(self):
+    @staticmethod
+    def _cycle_scenes(score):
+        """连续 400 帧轮换全部场景和主音量，行为与耗时测试共用同一负载。"""
+        for index in range(400):
+            score.update(SCENES[index % len(SCENES)], 0.6 + (index % 4) * 0.1, 0.016)
+
+    def test_scene_switches_are_nonblocking_on_mixer_channels(self):
+        """使用 SDL dummy 驱动的真实混音通道，计时不包含合成和模拟对象的创建与记录。"""
+        score = self.make_score()
+        self.settle(score, "battle")
+        self.assertIn("melody:battle", score.active_layers())
+
+        start = time.perf_counter()
+        self._cycle_scenes(score)
+        self.assertLess(time.perf_counter() - start, 0.25)
+
+        # 防止退化为无声模式或跳过更新时，空跑也能满足耗时要求。
+        self.assertFalse(score.silent, score.error)
+        self.assertEqual(score.scene, "loss")
+        self.assertIn("melody:loss", score.active_layers())
+        self.assertTrue(score._slots["melody:loss"].channel.get_busy())
+
+    def test_channel_volumes_pan_mute_and_close_are_scoped(self):
         """用假通道观测每帧音量/声像写入、暂停恢复与关闭只作用于自有通道。"""
         channels = {}
 
@@ -416,10 +438,7 @@ class ScorePlaybackTests(_ScoreTestCase):
                 self.assertEqual(len(raw) % 4, 0)
             self.settle(score, "battle")
             self.assertEqual(set(channels), {10, 11, 12})
-            start = time.perf_counter()
-            for index in range(400):
-                score.update(SCENES[index % len(SCENES)], 0.6 + (index % 4) * 0.1, 0.016)
-            self.assertLess(time.perf_counter() - start, 0.25)
+            self._cycle_scenes(score)
             self.settle(score, "battle")
             levels = score.layer_levels()
             for key in ("pad", "melody:battle", "drums:battle"):
